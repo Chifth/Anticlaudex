@@ -48,6 +48,7 @@ export const APP_PLUGIN_ALLOWLIST = Object.freeze([
     'plugin.json',
     'assets/logo.svg',
     'bin/agy-statusline.mjs',
+    'bin/claude-statusline-bridge.mjs',
     'sidecars/context_monitor/sidecar.json',
     'sidecars/context_monitor/main.mjs',
     'skills/context-monitor/SKILL.md',
@@ -56,6 +57,7 @@ export const APP_PLUGIN_ALLOWLIST = Object.freeze([
 // Files that MUST carry executable Unix mode bits (0o755) in staged dirs and archives
 export const APP_EXECUTABLE_FILES = new Set([
     'bin/agy-statusline.mjs',
+    'bin/claude-statusline-bridge.mjs',
     'sidecars/context_monitor/main.mjs',
 ]);
 
@@ -73,19 +75,19 @@ export const APP_BUNDLED_RUNTIME_FILES = Object.freeze([
 export const ARTIFACT_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_866_465,                  // <= 1.78 MB pre-README-trim hard ceiling
     vsixCompressedMaxBytes: 532_480,                      // <= 520 KB pre-README-trim hard ceiling
-    appZipMaxBytes: Math.floor(0.68 * 1024 * 1024),       // <= 0.68 MB (696.3 KB) hard ceiling ALWAYS enforced
+    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),       // <= 0.72 MB hard ceiling (incl. multi-provider scanners)
 });
 
 export const POST_README_TRIM_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_835_008,                  // <= 1.75 MB post-README-trim (+changelog) base ceiling
     vsixCompressedMaxBytes: 527_360,                      // <= 515 KB post-README-trim (+changelog) base ceiling
-    appZipMaxBytes: Math.floor(0.68 * 1024 * 1024),       // <= 0.68 MB (696.3 KB) hard ceiling ALWAYS enforced
+    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),       // <= 0.72 MB hard ceiling (incl. multi-provider scanners)
 });
 
 export const RELEASE_STRICT_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_887_436,
-    vsixCompressedMaxBytes: 696_320,
-    appZipMaxBytes: 713_031,
+    vsixCompressedMaxBytes: Math.floor(0.72 * 1024 * 1024),
+    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),
 });
 
 // Pre-Plan-C §4.3 blueprint VSIX estimate retained for transparent console comparison.
@@ -285,7 +287,12 @@ function findMatches(data, start, end) {
 
 function symbolCosts(counts) {
     const total = Math.max(1, counts.reduce((sum, n) => sum + n, 0));
-    return counts.map(n => Math.log2(total / Math.max(0.25, n)));
+    // Codes have integral lengths. Keep some of the frequency estimate to
+    // distinguish nearby symbol probabilities when choosing a match.
+    return counts.map(n => {
+        const ideal = Math.log2(total / Math.max(0.25, n));
+        return (ideal + Math.round(ideal)) / 2;
+    });
 }
 
 // Dynamic programming over one block. best[i] is the minimum estimated cost
@@ -385,7 +392,9 @@ function deflateZipEntry(data) {
         start = tableEnd;
     }
     while (start < data.length && written < normal.length) {
-        const end = Math.min(start + blockSize, data.length);
+        // Align after the optional table so changing its length does not
+        // shift every subsequent block boundary.
+        const end = Math.min((Math.floor(start / blockSize) + 1) * blockSize, data.length);
         writeBlock(put, data, start, end);
         start = end;
     }
@@ -1121,10 +1130,23 @@ export function packageAppPlugin(options = {}) {
     }
 
     // 7. Locate VSIX (preferring distRoot over repoRoot) and audit its size & contents if present (or hard-fail under --require-all)
-    const vsixFilename = `antigravity-context-monitor-${version}.vsix`;
-    const candidateVsix = join(distRoot, vsixFilename);
-    const foundVsixPath = includeVsix && existsSync(candidateVsix) && statSync(candidateVsix).isFile()
-        ? candidateVsix : null;
+    const rootPkgPath = join(repoRoot, 'package.json');
+    const rootPkg = existsSync(rootPkgPath) ? readJsonNoBom(rootPkgPath) : null;
+    const pkgVsixPrefix = rootPkg && typeof rootPkg.name === 'string' && rootPkg.name.trim()
+        ? rootPkg.name.trim()
+        : PLUGIN_DIR_NAME;
+    const primaryVsixFilename = `${pkgVsixPrefix}-${version}.vsix`;
+    const legacyVsixFilename = `${PLUGIN_DIR_NAME}-${version}.vsix`;
+    const candidatePrimary = join(distRoot, primaryVsixFilename);
+    const candidateLegacy = join(distRoot, legacyVsixFilename);
+    const foundVsixPath = includeVsix
+        ? (existsSync(candidatePrimary) && statSync(candidatePrimary).isFile()
+            ? candidatePrimary
+            : (primaryVsixFilename !== legacyVsixFilename && existsSync(candidateLegacy) && statSync(candidateLegacy).isFile()
+                ? candidateLegacy
+                : null))
+        : null;
+    const vsixFilename = foundVsixPath ? basename(foundVsixPath) : primaryVsixFilename;
 
     if (requireAll && !foundVsixPath) {
         throw new Error(

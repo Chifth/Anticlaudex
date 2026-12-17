@@ -654,10 +654,12 @@ function extractTrajectoryCallTimes(steps: unknown): TrajectoryCallTime[] {
         if (!step || step.type !== 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') { return []; }
         const metadata = asRecord(step.metadata);
         if (!metadata) { return []; }
-        // The agent hub can publish startedAt at completion time. createdAt is
+        // The agent hub can publish startedAt/completedAt at completion time. createdAt is
         // the request's creation time and must retain its original billing day.
         const timestamp = isValidCallTimestamp(metadata.createdAt) ? metadata.createdAt
-            : isValidCallTimestamp(metadata.startedAt) ? metadata.startedAt : '';
+            : isValidCallTimestamp(metadata.startedAt) ? metadata.startedAt
+            : isValidCallTimestamp(metadata.completedAt) ? metadata.completedAt
+            : isValidCallTimestamp(metadata.finishedAt) ? metadata.finishedAt : '';
         if (!timestamp) { return []; }
         const stepIndex = typeof step.stepIndex === 'number' && Number.isSafeInteger(step.stepIndex) && step.stepIndex >= 0
             ? step.stepIndex : index;
@@ -1184,7 +1186,7 @@ export function parseGMEntry(gm: Record<string, unknown>): GMCallEntry {
         retryErrors,
         timeSinceLastInvocation,
         tokenBreakdownGroups,
-        createdAt: (csm.createdAt as string) || '',
+        createdAt: (csm.createdAt as string) || (csm.startedAt as string) || (cm.createdAt as string) || (gm.createdAt as string) || '',
         latestStableMessageIndex: parseInt0(csm.latestStableMessageIndex),
         startStepIndex: reportedStart ?? 0,
         startStepIndexReported: reportedStart !== null,

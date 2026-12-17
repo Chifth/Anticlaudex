@@ -1031,16 +1031,28 @@ export class CompactionRecoveryBriefTracker {
         if (this.dismissed.has(eventKey)) { if (this.curKey === eventKey) { this.curKey = null; } return null; }
         const ex = this.active.get(eventKey);
         if (ex) { this.curKey = eventKey; return ex; }
-        const dropTokens = numOpt(i.dropTokens, true) ?? (prevTok !== null && curTok !== null && prevTok > curTok ? prevTok - curTok : null);
-        const dropPercent = dropTokens !== null && prevTok ? Math.round((dropTokens / prevTok) * 1000) / 10 : null;
+        let effPrevTok = prevTok;
+        const explicitDrop = numOpt(i.dropTokens, true);
+        if (effPrevTok !== null && curTok !== null && effPrevTok <= curTok) {
+            if (explicitDrop !== null && explicitDrop > 0) {
+                effPrevTok = curTok + explicitDrop;
+            } else {
+                return this.getActiveBrief(cid);
+            }
+        }
+        const dropTokens = explicitDrop ?? (effPrevTok !== null && curTok !== null && effPrevTok > curTok ? effPrevTok - curTok : null);
+        if (!dropTokens || dropTokens <= 0) {
+            return this.getActiveBrief(cid);
+        }
+        const dropPercent = effPrevTok ? Math.round((dropTokens / effPrevTok) * 1000) / 10 : null;
         const safeBr = i.privacyMasked ? '[Redacted Branch]' : branch;
         const dropStr = dropTokens ? (i.lang === 'zh' ? `（减少 ${fmtTok(dropTokens)}${dropPercent !== null ? ` / ${dropPercent}%` : ''}）` : ` (-${fmtTok(dropTokens)}${dropPercent !== null ? ` / ${dropPercent}%` : ''})`) : '';
         const raw = i.lang === 'zh'
-            ? `检测到上下文压缩（${model} · ${role} · ${safeBr}）：${fmtTok(prevTok)} → ${fmtTok(curTok)}${dropStr}。仅只读摘要，不会自动注入。`
-            : `Context compaction detected (${model} · ${role} · ${safeBr}): ${fmtTok(prevTok)} → ${fmtTok(curTok)}${dropStr}. Read-only brief (never auto-injected).`;
+            ? `检测到上下文压缩（${model} · ${role} · ${safeBr}）：${fmtTok(effPrevTok)} → ${fmtTok(curTok)}${dropStr}。仅只读摘要，不会自动注入。`
+            : `Context compaction detected (${model} · ${role} · ${safeBr}): ${fmtTok(effPrevTok)} → ${fmtTok(curTok)}${dropStr}. Read-only brief (never auto-injected).`;
         const brief: CompactionRecoveryBrief = {
-            eventKey, cascadeId: cid, model, role, branch: safeBr, previousTokens: prevTok, currentTokens: curTok,
-            dropTokens, beforeTokens: prevTok, afterTokens: curTok, savedTokens: dropTokens,
+            eventKey, cascadeId: cid, model, role, branch: safeBr, previousTokens: effPrevTok, currentTokens: curTok,
+            dropTokens, beforeTokens: effPrevTok, afterTokens: curTok, savedTokens: dropTokens,
             dropPercent, detectedAtIso: new Date(typeof i.nowMs === 'number' && Number.isFinite(i.nowMs) ? i.nowMs : Date.now()).toISOString(),
             summaryText: i.privacyMasked && i.redactText ? i.redactText(raw) : raw, readOnly: true, autoInject: false,
         };
@@ -1064,9 +1076,10 @@ export const SETTINGS_ENUM_VALUES: Record<string, readonly string[]> = {
     tooltipDensity: ['auto', 'compact', 'full'], languagePreference: ['auto', 'en', 'zh', 'both'],
     contextPctBasis: ['compaction', 'native'], speedMetricMode: ['decode', 'e2e'],
     quotaWindowMode: ['5h', '7d', 'tightest'], quotaDirectionMode: ['remaining', 'used'],
+    dashboardProviderFilter: ['all', 'antigravity', 'claude-code', 'codex'],
     cdpOverlayFontSize: ['compact', 'normal', 'large'],
 };
-const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue'.split(' '));
+const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue enableClaudeCode enableCodex'.split(' '));
 const INT_BOUNDS = SETTINGS_INT_BOUNDS;
 const ENUM_VALUES = SETTINGS_ENUM_VALUES;
 const CUSTOM_VALIDATORS: Record<string, (v: unknown) => { ok: true; value: unknown } | { ok: false; error: string }> = {

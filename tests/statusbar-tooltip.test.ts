@@ -733,7 +733,7 @@ function makeConv(cascadeId: string, calls: GMCallEntry[]): GMConversationData {
 function mockDensity(density: TooltipDensity, zoomLevel = 0) {
     return vi.spyOn(vscode.workspace, 'getConfiguration').mockImplementation((section?: string) => ({
         get: <T>(key: string, fallback?: T) => {
-            if (section === 'antigravityContextMonitor' && key === 'statusBar.tooltipDensity') { return density as T; }
+            if (section === 'anticlaudex' && key === 'statusBar.tooltipDensity') { return density as T; }
             if (section === 'window' && key === 'zoomLevel') { return zoomLevel as T; }
             return fallback as T;
         },
@@ -1352,10 +1352,10 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(hover).toContain('**Retry Waste**');
             expect(hover).toContain('`429`');
             // 1-click footer with Activity, Cost, Refresh & trusted commands
-            expect(hover).toContain('antigravity-context-monitor.showDetails?%5B%22requests%22%5D');
-            expect(hover).toContain('antigravity-context-monitor.showDetails?%5B%22usage%22%5D');
-            expect(hover).toContain('command:antigravity-context-monitor.refresh');
-            expect((md.isTrusted as { enabledCommands: string[] }).enabledCommands).toContain('antigravity-context-monitor.refresh');
+            expect(hover).toContain('anticlaudex.showDetails?%5B%22requests%22%5D');
+            expect(hover).toContain('anticlaudex.showDetails?%5B%22usage%22%5D');
+            expect(hover).toContain('command:anticlaudex.refresh');
+            expect((md.isTrusted as { enabledCommands: string[] }).enabledCommands).toContain('anticlaudex.refresh');
 
             // Carbon active model triggers 14-day rate-change countdown alert
             manager.update(makeContextUsage({
@@ -1806,7 +1806,15 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(writes.tooltip).toBe(1);
             // Security contract: isTrusted allowlist preserved intact
             expect((trackedItem.tooltip as vscode.MarkdownString).isTrusted).toEqual({
-                enabledCommands: ['antigravity-context-monitor.showDetails', 'antigravity-context-monitor.refresh'],
+                enabledCommands: [
+                    'anticlaudex.showDetails',
+                    'anticlaudex.refresh',
+                    'anticlaudex.configureProviders',
+                    'anticlaudex.connectClaudeBridge',
+                    'anticlaudex.markAllAgentsRead',
+                    'anticlaudex.compactCurrentContext',
+                    'anticlaudex.transferContext',
+                ],
             });
             resetCounts();
             for (let i = 0; i < 5; i++) {
@@ -1864,7 +1872,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(writes.name).toBe(1);
             expect(writes.tooltip).toBe(1);
             expect(writes.accessibilityInformation).toBe(1);
-            expect(trackedItem.name).toBe('上下文窗口监控');
+            expect(trackedItem.name).toBe('Anticlaudex 上下文监控');
             resetCounts();
             manager.refreshFromConfig();
             expect(totalSetterWrites()).toBe(0);
@@ -1968,7 +1976,8 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             // Two pools with staggered seconds (:12 and :47)
             setPools('2026-11-22T02:00:12Z', '2026-11-22T03:00:47Z');
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).toContain('$(clock) 2h0m');
+            expect(trackedItem.text).toContain('Gemini 85% 2h0m');
+            expect(trackedItem.text).not.toContain('$(clock)');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('2h');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('3h 1m');
 
@@ -1995,7 +2004,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
             expect(textWrites).toBe(1);
             expect(tooltipWrites).toBe(1);
-            expect(trackedItem.text).toContain('$(clock) 1h59m');
+            expect(trackedItem.text).toContain('Gemini 85% 1h59m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('1h 59m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('3h');
 
@@ -2006,13 +2015,13 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
             expect(textWrites).toBe(1);
             expect(tooltipWrites).toBe(1);
-            expect(trackedItem.text).toContain('$(clock) 2h4m');
+            expect(trackedItem.text).toContain('Gemini 85% 2h4m');
 
             // Final minute (<60s remaining) stays at 1m (never 0m), then immediately flips to Ready on expiry
             vi.setSystemTime(new Date('2026-11-22T02:04:20Z')); // 40s remaining
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).toContain('$(clock) 1m');
-            expect(trackedItem.text).not.toContain('$(clock) 0m');
+            expect(trackedItem.text).toContain('Gemini 85% 1m');
+            expect(trackedItem.text).not.toContain('0m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('| 1m |');
             textWrites = 0;
             tooltipWrites = 0;
@@ -2025,7 +2034,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
             expect(textWrites).toBe(1);
             expect(tooltipWrites).toBe(1);
-            expect(trackedItem.text).not.toContain('$(clock)');
+            expect(trackedItem.text).not.toContain('1m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('Ready');
 
             // Regression for :45 resetTime crossing the 60s boundary + ±10s server jitter:
@@ -2033,7 +2042,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             vi.setSystemTime(new Date('2026-11-22T03:59:44Z')); // 61s before 04:00:45Z (stabilized to 04:01:00Z)
             setPools('2026-11-22T04:00:45Z', '2026-11-22T05:00:00Z');
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).toContain('$(clock) 2m');
+            expect(trackedItem.text).toContain('Gemini 85% 2m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('| 2m |');
 
             textWrites = 0;
@@ -2046,32 +2055,41 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
             expect(textWrites).toBe(0);
             expect(tooltipWrites).toBe(0);
-            expect(trackedItem.text).toContain('$(clock) 2m');
+            expect(trackedItem.text).toContain('Gemini 85% 2m');
 
             // Wall-clock minute tick 04:00:00Z steps cleanly 2m -> 1m
             vi.setSystemTime(new Date('2026-11-22T04:00:00Z'));
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
             expect(textWrites).toBe(1);
             expect(tooltipWrites).toBe(1);
-            expect(trackedItem.text).toContain('$(clock) 1m');
+            expect(trackedItem.text).toContain('Gemini 85% 1m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('| 1m |');
 
             // Exact expiry at 04:00:56Z flips immediately to Ready
             vi.setSystemTime(new Date('2026-11-22T04:00:56Z'));
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).not.toContain('$(clock)');
+            expect(trackedItem.text).not.toContain('1m');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('Ready');
 
             // Account switch / clearStabilizedResetTimes clears stale hysteresis immediately
             vi.setSystemTime(new Date('2026-11-22T05:00:00Z'));
             setPools('2026-11-22T06:00:25Z', '2026-11-22T07:00:00Z'); // snapped to 06:00:00Z -> 1h
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).toContain('$(clock) 1h0m');
+            expect(trackedItem.text).toContain('Gemini 85% 1h0m');
             manager.clearStabilizedResetTimes();
             // After clearing, 06:00:35Z snaps freshly to 06:01:00Z -> 1h1m (no stale 06:00:00Z lock from prior account)
             setPools('2026-11-22T06:00:35Z', '2026-11-22T07:00:00Z');
             manager.showNoConversation('512k', 'MODEL_PLACEHOLDER_M535');
-            expect(trackedItem.text).toContain('$(clock) 1h1m');
+            expect(trackedItem.text).toContain('Gemini 85% 1h1m');
+
+            // Agent activity state: running -> $(loading~spin), unread completed -> dot + $(bell-dot) + Mark Read CTA
+            manager.setAgentActivityState({
+                'antigravity-gemini': { isRunning: true, unreadCompleted: 0 },
+                'antigravity-claude': { isRunning: false, unreadCompleted: 2 },
+            });
+            expect(trackedItem.text).toContain('$(loading~spin) Gemini 85%');
+            expect(trackedItem.text).toContain('🟢$(bell-dot) Claude 90%');
+            expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('Mark Read');
 
             // Strict ISO validation rejects loose V8 Date.parse inputs like '0' or '2026-02-30T00:00:00Z'
             manager.setModelConfigs([

@@ -143,24 +143,25 @@ describe('Release documentation and IDE manifest', () => {
         const pluginManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'app-plugin/plugin.json'), 'utf8'));
 
         expect('dependencies' in pkg).toBe(false);
+        expect(pkg.name).toBe('anticlaudex');
         expect(pkg.version).toBe(pluginManifest.version);
         expect(pkg.icon).toBe('assets/icon.png');
         expect(fs.existsSync(path.join(REPO_ROOT, pkg.icon))).toBe(true);
-        expect(pkg.homepage).toMatch(/^https:\/\/github\.com\/AGI-is-going-to-arrive\/Antigravity-Context-Window-Monitor/);
-        expect(pkg.bugs?.url).toBe('https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues');
+        expect(pkg.homepage).toMatch(/^https:\/\/github\.com\/Chifth\/Anticlaudex/);
+        expect(pkg.bugs?.url).toBe('https://github.com/Chifth/Anticlaudex/issues');
         expect(pkg.main).toBe('./dist-stage/ide/extension.js');
         for (const name of ['esbuild', '@vscode/vsce'] as const) {
             expect(pkg.devDependencies[name]).toMatch(/^\d+\.\d+\.\d+$/);
         }
-        expect(pkg.scripts.package).toContain(`--baseImagesUrl https://raw.githubusercontent.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/v${pkg.version}`);
-        expect(pkg.scripts.package).toContain(`--baseContentUrl https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/blob/v${pkg.version}`);
+        expect(pkg.scripts.package).toContain(`--baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v${pkg.version}`);
+        expect(pkg.scripts.package).toContain(`--baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v${pkg.version}`);
 
         const props = pkg.contributes.configuration.properties;
-        expect(props['antigravityContextMonitor.displayCurrency'].enum).toEqual([...EXPECTED_CURRENCIES]);
-        expect(props['antigravityContextMonitor.subscriptionCurrency'].enum).toEqual([...EXPECTED_CURRENCIES]);
-        expect(props['antigravityContextMonitor.customFxCurrency'].enum).toEqual([...EXPECTED_CURRENCIES, null]);
+        expect(props['anticlaudex.displayCurrency'].enum).toEqual([...EXPECTED_CURRENCIES]);
+        expect(props['anticlaudex.subscriptionCurrency'].enum).toEqual([...EXPECTED_CURRENCIES]);
+        expect(props['anticlaudex.customFxCurrency'].enum).toEqual([...EXPECTED_CURRENCIES, null]);
         for (const key of ['statusBar.showQuotaValue', 'showQuotaValue'] as const) {
-            expect(props[`antigravityContextMonitor.${key}`]).toMatchObject({ type: 'boolean', default: false });
+            expect(props[`anticlaudex.${key}`]).toMatchObject({ type: 'boolean', default: false });
         }
 
         // Conflict-free keybindings (NEVER macOS system Log Out cmd+shift+q)
@@ -172,7 +173,7 @@ describe('Release documentation and IDE manifest', () => {
             expect((kb.mac || '').toLowerCase()).not.toBe('cmd+shift+q');
             expect(kb.key.toLowerCase()).not.toBe('ctrl+shift+q');
         }
-        const detailsKb = keybindings.find((k) => k.command === 'antigravity-context-monitor.showDetails');
+        const detailsKb = keybindings.find((k) => k.command === 'anticlaudex.showDetails');
         expect(detailsKb?.mac).toBe('cmd+alt+m');
         expect(detailsKb?.key).toBe('ctrl+alt+m');
 
@@ -180,8 +181,11 @@ describe('Release documentation and IDE manifest', () => {
             .split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
         expect(lines[0]).toBe('**');
         expect(lines.filter(line => line.startsWith('!')).sort()).toEqual([
-            '!package.json', '!README.md', '!CHANGELOG.md', '!LICENSE', '!assets/icon.png', '!dist-stage/ide/extension.js',
+            '!package.json', '!README.md', '!CHANGELOG.md', '!LICENSE', '!assets/icon.png', '!assets/anticlaudex-icons.woff', '!dist-stage/ide/extension.js',
         ].sort());
+        const woffBuf = fs.readFileSync(path.join(REPO_ROOT, 'assets', 'anticlaudex-icons.woff'));
+        expect(woffBuf.subarray(0, 4).toString('ascii')).toBe('wOFF');
+        expect(Object.keys((pkg.contributes as { icons?: Record<string, unknown> }).icons ?? {}).length).toBe(30);
     });
 
     it('resolves links, images and heading anchors in current documentation', () => {
@@ -259,7 +263,7 @@ describe('App plugin manifest and sidecar assets', () => {
         expect(manifest.$schema).toBe('https://antigravity.google/schemas/v1/plugin.json');
         expect(manifest.name).toBe('antigravity-context-monitor');
         expect(manifest.name).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-        expect(manifest.displayName).toBe('Antigravity Context Monitor');
+        expect(manifest.displayName).toBe('Anticlaudex');
         expect(manifest.version).toMatch(/^\d+\.\d+\.\d+/);
         expect(typeof manifest.description).toBe('string');
         expect(manifest.logo).toBe('assets/logo.svg');
@@ -1145,7 +1149,7 @@ describe('[client-bundle-and-packaging]', () => {
                 skipValidation: true,
             });
             expect(result.runtimeMode).toBe('bundled');
-            expect(result.entryCount).toBe(10);
+            expect(result.entryCount).toBe(11);
             expect(result.bundledImages).toEqual([]);
             expect(result.vsixIncluded).toBe(true);
             expect(result.checksums).toHaveLength(3);
@@ -1189,8 +1193,8 @@ describe('[client-bundle-and-packaging]', () => {
             // Within calibrated v1.18.4 release ceiling (<= 1.80 MB uncompressed, <= 680 KB compressed, <= 0.68 MB App ZIP)
             expect(packager.RELEASE_STRICT_SIZE_CEILINGS).toEqual({
                 vsixUncompressedMaxBytes: Math.floor(1.80 * 1024 * 1024),
-                vsixCompressedMaxBytes: 680 * 1024,
-                appZipMaxBytes: Math.floor(0.68 * 1024 * 1024),
+                vsixCompressedMaxBytes: Math.floor(0.72 * 1024 * 1024),
+                appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),
             });
             const validReleaseVsixBuf = packager.buildZipBuffer([
                 { name: 'extension/package.json', data: Buffer.from('{"name":"antigravity-context-monitor","version":"1.18.4"}') },
@@ -1345,7 +1349,7 @@ describe('[client-bundle-and-packaging]', () => {
                 requireBundled: true,
                 skipValidation: true,
             });
-            expect(pkgRes.sizes.appZipBytes).toBeLessThanOrEqual(Math.floor(0.68 * 1024 * 1024));
+            expect(pkgRes.sizes.appZipBytes).toBeLessThanOrEqual(Math.floor(0.72 * 1024 * 1024));
             expect(pkgRes.mainMjsStats?.minified).toBe(true);
             expect(pkgRes.mainMjsStats?.afterBytes).toBeLessThan(pkgRes.mainMjsStats?.beforeBytes);
             // Source main.mjs in git repo must stay readable (unmodified)

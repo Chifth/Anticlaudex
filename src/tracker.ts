@@ -230,6 +230,9 @@ export interface TokenUsageResult {
     checkpointCompressionDetected: boolean;
     /** Size of the inputTokens drop between consecutive checkpoints (0 if none) */
     checkpointCompressionDrop: number;
+    checkpointCompressionBefore?: number;
+    checkpointCompressionAfter?: number;
+    checkpointCompressionStepIndex?: number;
     /** Model ID from the last checkpoint's modelUsage (shadow model, e.g. M50 Flash Lite) */
     checkpointModel: string;
     /** Active Planner → Executor pair when dynamic Orchestrator mode is used in this conversation. */
@@ -297,6 +300,9 @@ export interface ContextUsage {
     compressionDetected: boolean;
     /** Input token drop between consecutive checkpoints */
     checkpointCompressionDrop: number;
+    checkpointCompressionBefore?: number;
+    checkpointCompressionAfter?: number;
+    checkpointCompressionStepIndex?: number;
     /** Previous contextUsed before compression was detected (for display) */
     previousContextUsed?: number;
     /** True when step data may be incomplete (batch fetch gaps) */
@@ -683,6 +689,9 @@ export function processSteps(steps: Array<Record<string, unknown>>): TokenUsageR
     let branchEpoch = 0;
     let checkpointCompressionDetected = false;
     let checkpointCompressionDrop = 0;
+    let checkpointCompressionBefore: number | undefined;
+    let checkpointCompressionAfter: number | undefined;
+    let checkpointCompressionStepIndex: number | undefined;
 
     const canonicalModelKey = (candidate: unknown): string => {
         if (!isConcreteModelString(candidate)) { return ''; }
@@ -886,6 +895,9 @@ export function processSteps(steps: Array<Record<string, unknown>>): TokenUsageR
                         if (drop > COMPRESSION_MIN_DROP) {
                             checkpointCompressionDetected = true;
                             checkpointCompressionDrop = drop;
+                            checkpointCompressionBefore = prevCheckpoint.inputTokens;
+                            checkpointCompressionAfter = checkpointInput;
+                            checkpointCompressionStepIndex = explicitStepIdx ?? globalStepIdx;
                         }
                     }
                     prevCheckpoint = {
@@ -945,6 +957,9 @@ export function processSteps(steps: Array<Record<string, unknown>>): TokenUsageR
                                 if (drop > COMPRESSION_MIN_DROP) {
                                     checkpointCompressionDetected = true;
                                     checkpointCompressionDrop = drop;
+                                    checkpointCompressionBefore = prevPlanner.inputTokens;
+                                    checkpointCompressionAfter = plannerInput;
+                                    checkpointCompressionStepIndex = explicitStepIdx ?? globalStepIdx;
                                 }
                             }
                             prevPlanner = {
@@ -1041,6 +1056,7 @@ export function processSteps(steps: Array<Record<string, unknown>>): TokenUsageR
             hasGaps: false,
             checkpointCompressionDetected,
             checkpointCompressionDrop,
+            ...(checkpointCompressionBefore !== undefined ? { checkpointCompressionBefore, checkpointCompressionAfter, checkpointCompressionStepIndex } : {}),
             checkpointModel,
             ...(orchestratorConfig ? { orchestratorConfig } : {}),
             ...(orchestratorHistory.length > 0 ? { orchestratorHistory } : {}),
@@ -1071,6 +1087,7 @@ export function processSteps(steps: Array<Record<string, unknown>>): TokenUsageR
         hasGaps: false,
         checkpointCompressionDetected: pendingCheckpoint >= 0,
         checkpointCompressionDrop: 0,
+        ...(checkpointCompressionBefore !== undefined ? { checkpointCompressionBefore, checkpointCompressionAfter, checkpointCompressionStepIndex } : {}),
         checkpointModel: '',
         ...(orchestratorConfig ? { orchestratorConfig } : {}),
         ...(orchestratorHistory.length > 0 ? { orchestratorHistory } : {}),
@@ -2141,7 +2158,7 @@ export async function fetchTrajectorySteps(
 
     if (contiguousCovered < totalSteps) {
         recordError(`Incomplete step coverage: got ${contiguousCovered} of ${totalSteps}`);
-        if (midPaginationBudgetExhausted) {
+        if (midPaginationBudgetExhausted || totalSteps > STEP_BATCH_SIZE) {
             const recoveryErr = firstError || `Incomplete step coverage at ${contiguousCovered}/${totalSteps}`;
             const recovered = await tryTailRecovery(recoveryErr);
             if (
@@ -2969,6 +2986,11 @@ export async function getContextUsage(
             linkedCascadeIds: result.linkedSubagentCascadeIds || [] },
         compressionDetected: result.checkpointCompressionDetected,
         checkpointCompressionDrop: result.checkpointCompressionDrop,
+        ...(result.checkpointCompressionBefore !== undefined ? {
+            checkpointCompressionBefore: result.checkpointCompressionBefore,
+            checkpointCompressionAfter: result.checkpointCompressionAfter,
+            checkpointCompressionStepIndex: result.checkpointCompressionStepIndex,
+        } : {}),
         hasGaps: result.hasGaps,
         ...(result.suffixRecovered ? { suffixRecovered: true, suffixStartOffset: result.suffixStartOffset } : {}),
         checkpointModel: result.checkpointModel,

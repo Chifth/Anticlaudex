@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildRawStepFingerprint } from '../src/activity/helpers';
+import { buildRawStepFingerprint, projectStepEvent } from '../src/activity/helpers';
 import { ActivityTracker } from '../src/activity-tracker';
 import { StepType } from '../src/constants';
 import { getTrajectoryPollBudgetSnapshot, withTrajectoryPollBudget, withTrajectoryRpcSlot } from '../src/core/swarm-registry';
@@ -271,5 +271,53 @@ describe('ActivityTracker relative and absolute step windows', () => {
             });
             expect(restored.map(event => [event.cascadeId, event.stepIndex, event.source, event.stepFingerprint])).toEqual(expected);
         } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
+
+    it('projects legacy v1 ERROR_MESSAGE steps without stepFingerprint and attaches stepFingerprint to new error steps', async () => {
+        const legacyErrorEvent = {
+            timestamp: '2026-12-15T11:18:44.465812100Z',
+            icon: '❌',
+            category: 'system' as const,
+            model: 'Gemini 3.1 Pro',
+            detail: 'error',
+            durationMs: 0,
+            stepIndex: 953,
+            cascadeId: 'legacy-error-cascade',
+            source: 'step' as const,
+            modelBasis: 'step' as const,
+        };
+        const projected = projectStepEvent(legacyErrorEvent);
+        expect(projected.detail).toBe('');
+        expect(projected.stepFingerprint).toBe('legacy-error-cascade|CORTEX_STEP_TYPE_ERROR_MESSAGE|2026-12-15T11:18:44.465812100Z');
+
+        const tracker = new ActivityTracker();
+        rpc.mockImplementation(async (_ls, _endpoint, payload) => {
+            if (payload?.endIndex === 1) {
+                return { steps: [userStep(0)] };
+            }
+            return {
+                steps: [
+                    userStep(0),
+                    {
+                        type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+                        metadata: { createdAt: '2026-12-17T08:00:00.000Z', generatorModel: 'MODEL_PLACEHOLDER_M419' },
+                    },
+                ],
+            };
+        });
+        expect(await tracker.processTrajectories(ls, [{ cascadeId: 'live-error-cascade', stepCount: 1, status: 'CASCADE_RUN_STATUS_RUNNING' }])).toBe(true);
+        expect(await tracker.processTrajectories(ls, [{ cascadeId: 'live-error-cascade', stepCount: 2, status: 'CASCADE_RUN_STATUS_RUNNING' }])).toBe(true);
+        expect(tracker.getSummary().totalErrors).toBe(1);
+        expect(tracker.getSummary().recentSteps).toHaveLength(2);
+        const serialized = tracker.serialize();
+        expect(serialized.summary.recentSteps).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({
+                    category: 'system',
+                    icon: '❌',
+                    stepFingerprint: 'live-error-cascade|CORTEX_STEP_TYPE_ERROR_MESSAGE|2026-12-17T08:00:00.000Z',
+                }),
+            ]),
+        );
     });
 });

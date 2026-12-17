@@ -10,6 +10,7 @@
  * all interactive Sidecar UI actions.
  */
 
+import { isPublishedSnapshot, publishSnapshot, withPollCount } from './snapshot-publication';
 import { execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -52,6 +53,14 @@ import {
     type CliDailyUsageRecord,
     type SubscriptionConfig,
 } from '../cli-usage-scanner';
+import { ProviderAggregator } from '../providers/provider-aggregator';
+import {
+    inspectClaudeBridgeStatus,
+    removeClaudeStatuslineBridge,
+    setupClaudeStatuslineBridge,
+} from '../providers/claude-bridge-setup';
+import type { ClaudeBridgeInstallStatus, DashboardProviderFilter } from '../providers/types';
+import type { MultiProviderSnapshot } from '../providers/types';
 import { CascadeStatus, MAX_BACKOFF_INTERVAL_MS, MAX_DISCOVERY_BACKOFF_MS } from '../constants';
 import {
     advanceBranchStepPeak,
@@ -193,7 +202,7 @@ import {
     type DailyStoreState,
 } from '../daily-store';
 import {
-    discoverLanguageServer,
+    discoverHostLanguageServer,
     type DiscoverLanguageServerOptions,
     type LSInfo,
 } from '../discovery';
@@ -536,6 +545,9 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     agyUsageCliStatus?: Partial<AgyUsageCliUiStatus> | null;
     showQuotaValue?: boolean;
     showPanelHoverTooltips?: boolean;
+    externalProviders?: MultiProviderSnapshot | null;
+    providerFilter?: DashboardProviderFilter;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
 }
 
 /**
@@ -689,6 +701,8 @@ export interface SidecarRuntimeOptions {
     cliDataDir?: string;
     /** Disable CLI usage scanning (useful for isolated unit tests). */
     disableCliScan?: boolean;
+    /** Local debug process outside the host. Independent of the requested panel view. */
+    standaloneProcess?: boolean;
     /** Explicit opt-in/out for background GitHub release auto-checks at startup. */
     enableAutoUpdateCheck?: boolean;
     /** Explicit opt-in/out for low-frequency `agy usage --json` fallback when LS quota RPC is unavailable. */
@@ -1384,7 +1398,7 @@ export function createSidecarRuntimeProvider(
     const idlePollIntervalMs = options.idlePollIntervalMs ?? DEFAULT_IDLE_POLL_INTERVAL_MS;
 
     const deps: SidecarRuntimeDeps = {
-        discoverLS: options.deps?.discoverLS ?? ((opts) => discoverLanguageServer(opts)),
+        discoverLS: options.deps?.discoverLS ?? (opts => discoverHostLanguageServer('app', opts)),
         fetchFullUserStatus: options.deps?.fetchFullUserStatus ?? fetchFullUserStatus,
         getAllTrajectories: options.deps?.getAllTrajectories ?? getAllTrajectories,
         readUnlistedMemberStepCount: options.deps?.readUnlistedMemberStepCount ?? readUnlistedMemberStepCount,
@@ -1740,6 +1754,8 @@ export function createSidecarRuntimeProvider(
     let cachedCliDays: CliDailyUsageRecord[] = [];
     let lastCliScanAtMs = 0;
     let cliScanInFlight: Promise<CliDailyUsageRecord[]> | null = null;
+    const providerAggregator = new ProviderAggregator();
+    let lastExternalProviders: MultiProviderSnapshot | null = null;
     let lastRunwayPersistMs = 0;
     let runwayStateDirty = false;
     let lastPersistedRunwaySig: string | null = null;
@@ -1910,6 +1926,7 @@ export function createSidecarRuntimeProvider(
     const MAX_SNAPSHOT_CACHE_ENTRIES = 8;
     const snapshotCache = new Map<string, SidecarSnapshotPayload>();
     let cachedHistory: RequestHistory | undefined;
+    let lastRulesMetadata: string | undefined;
     let consecutiveFailures = 0;
     let statusPollCount = 0;
     let lsRevalidationCounter = 0;
@@ -2167,6 +2184,11 @@ export function createSidecarRuntimeProvider(
             appOnboardingDismissed: typeof d.appOnboardingDismissed === 'boolean' ? d.appOnboardingDismissed : Boolean(normalizedBase.appOnboardingDismissed),
             legacyLockMigrated: alreadyMigrated || migratedLegacyLock,
         };
+        // A debug panel may read the same settings file as the App. Keep these
+        // switches local to the App without changing the saved preferences.
+        if (options.standaloneProcess) {
+            hydrated.appComposerRingEnabled = hydrated.appTopBarEnabled = false;
+        }
         return { hydrated, migratedLegacyLock, plan };
     }
 
@@ -2491,6 +2513,45 @@ export function createSidecarRuntimeProvider(
             if (cliScanInFlight === exec) {
                 cliScanInFlight = null;
             }
+        }
+    }
+
+    function getRedactedClaudeBridgeStatus(privacyMasked: boolean): ClaudeBridgeInstallStatus {
+        const raw = inspectClaudeBridgeStatus({
+            claudeHomeDir: appSettings.claudeHomeDir || undefined,
+            homedir: deps.homedir,
+        });
+        if (!privacyMasked) { return raw; }
+        return {
+            state: raw.state,
+            command: raw.state === 'connected' ? 'node "~/.claude/anticlaudex-statusline-bridge.mjs"' : (raw.state === 'custom_existing' ? '[custom]' : null),
+            bridgeScriptPath: '~/.claude/anticlaudex-statusline-bridge.mjs',
+            settingsPath: '~/.claude/settings.json',
+            hasBackup: raw.hasBackup,
+        };
+    }
+
+    function refreshExternalProviders(force = false): void {
+        if (options.disableCliScan || options.isRemoteHost) { return; }
+        // In unit tests without an isolated homedir/override, avoid scanning the developer's real ~/.claude & ~/.codex
+        if ((options.deps?.discoverLS || process.env.VITEST) && !options.deps?.homedir && !appSettings.claudeHomeDir && !appSettings.codexHomeDir) { return; }
+        const prevSig = lastExternalProviders
+            ? `${lastExternalProviders.claudeCode.todayTotals.calls}:${lastExternalProviders.claudeCode.activeSession?.usedTokens ?? 0}:${lastExternalProviders.claudeCode.quota?.updatedAtMs ?? 0}|${lastExternalProviders.codex.todayTotals.calls}:${lastExternalProviders.codex.activeSession?.usedTokens ?? 0}:${lastExternalProviders.codex.quota?.updatedAtMs ?? 0}`
+            : '';
+        const snap = providerAggregator.scan({
+            enableClaudeCode: appSettings.enableClaudeCode !== false,
+            enableCodex: appSettings.enableCodex !== false,
+            claudeHomeDir: appSettings.claudeHomeDir || undefined,
+            codexHomeDir: appSettings.codexHomeDir || undefined,
+            workspaceUris: windowRoots(),
+            customPricing: pricingStore.getCustom(),
+            nowMs: deps.now(),
+            homedir: deps.homedir,
+        }, force);
+        lastExternalProviders = snap;
+        const nextSig = `${snap.claudeCode.todayTotals.calls}:${snap.claudeCode.activeSession?.usedTokens ?? 0}:${snap.claudeCode.quota?.updatedAtMs ?? 0}|${snap.codex.todayTotals.calls}:${snap.codex.activeSession?.usedTokens ?? 0}:${snap.codex.quota?.updatedAtMs ?? 0}`;
+        if (prevSig !== nextSig) {
+            bumpStateRevision();
         }
     }
 
@@ -3474,7 +3535,7 @@ export function createSidecarRuntimeProvider(
             billingDaysMap,
             durableGlobalBucket: globalState,
             dailyLedger,
-            estimatorState: quotaCapEstimator.serialize(),
+            estimatorSeriesKeys: quotaCapEstimator.getKnownSeriesKeys(),
         });
     }
 
@@ -3715,7 +3776,7 @@ export function createSidecarRuntimeProvider(
     }
 
     function maybeTriggerAutoAgyUsageFallback(nowMs = deps.now()): void {
-        if (disposed || lsQuotaSummaryAvailable || options.enableAgyUsageAutoFallback === false) {
+        if (disposed || options.standaloneProcess || lsQuotaSummaryAvailable || options.enableAgyUsageAutoFallback === false) {
             return;
         }
         if (
@@ -4959,29 +5020,24 @@ export function createSidecarRuntimeProvider(
             [activityChangeSeq, act?.totalUserInputs, act?.totalReasoning, act?.totalToolCalls, act?.totalErrors, act?.totalCheckpoints, act?.estSteps, act?.recentSteps?.length, act?.recentSteps?.[0]?.stepFingerprint || act?.recentSteps?.[0]?.timestamp || ''],
             [dailyLedger.dateKey, dailyLedger.getTodayActive().map(b => `${b.accountEmail}:${b.totalCalls}:${b.totalInputTokens}:${b.totalOutputTokens}:${b.totalCacheRead}:${b.totalEstimatedCost.toFixed(6)}`), dailyLedger.getSettledEntries().map(s => `${s.accountEmail}:${s.settledAt}:${s.totalCalls}:${s.totalInputTokens}:${s.totalOutputTokens}:${s.totalEstimatedCost.toFixed(6)}`)],
             cachedCliDays.map(d => `${d.date}:${d.calls}:${d.totalTokens}:${d.estimatedCost.toFixed(6)}`),
+            lastExternalProviders ? [
+                lastExternalProviders.claudeCode.todayTotals.calls,
+                lastExternalProviders.claudeCode.activeSession?.usedTokens ?? 0,
+                lastExternalProviders.claudeCode.quota?.updatedAtMs ?? 0,
+                lastExternalProviders.codex.todayTotals.calls,
+                lastExternalProviders.codex.activeSession?.usedTokens ?? 0,
+                lastExternalProviders.codex.quota?.updatedAtMs ?? 0,
+            ] : null,
             billingDaysMap, settings, pricingStore.getCustom(), panelHintPrefs, zoomLevel,
             appSettings.orchestratorPricingMode, appSettings.displayCurrency, appSettings.customFxRate, appSettings.customFxCurrency,
             subscriptionPlan, appSettings.subscriptionMonthlyFee, appSettings.subscriptionCurrency,
             appSettings.contextPctBasis, appSettings.speedMetricMode, appSettings.quotaWindowMode, appSettings.quotaDirectionMode,
             Boolean(appSettings.showQuotaValue), Boolean(appSettings.statusBarShowQuotaValue),
             (() => {
-                const qc = quotaCapEstimator.serialize();
                 const agySt = agyUsageRunner.getStatus(deps.now());
                 const manualCooldownActive = agySt.manualCooldownRemainingMs > 0;
                 return [
-                    Object.entries(qc.activeCycles).sort(([a], [b]) => a.localeCompare(b)).map(([k, c]) => (
-                        `${k}:${c.resetEpoch ?? ''}:${c.anchorFraction.toFixed(6)}:${c.monotonicFraction.toFixed(6)}:`
-                        + `${c.anchoredFromFreshReset ? 1 : 0}:${c.postPlateauAnchored ? 1 : 0}:${c.frozenAtZero ? 1 : 0}:`
-                        + `${c.pairedCostUsd.toFixed(6)}:${c.pairedBurnFraction.toFixed(6)}:${c.unattributedBurnFraction.toFixed(6)}:`
-                        + `${c.offlineGapCount}:${c.overageIgnoredCostUsd.toFixed(6)}:${c.pricedCallCount}:${c.unpricedCallCount}:`
-                        + `${c.inputTokens}:${c.outputTokens}:${c.cacheReadTokens}:${c.cacheCreationTokens}:`
-                        + `${c.dominantModelHint ?? ''}:${c.contaminated ?? ''}:${Object.keys(c.ledgerEntries).length}`
-                    )),
-                    Object.entries(qc.settledCycles).sort(([a], [b]) => a.localeCompare(b)).map(([k, arr]) => (
-                        `${k}:${arr.map(s => `${s.resetEpoch}:${s.settledAtMs}:${s.impliedCapUsd.toFixed(6)}:${s.confidence}:${s.contaminated ?? ''}`).join(',')}`
-                    )),
-                    Object.entries(qc.pinnedBaselines).sort(([a], [b]) => a.localeCompare(b)).map(([k, p]) => `${k}:${p.impliedCapUsd.toFixed(6)}:${p.pinnedAtMs}`),
-                    Object.entries(qc.unpinnedTombstones || {}).sort(([a], [b]) => a.localeCompare(b)),
+                    ...quotaCapEstimator.getSignatureParts(),
                     agySt.inFlight, manualCooldownActive, agySt.lastSuccessAtMs, agySt.lastAutoAttemptAtMs, agySt.lastManualAttemptAtMs,
                     agySt.lastStatus, agySt.lastErrorMessage ?? '', lastAgyCliAccountVerified, lastAgyCliSource, unverifiedCliQuotaSummary,
                 ];
@@ -5019,6 +5075,8 @@ export function createSidecarRuntimeProvider(
         let pollEpoch = backendEpoch;
         const current = () => workspace.current(pollEpoch);
         const discoverAppLs = async () => {
+            // Never discover or consume Antigravity credentials outside its runtime.
+            if (options.standaloneProcess) { return null; }
             const ls = await deps.discoverLS({ preferredSurface: 'app', workspaceUri: windowRoots()[0], signal: discoverSignal, log });
             if (!current()) { return null; }
             if (!ls) { forgetPollBackend(cachedLsInfo); return null; }
@@ -5040,6 +5098,7 @@ export function createSidecarRuntimeProvider(
                 if (!current()) { return; }
                 await refreshCliUsageCacheAsync(false);
                 if (!current()) { return; }
+                refreshExternalProviders(isManualRefresh);
 
                 let lsInfo = cachedLsInfo;
                 if (!lsInfo) {
@@ -5898,9 +5957,15 @@ export function createSidecarRuntimeProvider(
                 lang,
             })
             : null;
-        const outGlobalRules = withGlobalRulesDisplayPath(
-            readGlobalRulesStatus({ homedir: deps.homedir(), includeContent: false }), effectivePrivacyMasked,
-        );
+        const rules = readGlobalRulesStatus({ homedir: deps.homedir(), includeContent: false });
+        // A fresh document can observe an external edit before the next poll.
+        // Compare before masking so switching panels alone never evicts a view.
+        const rulesMetadata = JSON.stringify(rules);
+        if (lastRulesMetadata !== undefined && lastRulesMetadata !== rulesMetadata) {
+            snapshotCache.clear();
+        }
+        lastRulesMetadata = rulesMetadata;
+        const outGlobalRules = withGlobalRulesDisplayPath(rules, effectivePrivacyMasked);
         const quotaCapSummary = buildRuntimeQuotaCapSummary({
             account: activeEmail,
             lang: langOverride ?? (appSettings.languagePreference === 'both' ? 'both' : lang),
@@ -5924,6 +5989,9 @@ export function createSidecarRuntimeProvider(
             quotaCapSummary,
             agyUsageCliStatus,
             showQuotaValue,
+            externalProviders: lastExternalProviders,
+            providerFilter: appSettings.dashboardProviderFilter,
+            claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
             showPanelHoverTooltips: appSettings.showPanelHoverTooltips !== false,
             contextBreakdown: outContextBreakdown,
             turnDiagnostics: displayDiagnostics,
@@ -6002,6 +6070,9 @@ export function createSidecarRuntimeProvider(
             zoomLevel, calendarYear, calendarMonth, storageDiagnostics: outStorageDiag,
             modelDNA: persistedModelDNA, isPaused, paused: isPaused,
             backendStatus: displayStatus, monitorStatus: displayStatus, now: nowMs, extras,
+            externalProviders: lastExternalProviders,
+            providerFilter: appSettings.dashboardProviderFilter,
+            claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
         };
         const projected = withDisplayMetadata(params, display);
         extras.conversationOptions = projected.conversationOptions;
@@ -6190,19 +6261,15 @@ export function createSidecarRuntimeProvider(
             includeHtml: effectiveIncludeHtml, privacyMasked: effectivePrivacyMasked, displayPolicy, language: effectiveLang,
             copyRegister: snapshotOpts.copyRegister === 'technical' ? 'technical' : appSettings.copyRegister, effectivePollIntervalMs,
         } : undefined;
-        let cacheKey = dimensions && cachePrefix + computeSnapshotRepresentationKey(dimensions);
+        // The projected window includes a symbol-keyed panel scope not present in the public IDs.
+        const viewPrefix = cachePrefix + ':' + effectiveWindowId + ':';
+        let cacheKey = dimensions && viewPrefix + computeSnapshotRepresentationKey(dimensions);
 
         const cachedPayload = useCache && cacheKey ? snapshotCache.get(cacheKey) : undefined;
         if (cachedPayload && cacheKey) {
             const cachedMeta = cachedPayload.meta;
             if (cachedMeta && typeof cachedMeta === 'object' && cachedMeta.pollCount !== pollCount) {
-                const updatedPayload: SidecarSnapshotPayload = {
-                    ...cachedPayload,
-                    meta: {
-                        ...cachedMeta,
-                        pollCount,
-                    },
-                };
+                const updatedPayload = withPollCount(cachedPayload, pollCount);
                 snapshotCache.set(cacheKey, updatedPayload);
                 return updatedPayload;
             }
@@ -6216,7 +6283,7 @@ export function createSidecarRuntimeProvider(
             const { params: docParams, resolution } = buildDocumentParams(viewMode, langOverride, effectivePrivacyMasked, effectiveWindowId, displayScope, history);
             if (dimensions && dimensions.dataRevision !== dataRevision) {
                 dimensions.dataRevision = dataRevision;
-                cacheKey = cachePrefix + computeSnapshotRepresentationKey(dimensions);
+                cacheKey = viewPrefix + computeSnapshotRepresentationKey(dimensions);
             }
             docParams.copyRegister = dimensions?.copyRegister ?? appSettings.copyRegister;
             const outConvOpts = docParams.conversationOptions || [];
@@ -6317,13 +6384,16 @@ export function createSidecarRuntimeProvider(
             };
 
             if (useCache && cacheKey) {
+                const published = publishSnapshot(payload);
+                if (!isPublishedSnapshot(published)) { return published; }
                 if (!snapshotCache.has(cacheKey) && snapshotCache.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
                     const oldestKey = snapshotCache.keys().next().value;
                     if (oldestKey !== undefined) {
                         snapshotCache.delete(oldestKey);
                     }
                 }
-                snapshotCache.set(cacheKey, payload);
+                snapshotCache.set(cacheKey, published);
+                return published;
             }
             return payload;
         } finally {
@@ -6532,12 +6602,24 @@ export function createSidecarRuntimeProvider(
             if (key === 'calendarRetentionDays') { dailyStore.setMaxDays(clamped); }
             return { ok: true, normalizedKey: key, patch: { [key]: clamped } };
         }
-        if ((key === 'contextPctBasis' || key === 'speedMetricMode' || key === 'quotaWindowMode' || key === 'quotaDirectionMode') && SETTINGS_ENUM_VALUES[key]) {
+        if ((key === 'contextPctBasis' || key === 'speedMetricMode' || key === 'quotaWindowMode' || key === 'quotaDirectionMode' || key === 'dashboardProviderFilter') && SETTINGS_ENUM_VALUES[key]) {
             if (typeof value !== 'string' || !SETTINGS_ENUM_VALUES[key].includes(value)) {
                 return { ok: false, normalizedKey: key, error: `Invalid ${key}` };
             }
             sRec[key] = aRec[key] = value;
             return { ok: true, normalizedKey: key, patch: { [key]: value } };
+        }
+        if (key === 'enableClaudeCode' || key === 'enableCodex') {
+            const b = Boolean(value);
+            aRec[key] = sRec[key] = b;
+            setImmediate(() => { refreshExternalProviders(true); });
+            return { ok: true, normalizedKey: key, patch: { [key]: b } };
+        }
+        if (key === 'claudeHomeDir' || key === 'codexHomeDir') {
+            const dir = typeof value === 'string' ? value.trim() : '';
+            aRec[key] = sRec[key] = dir;
+            setImmediate(() => { refreshExternalProviders(true); });
+            return { ok: true, normalizedKey: key, patch: { [key]: dir } };
         }
         if (key === 'showPanelHoverTooltips') {
             if (typeof value !== 'boolean') { return { ok: false, normalizedKey: key, error: `Expected boolean for ${key}` }; }
@@ -6556,6 +6638,7 @@ export function createSidecarRuntimeProvider(
             return { ok: true, normalizedKey: 'statusBar.showQuotaValue', patch: { statusBarShowQuotaValue: b, statusbarShowQuotaValue: b } };
         }
         if (key === 'appComposerRingEnabled' || key === 'appTopBarEnabled') {
+            if (options.standaloneProcess) { return { ok: false, normalizedKey: key, error: 'App required' }; }
             const next = Boolean(value);
             const changed = aRec[key] !== next;
             sRec[key] = aRec[key] = next;
@@ -8450,6 +8533,42 @@ export function createSidecarRuntimeProvider(
                 return { ok: true, result: msg, messages: [msg, buildSyncSettingsControlsMessage(reqMasked)], snapshot: actionSnapshot() };
             }
 
+            case 'setupClaudeBridge':
+            case 'removeClaudeBridge': {
+                const actionRes = action.command === 'setupClaudeBridge'
+                    ? setupClaudeStatuslineBridge({
+                        claudeHomeDir: appSettings.claudeHomeDir || undefined,
+                        homedir: deps.homedir,
+                        force: Boolean(action.force),
+                    })
+                    : removeClaudeStatuslineBridge({
+                        claudeHomeDir: appSettings.claudeHomeDir || undefined,
+                        homedir: deps.homedir,
+                    });
+                if (actionRes.ok) {
+                    refreshExternalProviders(true);
+                    bumpStateRevision();
+                }
+                const outStatus = getRedactedClaudeBridgeStatus(reqMasked);
+                const msgPayload: Record<string, unknown> = {
+                    command: 'claudeBridgeResult',
+                    action: action.command,
+                    ok: actionRes.ok,
+                    conflict: Boolean(actionRes.conflict),
+                    messageEn: reqMasked ? redactTextForPrivacy(actionRes.messageEn) : actionRes.messageEn,
+                    messageZh: reqMasked ? redactTextForPrivacy(actionRes.messageZh) : actionRes.messageZh,
+                    ...(actionRes.error ? { error: reqMasked ? redactTextForPrivacy(actionRes.error) : actionRes.error } : {}),
+                    bridgeStatus: outStatus,
+                };
+                return {
+                    ok: actionRes.ok,
+                    ...(actionRes.error ? { error: actionRes.error } : {}),
+                    result: msgPayload,
+                    messages: [msgPayload, buildSyncSettingsControlsMessage(reqMasked)],
+                    snapshot: actionSnapshot(),
+                };
+            }
+
             case 'setupCdpLauncher':
             case 'removeCdpLauncher':
             case 'revealCdpLauncher': {
@@ -8525,18 +8644,15 @@ export function createSidecarRuntimeProvider(
             pendingActivityGmPersist = false;
         }
         persistQuotaRunwaysIfDue(deps.now(), true);
-        const coordWithShutdown = quotaCapCoordinator as QuotaCapStateCoordinator & {
-            checkpointForShutdown?: (ds: DurableState) => void;
-        };
-        if (typeof coordWithShutdown.checkpointForShutdown === 'function') {
-            coordWithShutdown.checkpointForShutdown(durableState);
-        } else {
-            durableState.updateQuotaCapState(quotaCapEstimator.serialize());
-        }
         try {
             await overlayManager.dispose();
         } catch { /* ignore */ }
-        await durableState.flush();
+        try {
+            await quotaCapCoordinator.flushForShutdown(durableState);
+        } catch {
+            // Leave the store's outstanding writes intact and finish disposing the host.
+            console.error('[sidecar-runtime] Shutdown writes not confirmed. Local state may be incomplete.');
+        }
         lastPersistedRunwaySig = null;
         hasPersistedInitialGm = false;
         pendingActivityGmPersist = false;

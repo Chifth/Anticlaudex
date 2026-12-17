@@ -6,7 +6,7 @@
 
 import type { GMSummary } from './gm-tracker';
 import type { LedgerAccountBucket, LedgerModelStats } from './daily-ledger';
-import { normalizeModelDisplayName, getModelBaseName, resolveModelId, getModelDisplayName, getModelSpecs, isImageGenerationModel } from './models';
+import { normalizeModelDisplayName, getModelBaseName, resolveModelId, getModelDisplayName, getModelSpecs, isImageGenerationModel, memoizeCatalogLookup } from './models';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -134,6 +134,7 @@ function pricingTimestamp(at: PricingDate): number | null {
     const day = at.slice(0, 10);
     const dayTime = Date.parse(`${day}T00:00:00Z`);
     if (!Number.isFinite(dayTime) || new Date(dayTime).toISOString().slice(0, 10) !== day) { return null; }
+    if (at.length === 10) { return dayTime; }
     const timestamp = Date.parse(at);
     return Number.isFinite(timestamp) ? timestamp : null;
 }
@@ -158,12 +159,45 @@ export const DEFAULT_PRICING: Record<string, ModelPricing> = {
     // ── Claude (platform.claude.com/docs/en/about-claude/pricing) ─────
     'claude-opus-4-6': { input: 5, output: 25, cacheRead: 0.50, cacheWrite: 6.25, thinking: 25 },
     'claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.30, cacheWrite: 3.75, thinking: 15 },
+    'claude-opus-4-5': { input: 5, output: 25, cacheRead: 0.50, cacheWrite: 6.25, cacheWrite5m: 6.25, cacheWrite1h: 10, thinking: 25 },
+    'claude-sonnet-4-5': { input: 3, output: 15, cacheRead: 0.30, cacheWrite: 3.75, cacheWrite5m: 3.75, cacheWrite1h: 6, thinking: 15 },
+    'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.10, cacheWrite: 1.25, cacheWrite5m: 1.25, cacheWrite1h: 2, thinking: 5 },
+    'claude-3-7-sonnet': { input: 3, output: 15, cacheRead: 0.30, cacheWrite: 3.75, thinking: 15 },
+    'claude-3-5-sonnet': { input: 3, output: 15, cacheRead: 0.30, cacheWrite: 3.75, thinking: 15 },
+    'claude-3-5-haiku': { input: 0.80, output: 4, cacheRead: 0.08, cacheWrite: 1.00, thinking: 4 },
     // https://platform.claude.com/docs/en/about-claude/pricing & Anthropic rate card PDF (2026-10-07, re-verified 2026-11-22), all effort tiers.
     'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.20, cacheWrite: 5, cacheWrite5m: 5, cacheWrite1h: 8, thinking: 20 },
     // https://platform.claude.com/docs/en/about-claude/pricing, https://www.anthropic.com/claude-sonnet-5-5,
     // Anthropic rate card PDF (2026-10-07), and https://cloud.google.com/model-garden/partner-models/pricing (verified 2026-11-22).
     // Cache read is 0.05× input ($0.10/1M), half of Sonnet 5's $0.20/1M.
     'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.10, cacheWrite: 2.50, cacheWrite5m: 2.50, cacheWrite1h: 4, thinking: 10 },
+    'claude-haiku-5-5': { input: 0.80, output: 4, cacheRead: 0.04, cacheWrite: 1.00, cacheWrite5m: 1.00, cacheWrite1h: 1.60, thinking: 4 },
+    // ── OpenAI / Codex CLI Models (openai.com/api/pricing) ───────────
+    'gpt-5': { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0, thinking: 10 },
+    'gpt-5-codex': { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0, thinking: 10 },
+    'gpt-5-mini': { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0, thinking: 2 },
+    'gpt-5-nano': { input: 0.05, output: 0.40, cacheRead: 0.005, cacheWrite: 0, thinking: 0.40 },
+    'gpt-5.1': { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0, thinking: 10 },
+    'gpt-5.1-codex': { input: 1.25, output: 10, cacheRead: 0.125, cacheWrite: 0, thinking: 10 },
+    'gpt-5.2': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-5.3-codex': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-5.4': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-5.6-sol': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-5.6-terra': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-5.6-luna': { input: 0.50, output: 4, cacheRead: 0.05, cacheWrite: 0, thinking: 4 },
+    'gpt-6-astra': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-6-sol': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-6-luna': { input: 0.50, output: 4, cacheRead: 0.05, cacheWrite: 0, thinking: 4 },
+    'gpt-6.1-sol': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-6.1-terra': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-6.2-astra': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-6.2-sol': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'gpt-6.3-astra': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'gpt-reserve': { input: 2.50, output: 15, cacheRead: 0.25, cacheWrite: 0, thinking: 15 },
+    'codex-auto-review': { input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 0, thinking: 14 },
+    'codex-mini-latest': { input: 1.50, output: 6, cacheRead: 0.375, cacheWrite: 0, thinking: 6 },
+    'o3': { input: 2, output: 8, cacheRead: 0.50, cacheWrite: 0, thinking: 8 },
+    'o4-mini': { input: 1.10, output: 4.40, cacheRead: 0.275, cacheWrite: 0, thinking: 4.40 },
     // ── GPT-OSS (cloud.google.com/model-garden/partner-models/pricing) ─
     'gpt-oss-120b': { input: 0.09, output: 0.36, cacheRead: 0, cacheWrite: 0, thinking: 0.36 },
     // ── Gemini 3.x (cloud.google.com/vertex-ai/generative-ai/pricing) ─
@@ -267,6 +301,13 @@ function isScheduledPricingRate(pricing: ModelPricing | null, base: Record<strin
 
 // ─── Pricing Lookup ──────────────────────────────────────────────────────────
 
+// Cache the matched key only. Reading the rate on each call preserves scheduled
+// price changes. Custom tables may change in place, so always search them live.
+const defaultKeys = Object.keys(DEFAULT_PRICING);
+const builtInKey = memoizeCatalogLookup(name => findStrictPricingKey(name, DEFAULT_PRICING));
+// Custom misses can otherwise walk and refresh the entire catalog on every row.
+const catalogPricingId = memoizeCatalogLookup(id => getModelSpecs().find(spec => spec.placeholderId === id)?.modelId);
+
 /** Find pricing for a model by exact identity or a complete family-name prefix.
  *  Partial/substring matching is unsafe: 'claude-opus-5-6' must never inherit a
  *  5.5 price, and a custom Low-tier rate must never price the High tier. */
@@ -275,8 +316,24 @@ export function findPricing(
     table: Record<string, ModelPricing> = DEFAULT_PRICING,
     orchestratorPricingMode: OrchestratorPricingMode = getOrchestratorPricingMode(),
 ): ModelPricing | null {
+    // DEFAULT_PRICING is exported. A caller can add, delete or reorder rows.
+    const keys = table === DEFAULT_PRICING ? Object.keys(table) : undefined;
+    const standard = keys && keys.length === defaultKeys.length && keys.every((key, i) => key === defaultKeys[i]);
+    const key = standard ? builtInKey(responseModel) : findStrictPricingKey(responseModel, table);
+    if (key !== null) { return table[key]; }
+
+    // The exported Orchestrator mappings can change independently of the catalog.
+    if (orchestratorPricingMode !== 'mapped') { return null; }
+    const mapping = getOrchestratorBaseMapping(responseModel);
+    return mapping && Object.hasOwn(table, mapping.baseKey) ? table[mapping.baseKey] || null : null;
+}
+
+function findStrictPricingKey(
+    responseModel: string,
+    table: Record<string, ModelPricing>,
+): string | null {
     if (!responseModel.trim()) { return null; }
-    if (Object.prototype.hasOwnProperty.call(table, responseModel) && table[responseModel]) { return table[responseModel]; }
+    if (Object.prototype.hasOwnProperty.call(table, responseModel) && table[responseModel]) { return responseModel; }
     const modelId = resolveModelId(responseModel);
     // Gemini 4 has verified concrete efforts and a shared bare response family.
     // Do not erase malformed parentheses or unknown effort suffixes into that
@@ -303,8 +360,8 @@ export function findPricing(
     candidates.push(...kebabCandidates(responseModel));
     for (const candidate of new Set(candidates)) {
         if (Object.prototype.hasOwnProperty.call(table, candidate) && table[candidate]
-            && (!imageModel || isImageGenerationModel(candidate))) { return table[candidate]; }
-        for (const [key, pricing] of Object.entries(table)) {
+            && (!imageModel || isImageGenerationModel(candidate))) { return candidate; }
+        for (const key of Object.keys(table)) {
             if (imageModel && !isImageGenerationModel(key)) { continue; }
             // Normalize decimals on both sides, but keep the table row's tier.
             // Removing a custom row's tier would turn its rate into a family rate.
@@ -316,7 +373,7 @@ export function findPricing(
             const isVariant = /^(?:(?:low|medium|high|thinking|tiered|preview|latest)(?:-|$)|\d{8}(?:-|$))/.test(suffix)
                 || /^(?:xhigh|extra(?:-high)?)$/.test(suffix);
             if (normalizedKey && (candidate === normalizedKey || isVariant)) {
-                return pricing;
+                return key;
             }
         }
     }
@@ -325,18 +382,9 @@ export function findPricing(
     // not match; retain exact/custom display-name prices above. The identity
     // check also prevents stale catalog metadata from pricing a renumbered ID.
     if (typeof modelId === 'string') {
-        const catalogId = getModelSpecs().find(spec => spec.placeholderId === modelId)?.modelId;
+        const catalogId = catalogPricingId(modelId);
         if (catalogId && catalogId !== responseModel && resolveModelId(catalogId) === modelId) {
-            const directCatalog = findPricing(catalogId, table, 'strict');
-            if (directCatalog) { return directCatalog; }
-        }
-    }
-    // Mapped-base mode: map the 4 verified Orchestrator placeholders (M537/M667/M681/M669)
-    // to their verified base Gemini 4 family rate in `table`.
-    if (orchestratorPricingMode === 'mapped') {
-        const mapping = getOrchestratorBaseMapping(responseModel);
-        if (mapping && Object.prototype.hasOwnProperty.call(table, mapping.baseKey) && table[mapping.baseKey]) {
-            return table[mapping.baseKey];
+            return findStrictPricingKey(catalogId, table);
         }
     }
     return null;
@@ -356,11 +404,11 @@ export function findPricing(
  *    every user running a non-English UI. Dropping the trailing parenthetical
  *    recovers the base name, which is locale-independent.
  */
-function kebabCandidates(displayName: string): string[] {
+const kebabCandidates = memoizeCatalogLookup((displayName: string): readonly string[] => {
     const kebab = (s: string, dashDecimals: boolean): string => {
         // Family-only response identifiers can use constant-style underscores,
         // even though they intentionally cannot resolve to a concrete effort.
-        const base = s.replace(/[()]/g, '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+        const base = s.replace(/\[[^\]]*\]/g, '').replace(/[()]/g, '').trim().toLowerCase().replace(/[\s_]+/g, '-');
         return dashDecimals ? base.replace(/(\d+)\.(\d+)/g, '$1-$2') : base;
     };
     // Coordinator, worker, and specialized non-effort variants (e.g. M669 Orchestrator, M578 Sonar)
@@ -376,7 +424,7 @@ function kebabCandidates(displayName: string): string[] {
         out.push(kebab(withoutTier, false), kebab(withoutTier, true));
     }
     return out.filter((v, i) => v && out.indexOf(v) === i);
-}
+});
 
 /**
  * Resolve pricing for a model, letting the user's custom prices win.
@@ -395,7 +443,7 @@ function kebabCandidates(displayName: string): string[] {
 export function findPricingWithCustom(
     responseModel: string,
     custom: Record<string, ModelPricing>,
-    base: Record<string, ModelPricing> = DEFAULT_PRICING,
+    base: Record<string, ModelPricing> | null = DEFAULT_PRICING,
     orchestratorPricingMode: OrchestratorPricingMode = getOrchestratorPricingMode(),
 ): ModelPricing | null {
     if (responseModel && Object.keys(custom).length > 0) {
@@ -415,7 +463,8 @@ export function findPricingWithCustom(
         const viaCustom = findPricing(responseModel, custom, 'strict');
         if (viaCustom) { return viaCustom; }
     }
-    return findPricing(responseModel, base, orchestratorPricingMode);
+    // A null base requests only custom prices. Never search an empty fallback table.
+    return base && findPricing(responseModel, base, orchestratorPricingMode);
 }
 
 /** Resolve the standard rate at usage time, while every explicit custom rate wins. */
@@ -431,21 +480,28 @@ export function findPricingForDate(
 
 type PricingRule = (at: PricingDate) => ModelPricing | null;
 
-/** Keep only model resolution in the batch. The exact usage instant (including
- * its zone offset and invalid-date handling) is still evaluated on every call. */
+/** One batch per custom price set and mode. Recheck catalog revisions and
+ * mutable route targets, and always evaluate the exact usage instant. */
 export function createBatchPricingLookup(
     custom: Record<string, ModelPricing> = {},
     mode: OrchestratorPricingMode = getOrchestratorPricingMode(),
 ): (model: string, at: PricingDate) => ModelPricing | null {
-    const rules = new Map<string, PricingRule>();
-    return (model, at) => {
-        let rule = rules.get(model);
-        if (!rule) {
-            rule = resolvePricingRule(model, custom, DEFAULT_PRICING, mode);
-            rules.set(model, rule);
-        }
-        return rule(at);
-    };
+    const rules = memoizeCatalogLookup(model => {
+        const resolve = () => resolvePricingRule(model, custom, DEFAULT_PRICING, mode);
+        let rule = resolve();
+        const mapping = mode === 'mapped' && getOrchestratorBaseMapping(model);
+        if (!mapping) { return rule; }
+        let baseKey: string | undefined = mapping.baseKey;
+        return (at: PricingDate) => {
+            const current = getOrchestratorBaseMapping(model)?.baseKey;
+            if (current !== baseKey) {
+                rule = resolve();
+                baseKey = current;
+            }
+            return rule(at);
+        };
+    }, 'batch');
+    return (model, at) => rules(model)(at);
 }
 
 function resolvePricingRule(
@@ -454,9 +510,12 @@ function resolvePricingRule(
     base: Record<string, ModelPricing>,
     mode: OrchestratorPricingMode,
 ): PricingRule {
-    const override = Object.keys(custom).length ? findPricingWithCustom(model, custom, {}, 'strict') : null;
+    const override = findPricingWithCustom(model, custom, null, 'strict');
     if (override) { return () => override; }
-    const pricing = findPricing(model, base, mode);
+    return ruleForRate(findPricing(model, base, mode), base);
+}
+
+function ruleForRate(pricing: ModelPricing | null, base: Record<string, ModelPricing>): PricingRule {
     if (!pricing) { return () => null; }
     // Check both immutable rate eras before reading dynamic default getters;
     // crossing midnight between two reads must not lose the family identity.
@@ -515,7 +574,7 @@ export function resolvePricingDetail(
     const mapping = getOrchestratorBaseMapping(model);
 
     // 1. User custom override always wins.
-    const customMatch = findPricingWithCustom(model, custom, {}, 'strict');
+    const customMatch = findPricingWithCustom(model, custom, null, 'strict');
     if (customMatch) {
         return {
             pricing: customMatch,
@@ -661,7 +720,7 @@ export function getUpcomingRateChangeForModel(
     orchestratorPricingMode: OrchestratorPricingMode = getOrchestratorPricingMode(),
 ): UpcomingRateChange | null {
     if (!model || !model.trim()) { return null; }
-    if (findPricingWithCustom(model, custom, {}, 'strict')) { return null; }
+    if (findPricingWithCustom(model, custom, null, 'strict')) { return null; }
     const upcoming = getUpcomingRateChanges(nowMs, withinDays);
     if (upcoming.length === 0) { return null; }
     // Match against a single-entry probe table so exact variant & alias rules apply identically.
@@ -704,6 +763,34 @@ export function costFromTokens(
         (t.cacheReadTokens || 0) * pricing.cacheRead +
         (t.thinkingTokens || 0) * pricing.thinking
     ) / 1_000_000;
+}
+
+/** Calculate call cost including explicit 5m/1h ephemeral cache write tokens when available (e.g. Claude Code). */
+export function costFromTokensWithCacheWrite(
+    t: {
+        inputTokens: number;
+        outputTokens: number;
+        thinkingTokens: number;
+        cacheReadTokens: number;
+        cacheCreation5mTokens?: number;
+        cacheCreation1hTokens?: number;
+        cacheCreationTokens?: number;
+    },
+    pricing: ModelPricing,
+): number {
+    const base = costFromTokens(t, pricing);
+    const w5m = Math.max(0, t.cacheCreation5mTokens ?? 0);
+    const w1h = Math.max(0, t.cacheCreation1hTokens ?? 0);
+    let writeCost = 0;
+    if (w5m > 0 || w1h > 0) {
+        const rate5m = pricing.cacheWrite5m ?? pricing.cacheWrite ?? 0;
+        const rate1h = pricing.cacheWrite1h ?? pricing.cacheWrite ?? 0;
+        writeCost = (w5m * rate5m + w1h * rate1h) / 1_000_000;
+    } else if ((t.cacheCreationTokens ?? 0) > 0 && (pricing.cacheWrite5m || pricing.cacheWrite)) {
+        const rate = pricing.cacheWrite5m ?? pricing.cacheWrite ?? 0;
+        writeCost = (Math.max(0, t.cacheCreationTokens ?? 0) * rate) / 1_000_000;
+    }
+    return base + writeCost;
 }
 
 interface PricingTokenUsage {
@@ -766,15 +853,17 @@ export function calculateUsageCosts(
     const fields = ['inputTokens', 'outputTokens', 'thinkingTokens', 'cacheReadTokens'] as const;
     // A retrieval/snapshot time is never a usage date. Only a caller supplying
     // an actual archived calendar day may price the otherwise undated remainder.
-    const lookup = createBatchPricingLookup(custom, mode);
-    const pricing = lookup(model, options.at ?? '');
     const detail = resolvePricingDetail(model, custom, { orchestratorPricingMode: mode });
-    const usableCalls = (options.callCount === undefined || calls.length <= options.callCount)
+    const lookup = calls.length ? createBatchPricingLookup(custom, mode) : undefined;
+    const pricing = lookup ? lookup(model, options.at ?? '')
+        : detail.provenance === 'custom' ? detail.pricing
+        : ruleForRate(detail.pricing, DEFAULT_PRICING)(options.at ?? '');
+    const usableCalls = calls.length > 0 && (options.callCount === undefined || calls.length <= options.callCount)
         && fields.every(field => calls.every(call => Number.isFinite(call[field]) && call[field] >= 0)
             && calls.reduce((sum, call) => sum + call[field], 0) <= tokens[field]);
     const remainder = { ...tokens };
     const parts: CostBreakdown[] = [];
-    if (usableCalls) {
+    if (lookup && usableCalls) {
         for (const call of calls) {
             const callPricing = lookup(call.model || model, call.createdAt);
             if (!callPricing) { continue; }
@@ -783,9 +872,9 @@ export function calculateUsageCosts(
         }
     }
     const hasRemainder = fields.some(field => remainder[field] > 0);
-    const override = findPricingWithCustom(model, custom, {}, 'strict');
-    const builtIn = findPricing(model, DEFAULT_PRICING, mode);
-    const scheduled = isScheduledPricingRate(builtIn, DEFAULT_PRICING);
+    const override = detail.provenance === 'custom';
+    const builtIn = detail.pricing;
+    const scheduled = detail.isScheduled;
     const strictUnpricedRoute = mode === 'strict' && detail.provenance === 'unpriced' && !!detail.mappedBaseKey;
     if (hasRemainder && !strictUnpricedRoute && !override && (scheduled || !pricing)
         && Number.isFinite(options.frozenCost) && (options.frozenCost || 0) > 0) {
@@ -802,7 +891,7 @@ export function calculateUsageCosts(
     }
     if (hasRemainder && pricing) { parts.push(tokenCostBreakdown(remainder, pricing)); }
     const incomplete = hasRemainder && !pricing;
-    const displayedPricing = incomplete ? null : pricing || parts[0]?.pricing || findPricingWithCustom(model, custom, DEFAULT_PRICING, mode);
+    const displayedPricing = incomplete ? null : pricing || parts[0]?.pricing || detail.pricing;
     const displayedProvenance: PricingProvenance = displayedPricing ? detail.provenance : 'unpriced';
     const usesHistoricalRates = parts.some(part => part.pricing !== displayedPricing);
     return parts.reduce<CostBreakdown>((total, part) => ({

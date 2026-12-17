@@ -54,12 +54,12 @@ import type {
 } from './daily-ledger';
 import { buildPricingTabContent, getPricingTabStyles } from './pricing-panel';
 import { createBatchPricingLookup, getOrchestratorBaseMapping, PricingStore, selectPricingModel, type ModelPricing, type OrchestratorPricingMode } from './pricing-store';
-import type { GMCallEntry, GMConversationData, GMSummary } from './gm-tracker';
+import { buildSummaryFromConversations, type GMCallEntry, type GMConversationData, type GMSummary } from './gm-tracker';
 import { isValidCallTimestamp } from './gm/parser';
 import { extractValidStepAnchor } from './gm/tracker';
 import type { RequestHistoryCall } from './core/request-history';
 import { ICON } from './webview-icons';
-import { esc, richTipAttrs as docRichTipAttrs, tBiHtml } from './webview-helpers';
+import { esc, richTipAttrs as docRichTipAttrs, skeletonCard, tBiHtml } from './webview-helpers';
 import { buildModelsTabContent, getModelsTabStyles } from './webview-models-tab';
 import { buildProfileContent, computeQuotaWindowElapsedPct, quotaGroupAt, resolveQuotaUsedBarVisual } from './webview-profile-tab';
 import {
@@ -98,6 +98,7 @@ import {
     type RequestRowsIsland,
     type RequestLedgerRow,
     type RequestModelTariff,
+    type RequestSourceSurface,
 } from './webview-requests-tab';
 import {
     buildSvgPatternDefsHtml,
@@ -194,7 +195,21 @@ import {
     type SubscriptionPlanPresetId,
 } from './core/pricing-validation';
 import type { SubscriptionConfig } from './cli-usage-scanner';
-import { isUpdateAvailableForVersion, panelAppearanceSettings, type LastUpdateCheckRecord } from './durable-state';
+import type {
+    AgentActivityStateMap,
+    AntigravityPoolContexts,
+    ClaudeBridgeInstallStatus,
+    MultiProviderSnapshot,
+    ProviderCacheSizes,
+} from './providers/types';
+import {
+    buildExternalProviderAccountSnapshots,
+    buildExternalProviderDailyRecords,
+    mergeGMSummariesWithProviders,
+    mergeMonthCostBreakdowns,
+    toProviderContextUsage,
+} from './providers/provider-aggregator';
+import { isUpdateAvailableForVersion, normalizeDashboardProviderFilter, panelAppearanceSettings, type DashboardProviderFilter, type LastUpdateCheckRecord } from './durable-state';
 import type { AppSettingsWithV118, CdpStatus, UpdateCheckResult } from './app/sidecar-types';
 import type { GlobalRulesStatus } from './global-rules';
 
@@ -349,6 +364,13 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     quotaCapEstimator?: QuotaCapEstimator | QuotaCapPersistedState | null;
     agyUsageCliStatus?: Partial<AgyUsageCliUiStatus> | null;
     showQuotaValue?: boolean;
+    externalProviders?: MultiProviderSnapshot | null;
+    externalProvidersLoading?: boolean;
+    providerCacheSizes?: ProviderCacheSizes | null;
+    antigravityPoolContexts?: AntigravityPoolContexts | null;
+    agentActivityState?: AgentActivityStateMap | null;
+    providerFilter?: DashboardProviderFilter;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
 }
 
 export interface MonitorDocumentBuildParams extends MonitorDocumentV1175Extras {
@@ -573,6 +595,13 @@ function resolveExtras(params: MonitorDocumentBuildParams): MonitorDocumentV1175
         showQuotaValue: pick('showQuotaValue')
             ?? (appS as Record<string, unknown> | undefined)?.showQuotaValue as boolean | undefined
             ?? params.settings?.showQuotaValue,
+        externalProviders: pick('externalProviders'),
+        externalProvidersLoading: pick('externalProvidersLoading'),
+        providerCacheSizes: pick('providerCacheSizes'),
+        antigravityPoolContexts: pick('antigravityPoolContexts'),
+        agentActivityState: pick('agentActivityState'),
+        providerFilter: pick('providerFilter') ?? appS?.dashboardProviderFilter,
+        claudeBridgeStatus: pick('claudeBridgeStatus'),
     };
 }
 
@@ -865,8 +894,11 @@ function buildRequestLedgerRowsFromTelemetry(options: {
         }
     }
     const rows: RequestLedgerRow[] = [];
-    const reqSource = surface === 'app-sidecar' ? 'app' : 'ide';
+    const defaultReqSource: RequestSourceSurface = surface === 'app-sidecar' ? 'app' : 'ide';
     for (const [cascadeId, conv] of convMap.entries()) {
+        const reqSource: RequestSourceSurface = cascadeId.startsWith('claude:')
+            ? 'claude-code'
+            : (cascadeId.startsWith('codex:') ? 'codex' : defaultReqSource);
         const identity = display.displayIdentities.get(cascadeId);
         if (!identity) { continue; }
         const { sessionHandle, workspaceHandle } = identity;
@@ -897,21 +929,37 @@ function buildRequestLedgerRowsFromTelemetry(options: {
                     if (typeof name === 'string' && name.trim()) { tools.push(name); }
                 }
             }
+            if ((reqSource === 'claude-code' || reqSource === 'codex') && tools.length === 0 && Array.isArray(call.toolNames) && call.toolNames.length > 0) {
+                for (const name of call.toolNames) {
+                    if (typeof name === 'string' && name.trim() && !tools.includes(name)) {
+                        tools.push(name);
+                    }
+                }
+            }
             const cache = measuredCacheTokens(call);
+            const writeTok = cache.cacheCreationTokens ?? 0;
+            const cacheTtlFields = writeTok > 0 && call.creditType === 'claude-cache-1h'
+                ? { cacheCreation1hTokens: writeTok, cacheCreation5mTokens: 0, inferredWriteTtl: '1h' as const }
+                : (writeTok > 0 && call.creditType === 'claude-cache-5m'
+                    ? { cacheCreation5mTokens: writeTok, cacheCreation1hTokens: 0, inferredWriteTtl: '5m' as const }
+                    : {});
+            const isPriceableUnpriced = !tariff && ((call.inputTokens ?? 0) > 0 || (call.outputTokens ?? 0) > 0
+                || (cache.cacheReadTokens ?? 0) > 0 || (cache.cacheCreationTokens ?? 0) > 0);
+            const compacted = (call.checkpointSummaries?.length ?? 0) > 0;
+            const retries = call.retries ?? 0;
             rows.push({
                 id: callId,
                 callKey: callId,
-                timestampIso: validTsMs !== null ? new Date(validTsMs).toISOString() : undefined,
                 timestampMs: validTsMs,
-                ageMin: validTsMs !== null ? Math.max(0, (nowMs - validTsMs) / 60_000) : undefined,
                 source: reqSource,
                 display: identity, workspaceHandle, sessionHandle, sessionId: sessionHandle,
-                isOrchestrator,
+                ...(isOrchestrator ? { isOrchestrator } : {}),
                 model: privacyMasked ? maskAccountText(modelLabel) : modelLabel,
                 responseModel: privacyMasked ? maskAccountText(call.responseModel || resolvedId) : (call.responseModel || resolvedId),
                 // Input is the new (uncached) portion. Cache reads and writes are additive.
                 uncachedInput: call.inputTokens ?? null,
                 ...cache,
+                ...cacheTtlFields,
                 outputTokens: call.outputTokens ?? null,
                 thinkingTokens: call.thinkingTokens ?? null,
                 ttftSeconds: typeof call.ttftSeconds === 'number' && call.ttftSeconds > 0 ? call.ttftSeconds : null,
@@ -921,16 +969,15 @@ function buildRequestLedgerRowsFromTelemetry(options: {
                     : null,
                 contextDeltaTokens: deltaTok,
                 contextTokensUsed: ctxUsed,
-                compacted: (call.checkpointSummaries?.length ?? 0) > 0,
-                status: call.hasError ? 'failed' : ((call.retries ?? 0) > 0 ? 'retried' : 'ok'),
-                retries: call.retries ?? 0,
-                errorCode: call.hasError ? 'RPC_ERROR' : undefined,
+                ...(compacted ? { compacted: true } : {}),
+                status: call.hasError ? 'failed' : (retries > 0 ? 'retried' : 'ok'),
+                ...(retries > 0 ? { retries } : {}),
+                ...(call.hasError ? { errorCode: 'RPC_ERROR' } : {}),
                 ...(tools.length ? { toolCategory: classifyRequestToolCategory(undefined, tools) } : {}),
                 ...(!privacyMasked && display.displayPolicy === 'local' && tools.length ? { toolNames: tools } : {}),
                 turnIndex: ++turnIndex,
                 tariff,
-                isPriceableUnpriced: !tariff && ((call.inputTokens ?? 0) > 0 || (call.outputTokens ?? 0) > 0
-                    || (cache.cacheReadTokens ?? 0) > 0 || (cache.cacheCreationTokens ?? 0) > 0),
+                ...(isPriceableUnpriced ? { isPriceableUnpriced: true } : {}),
             });
         }
     }
@@ -1442,6 +1489,41 @@ export function buildMonitorMastheadControlsHtml(extras: MonitorDocumentV1175Ext
         focusable: true,
     });
 
+    const activeFilter = normalizeDashboardProviderFilter(extras.providerFilter ?? extras.appSettings?.dashboardProviderFilter);
+    const providerButtons: Array<{ id: DashboardProviderFilter; en: string; zh: string; bodyEn: string; bodyZh: string }> = [
+        {
+            id: 'all', en: 'All', zh: '全部',
+            bodyEn: 'Combine Antigravity, Claude Code, and Codex telemetry across tabs.',
+            bodyZh: '合并显示 Antigravity、Claude Code 与 Codex 数据。',
+        },
+        {
+            id: 'antigravity', en: 'Antigravity', zh: 'Antigravity',
+            bodyEn: 'Show Antigravity local language service telemetry only.',
+            bodyZh: '仅显示 Antigravity 本地服务遥测数据。',
+        },
+        {
+            id: 'claude-code', en: 'Claude Code', zh: 'Claude Code',
+            bodyEn: 'Show Claude Code (~/.claude) sessions, costs, context, and 5h/7d quotas only.',
+            bodyZh: '仅显示 Claude Code (~/.claude) 会话、费用、上下文与 5h/7d 配额。',
+        },
+        {
+            id: 'codex', en: 'Codex', zh: 'Codex',
+            bodyEn: 'Show ChatGPT / Codex (~/.codex) sessions, costs, context, and 5h/7d quotas only.',
+            bodyZh: '仅显示 ChatGPT / Codex (~/.codex) 会话、费用、上下文与 5h/7d 配额。',
+        },
+    ];
+    const providerFilterHtml = `<div class="masthead-provider-filter" id="providerFilterGroup" role="group" aria-label="${esc(tBi('Filter by provider', '按提供商筛选'))}" data-provider-filter="${activeFilter}">${
+        providerButtons.map(btn => {
+            const isActive = activeFilter === btn.id;
+            const pTip = docRichTipAttrs({
+                key: `topbar:provider:${btn.id}`,
+                title: tBi(btn.en, btn.zh),
+                body: tBi(btn.bodyEn, btn.bodyZh),
+            });
+            return `<button type="button" class="provider-filter-btn${isActive ? ' is-active' : ''}" id="providerFilterBtn-${btn.id}" data-action="setProviderFilter" data-provider="${btn.id}" aria-pressed="${isActive ? 'true' : 'false'}"${pTip}>${esc(tBi(btn.en, btn.zh))}</button>`;
+        }).join('')
+    }</div>`;
+
     return `
         <div class="masthead-context-controls">
             <label class="conv-switcher-wrap" for="conversationSwitcher">
@@ -1455,6 +1537,7 @@ export function buildMonitorMastheadControlsHtml(extras: MonitorDocumentV1175Ext
                 ${locked ? ICON.lock : ICON.unlock}
                 <span>${tBiHtml('Lock to Main Agent', '锁定主会话')}</span>
             </button>
+            ${providerFilterHtml}
         </div>
         <div class="masthead-context-badges">
             ${staleBadgeHtml}
@@ -1535,28 +1618,70 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         extras = resolveExtras(params);
         display = currentDisplayMetadata(extras) ?? display;
     }
-    const rawUsage = params.currentUsage !== undefined ? params.currentUsage : (params.data ?? null);
-    const usage = extras.observation && extras.observation.subjectCascadeId !== rawUsage?.cascadeId ? null : rawUsage;
-    // Overview, Context and the HUD must all discard the previous subject's checkpoints.
-    const scopedContextBreakdown = extras.observation && (!usage || extras.observation.isZeroStepFresh)
+    const rawExternalProviders = extras.externalProviders ?? params.externalProviders ?? null;
+    const providerFilter: DashboardProviderFilter = normalizeDashboardProviderFilter(
+        extras.providerFilter ?? extras.appSettings?.dashboardProviderFilter ?? params.settings?.dashboardProviderFilter,
+    );
+    const isExternalOnlyFilter = providerFilter === 'claude-code' || providerFilter === 'codex';
+    const externalProviders: MultiProviderSnapshot | null = !rawExternalProviders || providerFilter === 'antigravity'
         ? null
-        : extras.contextBreakdown;
+        : providerFilter === 'all'
+            ? rawExternalProviders
+            : {
+                claudeCode: providerFilter === 'claude-code'
+                    ? rawExternalProviders.claudeCode
+                    : { ...rawExternalProviders.claudeCode, available: false, enabled: false, activeSession: null, conversations: [], quota: null },
+                codex: providerFilter === 'codex'
+                    ? rawExternalProviders.codex
+                    : { ...rawExternalProviders.codex, available: false, enabled: false, activeSession: null, conversations: [], quota: null },
+                combinedConversations: providerFilter === 'claude-code'
+                    ? rawExternalProviders.claudeCode.conversations
+                    : rawExternalProviders.codex.conversations,
+                workspaceBySessionId: providerFilter === 'claude-code'
+                    ? rawExternalProviders.claudeCode.workspaceBySessionId
+                    : rawExternalProviders.codex.workspaceBySessionId,
+                combinedSummary: rawExternalProviders.combinedSummary,
+                extraQuotaGroups: rawExternalProviders.extraQuotaGroups.filter(g => g.key === `provider:${providerFilter}`),
+                contextUsagesByProvider: providerFilter === 'claude-code' && rawExternalProviders.contextUsagesByProvider['claude-code']
+                    ? { 'claude-code': rawExternalProviders.contextUsagesByProvider['claude-code'] }
+                    : (providerFilter === 'codex' && rawExternalProviders.contextUsagesByProvider.codex
+                        ? { codex: rawExternalProviders.contextUsagesByProvider.codex }
+                        : {}),
+            };
+    const rawUsage = params.currentUsage !== undefined ? params.currentUsage : (params.data ?? null);
+    const nativeUsage = isExternalOnlyFilter
+        ? null
+        : (extras.observation && extras.observation.subjectCascadeId !== rawUsage?.cascadeId ? null : rawUsage);
+    const fallbackExternalSession = !nativeUsage && externalProviders
+        ? (externalProviders.claudeCode.activeSession ?? externalProviders.codex.activeSession ?? null)
+        : null;
+    const usage = nativeUsage ?? (fallbackExternalSession ? toProviderContextUsage(fallbackExternalSession) : null);
+    // Overview, Context and the HUD must all discard the previous subject's checkpoints.
+    const scopedContextBreakdown = nativeUsage
+        ? (extras.observation && extras.observation.isZeroStepFresh ? null : extras.contextBreakdown)
+        : (fallbackExternalSession?.breakdown ?? (isExternalOnlyFilter ? null : (extras.contextBreakdown ?? null)));
     const monitorStatus = normalizeMonitorStatus(params.monitorStatus ?? params.backendStatus, usage);
-    const allUsages = params.allTrajectoryUsages ?? (usage ? [usage] : []);
-    const allTrajectories = params.allTrajectories ?? [];
+    const allUsages = isExternalOnlyFilter
+        ? (usage ? [usage] : [])
+        : (params.allTrajectoryUsages ?? (usage ? [usage] : []));
+    const allTrajectories = isExternalOnlyFilter ? [] : (params.allTrajectories ?? []);
     const privacyMasked = extras.privacyMasked !== false;
-    const rawUser = params.userInfo !== undefined ? params.userInfo : (params.userStatus?.userInfo ?? null);
+    const rawUser = isExternalOnlyFilter
+        ? null
+        : (params.userInfo !== undefined ? params.userInfo : (params.userStatus?.userInfo ?? null));
     const userInfo = rawUser && privacyMasked ? { ...rawUser,
         defaultModelLabel: maskAccountText(rawUser.defaultModelLabel || ''),
         userTierDescription: maskAccountText(rawUser.userTierDescription || ''),
         modelSortOrder: rawUser.modelSortOrder?.map(maskAccountText),
     } : rawUser;
-    const configs = params.modelConfigs ?? params.userStatus?.configs ?? [];
+    const configs = isExternalOnlyFilter ? [] : (params.modelConfigs ?? params.userStatus?.configs ?? []);
     const modelConfigs = privacyMasked ? maskModelConfigOutput(configs) : configs;
     const workspaceUri = params.workspaceUri ?? '';
     const accountSnapshots = params.accountSnapshots ?? [];
     const billingDays = params.billingDays ?? {};
-    const quotaSummary = privacyMasked ? sanitizeQuotaSummaryForPrivacy(params.quotaSummary, maskAccountText) : params.quotaSummary;
+    const quotaSummary = isExternalOnlyFilter
+        ? undefined
+        : (privacyMasked ? sanitizeQuotaSummaryForPrivacy(params.quotaSummary, maskAccountText) : params.quotaSummary);
     const activeAccountHandle = extras.accountHandle
         || accountSnapshots.find(s => s.isActive)?.accountHandle
         || params.activeAccountKey
@@ -1564,11 +1689,52 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
     const activeBillingDay = billingDays[activeAccountHandle]
         ?? billingDays[userInfo?.email ?? params.activeAccountKey ?? '']
         ?? 0;
-    const resolvedActiveCascadeId = extras.observation ? extras.observation.subjectCascadeId ?? undefined : extras.activeConversationId ?? usage?.cascadeId ?? undefined;
-    const { todayLedgerActive, ledgerSettled } = resolveDailyLedgerBuckets(params);
-    const gmSummary = params.gmSummary ?? null;
-    const gmFullSummary = params.gmFullSummary ?? gmSummary;
-    const gmConversations = params.gmConversations ?? {};
+    const resolvedActiveCascadeId = nativeUsage
+        ? (extras.observation ? extras.observation.subjectCascadeId ?? undefined : extras.activeConversationId ?? usage?.cascadeId ?? undefined)
+        : (fallbackExternalSession?.sessionId ?? (isExternalOnlyFilter ? undefined : extras.activeConversationId) ?? undefined);
+    const { todayLedgerActive: rawTodayLedgerActive, ledgerSettled: rawLedgerSettled } = resolveDailyLedgerBuckets(params);
+    const todayLedgerActive = isExternalOnlyFilter ? [] : rawTodayLedgerActive;
+    const ledgerSettled = isExternalOnlyFilter ? [] : rawLedgerSettled;
+    const externalConvs = externalProviders?.combinedConversations ?? [];
+    const gmSummary = isExternalOnlyFilter
+        ? (externalConvs.length > 0 ? buildSummaryFromConversations([...externalConvs], new Date(params.now ?? Date.now()).toISOString()) : null)
+        : mergeGMSummariesWithProviders(params.gmSummary ?? null, externalConvs);
+    const gmFullSummary = isExternalOnlyFilter
+        ? gmSummary
+        : mergeGMSummariesWithProviders(params.gmFullSummary ?? params.gmSummary ?? null, externalConvs);
+    const gmConversations: Record<string, GMConversationData> = isExternalOnlyFilter
+        ? {}
+        : { ...(params.gmConversations ?? {}) };
+    for (const extConv of externalConvs) {
+        if (!gmConversations[extConv.cascadeId]) {
+            gmConversations[extConv.cascadeId] = extConv;
+        }
+    }
+    const baseDisplay = display;
+    // Ensure displayIdentities includes external provider sessions so Requests & Sessions render them cleanly
+    if (externalConvs.length > 0) {
+        const extIdentities = new Map(display.displayIdentities);
+        let addedAny = false;
+        for (const extConv of externalConvs) {
+            if (!extIdentities.has(extConv.cascadeId)) {
+                addedAny = true;
+                const maskExternalNames = display.displayPolicy !== 'local';
+                const label = maskExternalNames ? `Session ${extIdentities.size + 1}` : (extConv.title || extConv.cascadeId);
+                const wsPath = externalProviders?.workspaceBySessionId?.[extConv.cascadeId] || '';
+                const wsLeaf = wsPath ? wsPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'Workspace' : 'Local';
+                extIdentities.set(extConv.cascadeId, {
+                    sessionHandle: extConv.cascadeId,
+                    sessionLabel: label,
+                    workspaceHandle: wsPath || '__local__',
+                    workspaceLabel: maskExternalNames ? 'Workspace' : wsLeaf,
+                    workspaceAttributed: Boolean(wsPath),
+                });
+            }
+        }
+        if (addedAny) {
+            display = { ...display, displayIdentities: extIdentities };
+        }
+    }
     const { store: pricingStore, customPricing } = resolvePricingStore(params);
     const dailyStore = extras.calendarOptions?.archiveState ? undefined : resolveDailyStore(params);
     const now = params.now ?? Date.now();
@@ -1635,9 +1801,13 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         privacyMasked,
         nowMs: now,
     });
-    const historyNotice = requestHistoryNotice(params.historyState, liveRows.length);
-    const island = { rows: liveRows, history: historyNotice ? undefined : encodeRequestHistory(display, liveRows, now, modelFor),
-        historyState: params.historyState, currency: displayCurrency };
+    const historyNotice = isExternalOnlyFilter ? undefined : requestHistoryNotice(params.historyState, liveRows.length);
+    const island = {
+        rows: liveRows,
+        history: historyNotice || isExternalOnlyFilter ? undefined : encodeRequestHistory(baseDisplay, liveRows, now, modelFor),
+        historyState: isExternalOnlyFilter ? undefined : params.historyState,
+        currency: displayCurrency,
+    };
     const requestRows = decodeRequestRows(island);
     const isEmptySessionState = !usage && allTrajectories.length === 0 && requestRows.length === 0;
     const requestsDataIsland = `<template id="acmRequestsRowsJson" data-requests-island="true" hidden>${safeJsonForDataScript(island)}</template>`;
@@ -1693,31 +1863,37 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
             orchestratorSettings: params.orchestratorSettings,
             orchestratorPricingMode,
             quotaSummary,
-            todayCostUsd: params.todayCostUsd,
-            sessionCostUsd: params.sessionCostUsd,
+            todayCostUsd: isExternalOnlyFilter
+                ? ((providerFilter === 'claude-code'
+                    ? externalProviders?.claudeCode.todayTotals.estimatedCostUsd
+                    : externalProviders?.codex.todayTotals.estimatedCostUsd) ?? 0)
+                : params.todayCostUsd,
+            sessionCostUsd: isExternalOnlyFilter
+                ? undefined
+                : params.sessionCostUsd,
             contextBreakdown: scopedContextBreakdown,
-            quotaRunways: extras.quotaRunways,
-            isCustomModelActive: extras.isCustomModelActive,
+            quotaRunways: isExternalOnlyFilter ? undefined : extras.quotaRunways,
+            isCustomModelActive: isExternalOnlyFilter ? false : extras.isCustomModelActive,
             staleState: extras.staleState,
             surface: extras.surface,
             displayCurrency,
             quotaNotificationThreshold,
-            lowQuotaWarning: extras.lowQuotaWarning,
-            turnCacheInfo: extras.turnCacheInfo,
-            watermarks: extras.watermarks,
-            speedSample: extras.speedSample,
-            orchestratorSplit: extras.orchestratorSplit,
-            observation: extras.observation,
-            inspectedMemberId: extras.inspectedMemberId,
+            lowQuotaWarning: isExternalOnlyFilter ? undefined : extras.lowQuotaWarning,
+            turnCacheInfo: isExternalOnlyFilter ? undefined : extras.turnCacheInfo,
+            watermarks: isExternalOnlyFilter ? undefined : extras.watermarks,
+            speedSample: isExternalOnlyFilter ? undefined : extras.speedSample,
+            orchestratorSplit: isExternalOnlyFilter ? undefined : extras.orchestratorSplit,
+            observation: isExternalOnlyFilter ? undefined : extras.observation,
+            inspectedMemberId: isExternalOnlyFilter ? undefined : extras.inspectedMemberId,
             lockToMainAgent: extras.lockToMainAgent,
-            inspectedMemberLabel: extras.inspectedMemberLabel,
-            lockedRootId: extras.lockedRootId,
-            lockPendingUnavailable: extras.lockPendingUnavailable,
-            retargetOfferId: extras.retargetOfferId,
-            retargetOfferTitle: extras.retargetOfferTitle,
-            swarmOverview,
-            swarmTopology: extras.swarmTopology,
-            swarmGroupCost: extras.swarmGroupCost,
+            inspectedMemberLabel: isExternalOnlyFilter ? undefined : extras.inspectedMemberLabel,
+            lockedRootId: isExternalOnlyFilter ? undefined : extras.lockedRootId,
+            lockPendingUnavailable: isExternalOnlyFilter ? undefined : extras.lockPendingUnavailable,
+            retargetOfferId: isExternalOnlyFilter ? undefined : extras.retargetOfferId,
+            retargetOfferTitle: isExternalOnlyFilter ? undefined : extras.retargetOfferTitle,
+            swarmOverview: isExternalOnlyFilter ? undefined : swarmOverview,
+            swarmTopology: isExternalOnlyFilter ? undefined : extras.swarmTopology,
+            swarmGroupCost: isExternalOnlyFilter ? undefined : extras.swarmGroupCost,
             handoffPreview: extras.handoffPreview,
             recoveryBrief: extras.recoveryBrief,
             cacheTtl: extras.cacheTtl,
@@ -1738,6 +1914,12 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
             privacyMasked,
             account: activeAccountKey,
             showQuotaValue: extras.showQuotaValue,
+            externalProviders,
+            externalProvidersLoading: extras.externalProvidersLoading,
+            providerCacheSizes: extras.providerCacheSizes ?? params.providerCacheSizes ?? null,
+            antigravityPoolContexts: extras.antigravityPoolContexts ?? params.antigravityPoolContexts ?? null,
+            agentActivityState: extras.agentActivityState ?? params.agentActivityState ?? null,
+            claudeBridgeStatus: extras.claudeBridgeStatus ?? null,
         },
     );
     const contextReading = usage ? getContextReading(usage) : null;
@@ -1770,10 +1952,10 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
 
     const chatOptions = {
         historyNotice,
-        swarmTopology: extras.swarmTopology,
-        swarmOverview,
-        inspectedMemberId: extras.inspectedMemberId,
-        lockedRootId: extras.lockedRootId,
+        swarmTopology: isExternalOnlyFilter ? undefined : extras.swarmTopology,
+        swarmOverview: isExternalOnlyFilter ? undefined : swarmOverview,
+        inspectedMemberId: isExternalOnlyFilter ? undefined : extras.inspectedMemberId,
+        lockedRootId: isExternalOnlyFilter ? undefined : extras.lockedRootId,
         displayCurrency, privacyMasked, copyRegister, a11yPatternOverlay,
         requests: requestRows,
         displayIdentities: extras.displayIdentities,
@@ -1783,15 +1965,26 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         allTrajectories, usage, gmSummary, gmConversations, workspaceUri, undefined, chatOptions,
     );
 
-    const monthCosts = pricingStore && dailyStore?.getMonthCostBreakdown(nowDate.getFullYear(), nowDate.getMonth() + 1);
+    const externalCalendarRecords = buildExternalProviderDailyRecords(
+        externalProviders,
+        providerFilter,
+        customPricing,
+        orchestratorPricingMode,
+    );
+    const agyMonthCosts = isExternalOnlyFilter
+        ? undefined
+        : (pricingStore && dailyStore?.getMonthCostBreakdown(nowDate.getFullYear(), nowDate.getMonth() + 1));
+    const monthCosts = pricingStore
+        ? mergeMonthCostBreakdowns(agyMonthCosts, externalCalendarRecords, nowDate.getFullYear(), nowDate.getMonth() + 1)
+        : undefined;
     const modelKey = monthCosts && privacyMasked ? maskedOutputKeys(monthCosts.models.map(model => model.name)) : undefined;
     const pricingHtml = pricingStore
         ? buildPricingTabContent(
             gmFullSummary,
             pricingStore,
             monthCosts && modelKey ? { ...monthCosts, models: monthCosts.models.map(model => ({ ...model, name: modelKey(model.name) })) } : monthCosts,
-            ledgerSettled,
-            todayLedgerActive,
+            isExternalOnlyFilter ? [] : ledgerSettled,
+            isExternalOnlyFilter ? [] : todayLedgerActive,
             [usage, ...allUsages].some(item => (item?.imageGenStepCount || 0) > 0),
             {
                 orchestratorSettings: params.orchestratorSettings,
@@ -1824,6 +2017,11 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         privacyMasked,
         account: activeAccountKey,
         viewportWidthPx: extras.viewportWidthPx,
+        externalProviders,
+        externalProvidersLoading: extras.externalProvidersLoading,
+        providerFilter,
+        claudeBridgeStatus: extras.claudeBridgeStatus ?? null,
+        surface: extras.surface === 'app-sidecar' ? 'app-sidecar' : 'ide',
     });
 
     const hasLiveLedgerData = todayLedgerActive.length > 0 || ledgerSettled.length > 0;
@@ -1842,7 +2040,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
     const defaultCalendarOptions: CalendarRenderOptions = {
         copyRegister,
         a11yPatternOverlay,
-        ...(hasLiveLedgerData
+        ...(!isExternalOnlyFilter && hasLiveLedgerData
             ? {
                 liveLedger: {
                     active: todayLedgerActive,
@@ -1852,6 +2050,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
                 },
             }
             : {}),
+        ...(externalCalendarRecords.length > 0 ? { externalRecords: externalCalendarRecords } : {}),
         currency: displayCurrency as CalendarRenderOptions['currency'],
         subscription: subscriptionConfig as CalendarRenderOptions['subscription'],
         customPricing,
@@ -1864,11 +2063,12 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
     };
     const mergedCalendarOptions = {
         ...defaultCalendarOptions, ...extras.calendarOptions,
+        ...(isExternalOnlyFilter ? { sourceFilter: 'all' as const } : {}),
         privacyMasked: privacyMasked || extras.calendarOptions?.privacyMasked === true,
         workspaceDisplayIdentities: display.workspaceDisplayIdentities,
     };
 
-    const calendarHtml = buildCalendarDashboardContent(dailyStore, calYear, calMonth, mergedCalendarOptions);
+    const calendarHtml = buildCalendarDashboardContent(isExternalOnlyFilter ? undefined : dailyStore, calYear, calMonth, mergedCalendarOptions);
     const profileHtml = buildProfileContent(userInfo, activeBillingDay, {
         privacyMasked,
         accountHandle: activeAccountHandle || undefined,
@@ -1934,6 +2134,11 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         quotaDirectionMode: extras.quotaDirectionMode,
     };
 
+    const combinedAccountSnapshots = [
+        ...accountSnapshots,
+        ...buildExternalProviderAccountSnapshots(rawExternalProviders, now),
+    ];
+
     const tabs: MonitorTabsPayload = {
         overview: overviewHtml + eoc,
         requests: requestsHtml,
@@ -1949,14 +2154,14 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         calendar: calendarHtml,
         profile: profileHtml,
         about: aboutHtml + eoc,
-        accountPopover: accountSnapshots.length > 0 ? buildAccountStatusPanel(accountSnapshots, billingDays, accountPanelOpts) : '',
-        accountPopoverHasReady: accountSnapshots.length > 0 ? hasAccountReadyPool(accountSnapshots) : false,
-        mastheadControls: buildMonitorMastheadControlsHtml(extras),
+        accountPopover: combinedAccountSnapshots.length > 0 ? buildAccountStatusPanel(combinedAccountSnapshots, billingDays, accountPanelOpts) : '',
+        accountPopoverHasReady: combinedAccountSnapshots.length > 0 ? hasAccountReadyPool(combinedAccountSnapshots) : false,
+        mastheadControls: buildMonitorMastheadControlsHtml({ ...extras, providerFilter }),
         nativeHud: nativeHudHtml,
     };
-    // Keep legacy property reads, but send each large HTML fragment only once per poll.
-    if (island.history) {
-        for (const key of ['gm', 'gmdata', 'chats']) { Object.defineProperty(tabs, key, { enumerable: false }); }
+    // Keep legacy property reads, but serialize each large HTML fragment only once per poll.
+    for (const key of ['gm', 'gmdata', 'chats', 'usage', 'quotas']) {
+        Object.defineProperty(tabs, key, { enumerable: false });
     }
     return tabs;
 }
@@ -2070,7 +2275,7 @@ export function buildMonitorShellHtml(params: MonitorShellParams): string {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">${cspMetaHtml}
-<title>${esc(tBi('Antigravity Monitor', 'Antigravity 监控面板'))}</title>
+<title>${esc(tBi('Anticlaudex', 'Anticlaudex 监控面板'))}</title>
 <style>
 ${getStyles()}
 ${getOverviewStyles()}
@@ -2099,8 +2304,8 @@ ${extras.extraHeadHtml || ''}
         <header class="topbar-title">
             <div class="topbar-title-left">
                 <h1>
-                    ${ICON.chart}
-                    <span class="topbar-brand-text">${tBiHtml('Antigravity Monitor', 'Antigravity 监控面板')}</span>
+                    ${ICON.brandLogo}
+                    <span class="topbar-brand-text">${tBiHtml('Anticlaudex', 'Anticlaudex')}</span>
                 </h1>
                 <div class="acct-popover-anchor">
                     <button type="button" class="acct-popover-trigger" id="acctPopoverTrigger" aria-expanded="false" aria-controls="acctPopoverPanel"${docRichTipAttrs({
@@ -2109,21 +2314,11 @@ ${extras.extraHeadHtml || ''}
                     })}>
                         ${ICON.user}
                         <span>${tBiHtml('Account Panel', '账号面板')}</span>
-                        ${hasAccountReadyPool(accountSnapshots) ? '<span class="acct-popover-dot" aria-hidden="true"></span>' : ''}
+                        ${tabs.accountPopoverHasReady || hasAccountReadyPool(accountSnapshots) ? '<span class="acct-popover-dot" aria-hidden="true"></span>' : ''}
                     </button>
                 </div>
             </div>
             <div class="header-actions">
-                <div class="lang-switcher" role="group" aria-label="${esc(tBi('Language', '语言'))}">
-                    <button type="button" class="lang-btn${currentLang === 'zh' ? ' active' : ''}" data-lang="zh" aria-pressed="${currentLang === 'zh'}">中文</button>
-                    <button type="button" class="lang-btn${currentLang === 'en' ? ' active' : ''}" data-lang="en" aria-pressed="${currentLang === 'en'}">EN</button>
-                    <button type="button" class="lang-btn${currentLang === 'both' ? ' active' : ''}" data-lang="both" aria-pressed="${currentLang === 'both'}">${tBiHtml('Both', '双语')}</button>
-                </div>
-                <button type="button" class="action-btn topbar-util-btn${extras.displayPolicy !== 'local' ? ' active' : ''}" id="displayPrivacyToggle"
-                    aria-pressed="${extras.displayPolicy !== 'local'}" aria-label="${esc(tBi('Hide session and project names', '隐藏会话和项目名称'))}"
-                    data-popover-key="topbar:display-privacy" data-tip-title="${esc(tBi('Privacy mode', '隐私模式'))}"
-                    data-tip-body="${esc(tBi('Hide session and project names when sharing your screen. Accounts and paths stay masked.', '共享屏幕时隐藏会话和项目名称。账号和完整路径继续受保护。'))}"
-                    ${extras.displayLocalAvailable ? '' : 'disabled'}>${ICON.shield}</button>
                 <button type="button" class="action-btn${paused ? ' paused' : ''}" id="pauseBtn"
                     aria-pressed="${paused}" aria-label="${esc(paused ? unfreezeLabel : freezeLabel)}"
                     data-label-pause="${esc(freezeLabel)}"
@@ -2149,7 +2344,7 @@ ${extras.extraHeadHtml || ''}
                     data-utility-view="about" aria-pressed="${aboutActive ? 'true' : 'false'}" aria-controls="tab-about"
                     aria-label="${esc(t('nav.about'))}"
                     data-popover-key="topbar:about"
-                    data-tip-title="${esc(tBi('About Antigravity Monitor', '关于 Antigravity 监控面板'))}"
+                    data-tip-title="${esc(tBi('About Anticlaudex', '关于 Anticlaudex'))}"
                     data-tip-body="${esc(tBi('Version, supported features, privacy, and project links.', '查看运行版本、各项功能、隐私说明与开源项目链接。'))}">
                     ${ICON.about}
                 </button>
@@ -2177,7 +2372,9 @@ ${extras.extraHeadHtml || ''}
                 quotaCapEstimator: extras.quotaCapEstimator,
                 quotaWindowMode: extras.quotaWindowMode,
                 quotaDirectionMode: extras.quotaDirectionMode,
-            }) : `<p class="empty-msg">${tBiHtml('No account data yet.', '暂无账号数据。')}</p>`)}
+            }) : (extras.externalProvidersLoading
+                ? skeletonCard(2, tBi('Loading account status…', '正在加载账号状态…'))
+                : `<p class="empty-msg">${tBiHtml('No account data yet.', '暂无账号数据。')}</p>`))}
         </div>
     </div>
     </div>
@@ -2320,6 +2517,8 @@ export function buildMonitorDocumentHtml(params: MonitorDocumentBuildParams): st
             updateStatus: resolvedUpdateStatus,
             globalRules: extras.globalRules,
             privacyMasked: extras.privacyMasked !== false,
+            externalProviders: extras.externalProviders ?? params.externalProviders ?? null,
+            claudeBridgeStatus: extras.claudeBridgeStatus ?? null,
         },
     );
 

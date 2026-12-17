@@ -439,21 +439,69 @@ function shardMapDigest(shardDigests: Record<string, string>): string {
     return digest(canonical(shardDigests));
 }
 
-function readHistory(root: string): Receipt[] {
-    const records = new Map<number, Receipt>();
+function parseVerifiedReceipt(root: string, generation: number): Receipt | undefined {
+    let chosen: Receipt | undefined;
+    for (const stream of streamNames) {
+        const raw = readOptional(path.join(root, stream, `${generation}.json`));
+        if (!raw) { continue; }
+        let record: Receipt;
+        try { record = JSON.parse(raw.toString('utf8')); } catch { continue; }
+        if (!record || record.generation !== generation || !hashPattern.test(record.primary) || !hashPattern.test(record.image)
+            || record.checksum !== receipt(generation, record.predecessor, record.primary, record.image).checksum) { continue; }
+        if (chosen && chosen.checksum !== record.checksum) { throw storageError(); }
+        chosen = record;
+    }
+    return chosen;
+}
+
+function readHistory(root: string, cached?: Generation | null): Receipt[] {
     let highest = 0;
+    const present = new Set<number>();
+    const perStream = new Map<string, number[]>();
     for (const stream of streamNames) {
         let names: string[];
         try { names = fs.readdirSync(path.join(root, stream)); } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
             throw error;
         }
+        const gens: number[] = [];
         for (const name of names) {
             if (/\.tmp\.\d+\.[\da-f-]+$/.test(name)) { continue; }
             if (!/^[1-9]\d*\.json$/.test(name)) { throw storageError(); }
             const generation = Number(name.slice(0, -5));
             highest = Math.max(highest, generation);
-            const raw = readOptional(path.join(root, stream, name));
+            present.add(generation);
+            gens.push(generation);
+        }
+        perStream.set(stream, gens);
+    }
+    if (highest === 0) { return []; }
+    if (present.size !== highest) { throw storageError(); }
+
+    if (cached && cached.receipt.generation >= 1 && cached.receipt.generation <= highest) {
+        const startGen = cached.receipt.generation;
+        const base = parseVerifiedReceipt(root, startGen);
+        if (base
+            && base.checksum === cached.receipt.checksum
+            && base.predecessor === cached.receipt.predecessor
+            && base.primary === cached.receipt.primary
+            && base.image === cached.receipt.image) {
+            const tail: Receipt[] = [base];
+            let prevChecksum = base.checksum;
+            for (let gen = startGen + 1; gen <= highest; gen++) {
+                const rec = parseVerifiedReceipt(root, gen);
+                if (!rec || rec.predecessor !== prevChecksum) { throw storageError(); }
+                tail.push(rec);
+                prevChecksum = rec.checksum;
+            }
+            return tail;
+        }
+    }
+
+    const records = new Map<number, Receipt>();
+    for (const [stream, gens] of perStream.entries()) {
+        for (const generation of gens) {
+            const raw = readOptional(path.join(root, stream, `${generation}.json`));
             if (!raw) { continue; }
             let record: Receipt;
             try { record = JSON.parse(raw.toString('utf8')); } catch { continue; }
@@ -586,7 +634,7 @@ function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Ma
 }
 
 export function loadGeneration(root: string, minimum = 0, cached?: Generation | null): Generation | null {
-    const record = readHistory(root).at(-1);
+    const record = readHistory(root, cached).at(-1);
     if ((record?.generation ?? 0) < minimum) { throw storageError(); }
     if (!record) {
         if (readOptional(path.join(root, 'manifest.prev.json')) || readOptional(path.join(root, 'v1-rollback.json.gz'))) {

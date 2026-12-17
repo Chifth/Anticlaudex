@@ -462,7 +462,7 @@ function mockVscodeConfig(opts: {
 } = {}): void {
     vi.spyOn(vscode.workspace, 'getConfiguration').mockImplementation((section?: string) => ({
         get: <T>(key: string, defaultValue?: T): T => {
-            if (section === 'antigravityContextMonitor') {
+            if (section === 'anticlaudex') {
                 if (key === 'statusBar.tooltipDensity' && opts.density !== undefined) {
                     return opts.density as unknown as T;
                 }
@@ -1331,7 +1331,7 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
             expect(md).toContain('180.00');
             expect(md).toContain('-25%');
             // Pinned footer command bar is always preserved at bottom
-            expect(md).toContain('command:antigravity-context-monitor.refresh');
+            expect(md).toContain('command:anticlaudex.refresh');
         }
 
         manager.dispose();
@@ -1375,7 +1375,7 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
                 id: 'footer',
                 priority: 0,
                 pinBottom: true,
-                lines: ['[$(dashboard) Overview / 总览](command:antigravity-context-monitor.showDetails) · [$(refresh) Refresh / 刷新](command:antigravity-context-monitor.refresh)'],
+                lines: ['[$(dashboard) Overview / 总览](command:anticlaudex.showDetails) · [$(refresh) Refresh / 刷新](command:anticlaudex.refresh)'],
             },
         ];
 
@@ -1384,7 +1384,7 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
         expect(countSectionLines(budgeted.sections, 0)).toBeLessThanOrEqual(TOOLTIP_MAX_LINES);
         expect(budgeted.charCount).toBeLessThanOrEqual(TOOLTIP_MAX_CHARS);
         expect(budgeted.markdown.length).toBeLessThanOrEqual(TOOLTIP_MAX_CHARS);
-        expect(budgeted.markdown).toContain('command:antigravity-context-monitor.refresh');
+        expect(budgeted.markdown).toContain('command:anticlaudex.refresh');
     });
 });
 

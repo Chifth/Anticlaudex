@@ -15,6 +15,54 @@ export function esc(text: string): string {
         .replace(/"/g, '&quot;');
 }
 
+// ─── Shared Skeleton Placeholders ────────────────────────────────────────────
+
+/** A single shimmering placeholder bar. `width` accepts any CSS length (default 100%). */
+export function skeletonBar(width = '100%', height = 10, extraClass = ''): string {
+    return `<span class="acm-skel${extraClass ? ' ' + extraClass : ''}" aria-hidden="true" style="width:${width};height:${height}px"></span>`;
+}
+
+/** A card-shaped skeleton block with a title bar and `lines` body bars. */
+export function skeletonCard(lines = 3, label = ''): string {
+    const widths = ['92%', '76%', '84%', '64%', '88%', '70%'];
+    const body = Array.from({ length: Math.max(1, lines) }, (_, i) => skeletonBar(widths[i % widths.length], 9)).join('');
+    return `<div class="acm-skel-card" role="status" aria-busy="true"${label ? ` aria-label="${esc(label)}"` : ''}>`
+        + `<div class="acm-skel-head">${skeletonBar('18px', 18, 'is-round')}${skeletonBar('42%', 12)}</div>`
+        + `<div class="acm-skel-body">${body}</div></div>`;
+}
+
+/** Shared CSS for skeleton placeholders (respects prefers-reduced-motion). */
+export function getSkeletonStyles(): string {
+    return `
+        .acm-skel {
+            display: block;
+            border-radius: 4px;
+            background: linear-gradient(90deg,
+                color-mix(in srgb, var(--ed-ink, currentColor) 7%, transparent) 25%,
+                color-mix(in srgb, var(--ed-ink, currentColor) 15%, transparent) 37%,
+                color-mix(in srgb, var(--ed-ink, currentColor) 7%, transparent) 63%);
+            background-size: 400% 100%;
+            animation: acm-skel-shimmer 1.3s ease-in-out infinite;
+            flex: none;
+        }
+        .acm-skel.is-round { border-radius: 50%; }
+        .acm-skel-card {
+            display: flex; flex-direction: column; gap: 10px;
+            padding: 12px 14px;
+            border: 1px solid var(--ed-border, rgba(127,127,127,.25));
+            border-radius: var(--ed-radius-sm, 8px);
+            background: var(--ed-surface, transparent);
+            min-width: 0;
+        }
+        .acm-skel-head { display: flex; align-items: center; gap: 8px; }
+        .acm-skel-body { display: flex; flex-direction: column; gap: 8px; }
+        .acm-skel-row td { padding: 12px 8px; }
+        .acm-skel-grid { display: grid; gap: var(--ed-gap, 12px); grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+        @keyframes acm-skel-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+        @media (prefers-reduced-motion: reduce) { .acm-skel { animation: none; } }
+    `;
+}
+
 // ─── Shared Rich-Tip & Popover Key Helpers ───────────────────────────────────
 
 export interface RichTipSpec {

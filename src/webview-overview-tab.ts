@@ -33,6 +33,18 @@ import {
     type SurfaceObservationProjection,
 } from './core/context-display';
 import type { SwarmGroupCostSummary, SwarmTopologySnapshot } from './core/swarm-registry';
+import type {
+    AgentActivityStateMap,
+    AntigravityPoolContexts,
+    ClaudeBridgeInstallStatus,
+    MultiProviderSnapshot,
+    PoolContextDisplay,
+    ProviderCacheSizes,
+    ProviderQuotaWindow,
+} from './providers/types';
+import { formatCacheSizeMb } from './providers/cache-size-scanner';
+import { formatResetCountdownFromMs } from './reset-time';
+import { buildProviderQuickSetupBannerHtml } from './webview-models-tab';
 import {
     CONTEXT_CATEGORY_META,
     CONTEXT_FREE_SPACE_META,
@@ -57,6 +69,7 @@ import {
 import type { ModelQuotaGroup } from './model-quota';
 import {
     getModelDisplayName,
+    getQuotaPoolKey,
     isShowModelShortId,
     localizePickerEffortLabel,
     normalizeModelDisplayName,
@@ -76,7 +89,12 @@ import {
     type SpeedSampleEvaluation,
     type UserTurnCacheSummary,
 } from './orchestrator-attribution';
-import type { OrchestratorPricingMode } from './pricing-store';
+import {
+    costFromTokensWithCacheWrite,
+    findPricingForDate,
+    type ModelPricing,
+    type OrchestratorPricingMode,
+} from './pricing-store';
 import {
     projectQuotaDisplay,
     type QuotaDirectionMode,
@@ -99,7 +117,7 @@ import type { CdpStatus } from './app/sidecar-types';
 import { ICON } from './webview-icons';
 import { buildOverviewActivity, getOverviewActivityStyles } from './webview-overview-activity';
 import type { RequestLedgerRow } from './webview-requests-tab';
-import { esc, richTipAttrs, tBiHtml, type RichTipSpec } from './webview-helpers';
+import { esc, richTipAttrs, skeletonCard, tBiHtml, type RichTipSpec } from './webview-helpers';
 
 // ─── Pure Compression Stats Helper (shared with statusbar.ts, zero vscode) ───
 
@@ -384,6 +402,14 @@ export interface OverviewExtras extends OverviewTelemetryInput {
     lockToMainAgent?: boolean;
     /** v2.1: True when 0 retained/recent conversations exist (`D14` `#ovRestoreSessionsBtn`). */
     hasZeroRetainedSessions?: boolean;
+    /** Multi-provider external telemetry & Claude statusLine bridge state. */
+    externalProviders?: MultiProviderSnapshot | null;
+    /** True while the first external provider scan is deferred (render skeleton cards). */
+    externalProvidersLoading?: boolean;
+    providerCacheSizes?: ProviderCacheSizes | null;
+    antigravityPoolContexts?: AntigravityPoolContexts | null;
+    agentActivityState?: AgentActivityStateMap | null;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
 }
 
 export interface OverviewBriefGeneratorInput {
@@ -1046,12 +1072,13 @@ function ovSegSwitch(
     settingKey: string,
     activeValue: string,
     ariaLabel: string,
-    items: ReadonlyArray<{ val: string; labelHtml: string; tip?: string; disabled?: boolean }>,
+    items: ReadonlyArray<{ val: string; labelHtml: string; ariaLabel?: string; tip?: string; disabled?: boolean }>,
     extraCls = '',
 ): string {
     const btns = items.map(it => {
         const active = activeValue === it.val;
-        return `<button type="button" class="ov-seg-btn${active ? ' is-active' : ''}" data-action="setOverviewSetting" data-setting-key="${settingKey}" data-setting-value="${it.val}" aria-pressed="${active}"${it.disabled ? ' disabled' : ''}${it.tip || ''}>${it.labelHtml}</button>`;
+        const aLabel = it.ariaLabel ? ` aria-label="${esc(it.ariaLabel)}"` : '';
+        return `<button type="button" class="ov-seg-btn${active ? ' is-active' : ''}" data-action="setOverviewSetting" data-setting-key="${settingKey}" data-setting-value="${it.val}" aria-pressed="${active}"${aLabel}${it.disabled ? ' disabled' : ''}${it.tip || ''}>${it.labelHtml}</button>`;
     }).join('');
     return `<span class="ov-seg-switch${extraCls ? ` ${extraCls}` : ''}" role="group" data-setting-switch="${settingKey}" aria-label="${esc(ariaLabel)}">${btns}</span>`;
 }
@@ -2226,6 +2253,13 @@ function sessionDetails(
                 body: tBi('Image generation model used.', '调用的图片生成模型。'),
             }));
         }
+        if (usage.imageGenerationIncomplete) {
+            diagnostics.push(metric(tBiHtml('Image status', '图片状态'), tBiHtml('Image workflow data is incomplete', '图片工作流数据不完整'), {
+                key: 'overview:diag:img-status',
+                title: tBi('Image Status', '图片状态'),
+                body: tBi('Partial image workflow metadata was reported.', '部分图片工作流元数据不完整。'),
+            }));
+        }
     }
     const checkpointId = !isPlanner && isShowModelShortId() && usage.checkpointModel
         ? ` · ${usage.checkpointModel.replace(/^MODEL_PLACEHOLDER_/, '')}` : '';
@@ -2285,6 +2319,7 @@ export interface QuotaCardRenderOptions {
     account?: string | null;
     viewportWidthPx?: number | null;
     agyUsageCliStatus?: Partial<AgyUsageCliUiStatus> | null;
+    externalProviders?: MultiProviderSnapshot | null;
     now?: number;
 }
 
@@ -2323,14 +2358,136 @@ export function buildQuotaCard(
 
     const quotaTitlePlain = quotaDirectionMode === 'used' ? t('quota.directionUsed') : t('quota.directionRemaining');
     const quotaTitleHtml = quotaDirectionMode === 'used' ? tBiHtml('Quota used', '已用配额') : tBiHtml('Quota left', '剩余配额');
-    const quotaControlsHtml = `<div class="ov-quota-controls" data-quota-window-mode="${quotaWindowMode}" data-quota-direction-mode="${quotaDirectionMode}">${ovSegSwitch('quotaWindowMode', quotaWindowMode, tBi('Quota window', '配额窗口'), [
-        { val: '5h', labelHtml: tHtml('quota.window5h') },
-        { val: '7d', labelHtml: tHtml('quota.window7d') },
-        { val: 'tightest', labelHtml: tHtml('quota.windowTightest') },
-    ])}${ovSegSwitch('quotaDirectionMode', quotaDirectionMode, t('quota.directionRemaining'), [
-        { val: 'remaining', labelHtml: tHtml('quota.directionRemaining') },
-        { val: 'used', labelHtml: tHtml('quota.directionUsed') },
-    ])}</div>`;
+    const iconLowerQuota = '<svg class="ov-qctrl-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M8 2.5v7.5m0 0-2.8-2.8M8 10l2.8-2.8M3 13h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const iconRemaining = '<svg class="ov-qctrl-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><rect x="1.8" y="4" width="10.4" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M12.5 6.5h1.5v3h-1.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><rect x="3.5" y="5.7" width="4.8" height="4.6" rx="0.6" fill="currentColor"/></svg>';
+    const iconUsed = '<svg class="ov-qctrl-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.5A5.5 5.5 0 0 1 13.5 8H8Z" fill="currentColor"/></svg>';
+    const quotaControlsHtml = `<div class="ov-quota-controls is-inline" data-quota-window-mode="${quotaWindowMode}" data-quota-direction-mode="${quotaDirectionMode}">${ovSegSwitch('quotaWindowMode', quotaWindowMode, tBi('Quota window', '配额窗口'), [
+        { val: '5h', labelHtml: '5h', ariaLabel: t('quota.window5h'), tip: richTipAttrs({ key: 'ov:qwin:5h', title: t('quota.window5h'), body: tBi('Show 5-hour rolling quota window.', '显示 5 小时滚动配额窗口。') }) },
+        { val: '7d', labelHtml: '7d', ariaLabel: t('quota.window7d'), tip: richTipAttrs({ key: 'ov:qwin:7d', title: t('quota.window7d'), body: tBi('Show weekly (7-day) quota window.', '显示每周（7 天）配额窗口。') }) },
+        { val: 'tightest', labelHtml: iconLowerQuota, ariaLabel: t('quota.windowTightest'), tip: richTipAttrs({ key: 'ov:qwin:tightest', title: t('quota.windowTightest'), body: tBi('Automatically highlight whichever window has lower remaining quota.', '自动优先显示剩余更低的配额窗口。') }) },
+    ], 'is-compact-icons')}${ovSegSwitch('quotaDirectionMode', quotaDirectionMode, tBi('Quota display mode', '配额显示方向'), [
+        { val: 'remaining', labelHtml: iconRemaining, ariaLabel: t('quota.directionRemaining'), tip: richTipAttrs({ key: 'ov:qdir:remaining', title: t('quota.directionRemaining'), body: tBi('Show remaining quota percentage.', '按剩余配额百分比显示。') }) },
+        { val: 'used', labelHtml: iconUsed, ariaLabel: t('quota.directionUsed'), tip: richTipAttrs({ key: 'ov:qdir:used', title: t('quota.directionUsed'), body: tBi('Show used quota percentage.', '按已用配额百分比显示。') }) },
+    ], 'is-compact-icons')}</div>`;
+
+    const ext = options.externalProviders ?? null;
+    const isExtVisible = (agg: MultiProviderSnapshot['codex'] | undefined): boolean =>
+        Boolean(agg && agg.enabled && (agg.available || agg.activeSession || agg.quota || agg.todayTotals.calls > 0));
+    const hasMultiAiQuota = !isCustomModelActive && (isExtVisible(ext?.codex) || isExtVisible(ext?.claudeCode));
+
+    if (hasMultiAiQuota) {
+        const isUsedDir = quotaDirectionMode === 'used';
+        const fmtWinPct = (remPct: number | null | undefined): string => {
+            if (typeof remPct !== 'number' || !Number.isFinite(remPct)) { return '—'; }
+            const v = isUsedDir ? Math.max(0, Math.min(100, 100 - remPct)) : Math.max(0, Math.min(100, remPct));
+            return `${Math.round(v)}%`;
+        };
+        const barFill = (remPct: number | null | undefined): number => {
+            if (typeof remPct !== 'number' || !Number.isFinite(remPct)) { return 0; }
+            const v = isUsedDir ? 100 - remPct : remPct;
+            return Math.max(0, Math.min(100, v));
+        };
+        const toneCls = (remPct: number | null | undefined): string => {
+            if (typeof remPct !== 'number' || !Number.isFinite(remPct)) { return ''; }
+            if (remPct <= 10) { return ' is-danger'; }
+            if (remPct <= 20) { return ' is-warn'; }
+            return '';
+        };
+        const fmtResetShort = (ms: number | null | undefined): string => {
+            if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= now) { return ''; }
+            return formatResetCountdownFromMs(ms - now);
+        };
+
+        interface CompactQuotaEntry {
+            id: string;
+            brand: 'gemini' | 'claude' | 'codex';
+            label: string;
+            q5Rem: number | null;
+            q5Reset: string;
+            q7Rem: number | null;
+            q7Reset: string;
+            capHint?: string;
+        }
+        const entries: CompactQuotaEntry[] = [];
+
+        const pushAgyCompact = (pool: 'gemini' | 'premium', id: string, brand: 'gemini' | 'claude', label: string) => {
+            const raw = groups.find(g => g.pool === pool);
+            if (!raw) { return; }
+            const g = quotaGroupAt(raw, now);
+            const f5 = g.fiveHourQuota?.remainingFraction ?? g.minimum;
+            const f7 = g.weeklyQuota?.remainingFraction ?? null;
+            const r5 = g.fiveHourQuota?.resetAt ?? parsePositivePoolResetMs(g.fiveHourQuota?.resetTime ?? g.resetTime);
+            const r7 = g.weeklyQuota?.resetAt ?? parsePositivePoolResetMs(g.weeklyQuota?.resetTime);
+            const poolCap = resolvedCapSummary?.pools[(g.pool || g.key).toLowerCase()];
+            const capBits: string[] = [];
+            if (poolCap?.fiveHour?.valueText && !g.expired5h) { capBits.push(poolCap.fiveHour.valueText.split('/')[0].trim()); }
+            if (poolCap?.weekly?.valueText && !g.expired7d) { capBits.push(poolCap.weekly.valueText.split('/')[0].trim()); }
+            entries.push({
+                id,
+                brand,
+                label,
+                q5Rem: typeof f5 === 'number' && Number.isFinite(f5) ? f5 * 100 : null,
+                q5Reset: fmtResetShort(r5),
+                q7Rem: typeof f7 === 'number' && Number.isFinite(f7) ? f7 * 100 : null,
+                q7Reset: fmtResetShort(r7),
+                capHint: capBits.length > 0 ? capBits.join(' / ') : undefined,
+            });
+        };
+
+        pushAgyCompact('gemini', 'gemini', 'gemini', 'Gemini');
+        pushAgyCompact('premium', 'claude-agy', 'claude', 'Claude (AGY)');
+
+        const pushExtCompact = (agg: MultiProviderSnapshot['codex'] | undefined, id: string, brand: 'codex' | 'claude', label: string) => {
+            if (!isExtVisible(agg)) { return; }
+            const q5 = agg!.quota?.fiveHour;
+            const q7 = agg!.quota?.weekly;
+            entries.push({
+                id,
+                brand,
+                label,
+                q5Rem: typeof q5?.remainingPercent === 'number' && Number.isFinite(q5.remainingPercent) ? q5.remainingPercent : null,
+                q5Reset: fmtResetShort(q5?.resetAtMs),
+                q7Rem: typeof q7?.remainingPercent === 'number' && Number.isFinite(q7.remainingPercent) ? q7.remainingPercent : null,
+                q7Reset: fmtResetShort(q7?.resetAtMs),
+            });
+        };
+
+        pushExtCompact(ext?.codex, 'codex', 'codex', 'Codex');
+        pushExtCompact(ext?.claudeCode, 'claude-code', 'claude', 'Claude Code');
+
+        const compactRowsHtml = entries.map((e) => {
+            const p5 = fmtWinPct(e.q5Rem);
+            const p7 = fmtWinPct(e.q7Rem);
+            const w5 = barFill(e.q5Rem);
+            const w7 = barFill(e.q7Rem);
+            const t5 = toneCls(e.q5Rem);
+            const t7 = toneCls(e.q7Rem);
+            return `<li class="overview-quota-row ov-qcompact-row" data-pool-key="${esc(e.id)}" data-quota-win-tag="${quotaWindowMode}" data-quota-dir-tag="${quotaDirectionMode}">
+                <div class="ov-qcompact-head">
+                    <span class="ov-qcompact-name"><span class="ov-qcompact-icon">${OVERVIEW_PROVIDER_SVGS[e.brand]}</span><strong>${esc(e.label)}</strong></span>
+                    ${e.capHint ? `<span class="ov-qcompact-cap" data-shine-key="qc:${esc(e.id)}:cap">${esc(e.capHint)}</span>` : ''}
+                </div>
+                <div class="ov-qcompact-bars">
+                    <div class="ov-qcompact-win">
+                        <div class="ov-qcompact-win-meta"><span>5h${e.q5Reset ? ` · ${esc(e.q5Reset)}` : ''}</span><b class="${t5}" data-shine-key="qc:${esc(e.id)}:5h">${esc(p5)}</b></div>
+                        <div class="ov-qcompact-track"><i class="is-5h${t5}" data-shine-bar="qc:${esc(e.id)}:5h-bar" style="width:${w5.toFixed(1)}%"></i></div>
+                    </div>
+                    <div class="ov-qcompact-win">
+                        <div class="ov-qcompact-win-meta"><span>7d${e.q7Reset ? ` · ${esc(e.q7Reset)}` : ''}</span><b class="${t7}" data-shine-key="qc:${esc(e.id)}:7d">${esc(p7)}</b></div>
+                        <div class="ov-qcompact-track"><i class="is-7d${t7}" data-shine-bar="qc:${esc(e.id)}:7d-bar" style="width:${w7.toFixed(1)}%"></i></div>
+                    </div>
+                </div>
+            </li>`;
+        }).join('');
+
+        return `<section class="overview-quota is-multi-compact${isNarrow360 ? ' is-narrow-360' : ''}" aria-labelledby="overview-quota-heading">
+                <div class="overview-quota-top">
+                    <h3 id="overview-quota-heading" class="overview-section-heading"><span>${quotaTitleHtml}</span></h3>
+                    <div class="ov-quota-top-right">${quotaControlsHtml}${action('models', tBiHtml('View', '查看'))}</div>
+                </div>
+                <ul class="overview-quotas ov-qcompact-list">${compactRowsHtml}</ul>
+            </section>`;
+    }
 
     const quotaRows = groups.map(raw => {
         const group = quotaGroupAt(raw, now);
@@ -2443,11 +2600,499 @@ export function buildQuotaCard(
     return `<section class="overview-quota${isNarrow360 ? ' is-narrow-360' : ''}" aria-labelledby="overview-quota-heading">
                 <div class="overview-quota-top">
                     <h3 id="overview-quota-heading" class="overview-section-heading"><span>${quotaTitleHtml}</span></h3>
-                    ${action('models', tBiHtml('View quotas', '查看配额'))}
+                    <div class="ov-quota-top-right">${quotaControlsHtml}${action('models', tBiHtml('View', '查看'))}</div>
                 </div>
                 ${quotaBodyHtml}
-                ${quotaControlsHtml}
             </section>`;
+}
+
+const OVERVIEW_PROVIDER_SVGS: Record<'gemini' | 'claude' | 'codex', string> = {
+    gemini: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 0.8C13.1 6.7 17.3 10.9 23.2 12C17.3 13.1 13.1 17.3 12 23.2C10.9 17.3 6.7 13.1 0.8 12C6.7 10.9 10.9 6.7 12 0.8Z"/></svg>',
+    claude: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></svg>',
+    codex: '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M13.795 23.856q-1.188 0-2.256-.448a6.1 6.1 0 0 1-1.9-1.247 5.8 5.8 0 0 1-1.875.306 5.8 5.8 0 0 1-2.944-.777 6.1 6.1 0 0 1-2.184-2.12q-.807-1.34-.808-2.99 0-.682.19-1.482a6.3 6.3 0 0 1-1.472-2.002 5.76 5.76 0 0 1 .024-4.85q.546-1.177 1.52-2.024a5.5 5.5 0 0 1 2.303-1.2A5.55 5.55 0 0 1 5.485 2.62 6.06 6.06 0 0 1 7.575.925 5.85 5.85 0 0 1 10.21.313q1.187 0 2.255.447a6.1 6.1 0 0 1 1.9 1.248 5.8 5.8 0 0 1 1.875-.306q1.59 0 2.944.776a5.9 5.9 0 0 1 2.16 2.12q.832 1.34.832 2.99 0 .682-.19 1.483a6.2 6.2 0 0 1 1.472 2.024q.522 1.13.522 2.378 0 1.272-.546 2.449a6.1 6.1 0 0 1-1.543 2.048 5.45 5.45 0 0 1-2.28 1.177 5.4 5.4 0 0 1-1.115 2.402 5.8 5.8 0 0 1-2.066 1.695 5.85 5.85 0 0 1-2.635.612M7.93 20.913q1.188 0 2.066-.495l4.463-2.542a.52.52 0 0 0 .238-.448v-2.024L8.95 18.676a.97.97 0 0 1-1.044 0L3.419 16.11a.7.7 0 0 1-.024.165v.282q0 1.201.57 2.213.594.99 1.639 1.554 1.044.59 2.326.589m.238-3.838q.143.07.26.07a.46.46 0 0 0 .238-.07l1.781-1.012-5.722-3.296q-.522-.306-.522-.918v-5.11a4.27 4.27 0 0 0-1.9 1.602 4.13 4.13 0 0 0-.712 2.354q0 1.155.594 2.213.593 1.06 1.543 1.601zm5.627 5.227q1.258 0 2.279-.565a4.25 4.25 0 0 0 1.614-1.554q.594-.99.594-2.213v-5.085q0-.283-.237-.424l-1.805-1.036v6.568q0 .613-.522.919l-4.487 2.566q1.163.825 2.564.824m.902-8.617v-3.202l-2.683-1.507-2.707 1.507v3.202l2.707 1.507zm-6.933-7.51q0-.612.522-.918l4.488-2.567a4.34 4.34 0 0 0-2.564-.824q-1.26 0-2.28.565a4.25 4.25 0 0 0-1.614 1.554q-.57.99-.57 2.213v5.062q0 .283.237.447l1.781 1.036zm12.061 11.253a4.13 4.13 0 0 0 1.876-1.6 4.2 4.2 0 0 0 .712-2.355q0-1.154-.593-2.213-.594-1.06-1.544-1.6l-4.44-2.543q-.142-.095-.26-.071a.46.46 0 0 0-.238.07l-1.78.99 5.745 3.319q.26.141.38.377a.9.9 0 0 1 .142.518zm-4.772-11.96q.522-.33 1.045 0l4.51 2.614v-.424q0-1.13-.57-2.142a4.1 4.1 0 0 0-1.59-1.648q-1.02-.613-2.374-.613-1.187 0-2.066.495L9.545 6.292a.52.52 0 0 0-.238.448v2.025z"/></svg>',
+};
+
+function buildAllActiveProvidersOverviewHtml(opts: {
+    groups: readonly ModelQuotaGroup[];
+    activeUsage: ContextUsage | null;
+    activeReading: { used: number | null; limit: number | null; percent: number | null } | null;
+    telemetry?: OverviewExtras;
+    now: number;
+    quotaDirectionMode: QuotaDirectionMode;
+    activeTelemetry?: OverviewTelemetrySnapshot | null;
+    activeSessionCostUsd?: number;
+    activeCascadeId?: string;
+}): string {
+    const {
+        groups,
+        activeUsage,
+        activeReading,
+        telemetry,
+        now,
+        quotaDirectionMode,
+        activeTelemetry,
+        activeSessionCostUsd,
+        activeCascadeId,
+    } = opts;
+    const ext = telemetry?.externalProviders ?? null;
+    const cacheSizes = telemetry?.providerCacheSizes ?? null;
+    const poolCtxs = telemetry?.antigravityPoolContexts ?? null;
+    const actState = telemetry?.agentActivityState ?? null;
+    const isUsedDir = quotaDirectionMode === 'used';
+    const currencyCfg = resolveCurrencyConfig(telemetry?.displayCurrency);
+
+    const fmtPct = (remPct: number | null | undefined): string => {
+        if (typeof remPct !== 'number' || !Number.isFinite(remPct)) { return '—'; }
+        const v = isUsedDir ? Math.max(0, Math.min(100, 100 - remPct)) : Math.max(0, Math.min(100, remPct));
+        return `${Math.round(v)}%`;
+    };
+    const quotaToneClass = (rem5h: number | null | undefined, rem7d: number | null | undefined): string => {
+        const vals = [rem5h, rem7d].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        if (vals.length === 0) { return ''; }
+        const m = Math.min(...vals);
+        if (m <= 10) { return ' is-danger'; }
+        if (m <= 20) { return ' is-warn'; }
+        return '';
+    };
+    const ctxToneClass = (pct: number | null): string => {
+        if (pct === null || !Number.isFinite(pct)) { return ''; }
+        if (pct >= 95) { return ' is-danger'; }
+        if (pct >= 80) { return ' is-warn'; }
+        return '';
+    };
+    const fmtReset = (resetAtMs: number | null | undefined): string => {
+        if (typeof resetAtMs !== 'number' || !Number.isFinite(resetAtMs) || resetAtMs <= now) { return ''; }
+        return formatResetCountdownFromMs(resetAtMs - now);
+    };
+
+    interface ProviderCardSpec {
+        id: string;
+        brand: 'gemini' | 'claude' | 'codex';
+        title: string;
+        subtitle?: string;
+        isRunning: boolean;
+        unread: number;
+        q5RemPct: number | null;
+        q7RemPct: number | null;
+        resetText: string;
+        ctxUsed: number | null;
+        ctxLimit: number | null;
+        compactionCount: number | null;
+        ttftSeconds: number | null;
+        cacheHitPct: number | null;
+        speedTokPerSec: number | null;
+        sessionCostUsd: number | null;
+        sessionTokens: number | null;
+        todayCostUsd?: number | null;
+        cacheBytes?: number | null;
+    }
+
+    const customPricing: Record<string, ModelPricing> = telemetry?.customPricing ?? {};
+    const pricingMode: OrchestratorPricingMode | undefined = telemetry?.orchestratorPricingMode;
+
+    const extractConversationSessionMetrics = (calls: readonly GMCallEntry[]) => {
+        let speedTokPerSec: number | null = null;
+        let outSum = 0;
+        let secSum = 0;
+        let sessionTokensSum = 0;
+        let costSum = 0;
+        let pricedCount = 0;
+
+        for (let i = calls.length - 1; i >= 0; i--) {
+            const c = calls[i];
+            if (speedTokPerSec === null) {
+                const sample = evaluateSpeedSample({
+                    outputTokens: c.outputTokens,
+                    streamingSeconds: c.streamingSeconds,
+                    ttftSeconds: c.ttftSeconds,
+                });
+                if (sample.displaySpeed !== null && Number.isFinite(sample.displaySpeed) && sample.displaySpeed > 0) {
+                    speedTokPerSec = sample.displaySpeed;
+                }
+            }
+            if (c.streamingSeconds > 0 && c.outputTokens > 0) {
+                outSum += c.outputTokens;
+                secSum += c.streamingSeconds;
+            }
+            sessionTokensSum += Math.max(0, c.inputTokens || 0)
+                + Math.max(0, c.outputTokens || 0)
+                + Math.max(0, c.cacheReadTokens || 0)
+                + Math.max(0, c.cacheCreationTokens || 0);
+            const pricing = findPricingForDate(
+                c.responseModel || c.model || c.modelDisplay,
+                customPricing,
+                c.createdAt,
+                undefined,
+                pricingMode,
+            );
+            if (pricing) {
+                pricedCount++;
+                const wTok = Math.max(0, c.cacheCreationTokens || 0);
+                const c5m = wTok > 0 && /5m/i.test(c.creditType || '') ? wTok : undefined;
+                const c1h = wTok > 0 && /1h/i.test(c.creditType || '') ? wTok : undefined;
+                costSum += costFromTokensWithCacheWrite({
+                    inputTokens: Math.max(0, c.inputTokens || 0),
+                    outputTokens: Math.max(0, c.outputTokens || 0),
+                    thinkingTokens: Math.max(0, c.thinkingTokens || 0),
+                    cacheReadTokens: Math.max(0, c.cacheReadTokens || 0),
+                    cacheCreationTokens: wTok,
+                    cacheCreation5mTokens: c5m,
+                    cacheCreation1hTokens: c1h,
+                }, pricing);
+            }
+        }
+        if (speedTokPerSec === null && secSum >= 0.3 && outSum >= 20) {
+            speedTokPerSec = outSum / secSum;
+        }
+        return {
+            speedTokPerSec,
+            sessionTokens: sessionTokensSum > 0 ? sessionTokensSum : null,
+            sessionCostUsd: pricedCount > 0 ? costSum : null,
+        };
+    };
+
+    const cards: ProviderCardSpec[] = [];
+
+    const geminiGroup = groups.find(g => g.pool === 'gemini');
+    const claudeGroup = groups.find(g => g.pool === 'premium');
+    const activeIsClaude = Boolean(activeUsage?.model && isClaudeFamilyModel(activeUsage.model));
+
+    const findConvForCascade = (cascadeId: string | undefined): GMConversationData | undefined => {
+        if (!cascadeId) { return undefined; }
+        return telemetry?.gmConversations?.[cascadeId]
+            ?? telemetry?.gmSummary?.conversations?.find(c => c.cascadeId === cascadeId);
+    };
+    const isCallInAgyPool = (call: GMCallEntry, targetPool: 'gemini' | 'premium'): boolean => {
+        const callModel = call.responseModel || call.model || call.modelDisplay || '';
+        if (!callModel) { return targetPool === 'gemini'; }
+        const resolved = resolveModelId(callModel) || callModel;
+        const pool = getQuotaPoolKey(resolved);
+        const isPremium = pool === 'premium' || isClaudeFamilyModel(resolved) || /gpt-oss/i.test(resolved);
+        return targetPool === 'premium' ? isPremium : !isPremium;
+    };
+
+    const extractAgyPoolStats = (
+        ctx: PoolContextDisplay | null,
+        fallbackActive: boolean,
+        targetPool: 'gemini' | 'premium',
+    ) => {
+        const cid = ctx?.cascadeId ?? (fallbackActive ? activeUsage?.cascadeId : undefined);
+        const conv = findConvForCascade(cid);
+        const allCalls = conv?.calls ?? [];
+        const calls = allCalls.filter(c => isCallInAgyPool(c, targetPool));
+        const hasMixedPools = allCalls.length > 0 && calls.length < allCalls.length;
+        let latestTtft: number | null = !hasMixedPools ? (ctx?.latestTtftSeconds ?? null) : null;
+        if (latestTtft === null) {
+            for (let i = calls.length - 1; i >= 0; i--) {
+                const t = calls[i]?.ttftSeconds;
+                if (typeof t === 'number' && Number.isFinite(t) && t > 0) {
+                    latestTtft = t;
+                    break;
+                }
+            }
+        }
+        let cachePct: number | null = !hasMixedPools ? (ctx?.cacheHitPct ?? null) : null;
+        if (cachePct === null) {
+            for (let i = calls.length - 1; i >= 0; i--) {
+                const c = calls[i];
+                const denom = (c?.inputTokens || 0) + (c?.cacheReadTokens || 0) + (c?.cacheCreationTokens || 0);
+                if (denom > 0) {
+                    cachePct = Math.max(0, Math.min(100, ((c.cacheReadTokens || 0) / denom) * 100));
+                    break;
+                }
+            }
+            if (cachePct === null && fallbackActive && !hasMixedPools && activeUsage?.lastModelUsage) {
+                const lu = activeUsage.lastModelUsage;
+                const luPool = lu.model && isClaudeFamilyModel(lu.model) ? 'premium' : 'gemini';
+                if (luPool === targetPool) {
+                    const denom = lu.inputTokens + lu.cacheReadTokens + (lu.cacheCreationTokens || 0);
+                    if (denom > 0) {
+                        cachePct = Math.max(0, Math.min(100, (lu.cacheReadTokens / denom) * 100));
+                    }
+                }
+            }
+        }
+        let compacts: number | null = !hasMixedPools ? (ctx?.compactionCount ?? null) : null;
+        if (compacts === null) {
+            const callCpCount = calls.reduce((sum, c) => sum + (c.checkpointSummaries?.length ?? 0), 0);
+            if (hasMixedPools) {
+                compacts = callCpCount;
+            } else {
+                const cpCount = (fallbackActive ? telemetry?.contextBreakdown?.compactionCheckpoints?.length : undefined)
+                    ?? (conv?.checkpointSummaries?.length || callCpCount);
+                compacts = cpCount > 0 ? cpCount : (fallbackActive && activeUsage?.compressionDetected ? 1 : 0);
+            }
+        }
+        const convMetrics = extractConversationSessionMetrics(calls);
+        const matchesActive = Boolean(cid && cid === (activeCascadeId ?? activeUsage?.cascadeId));
+        const activeModel = activeUsage?.lastModelUsage?.model || activeUsage?.model || '';
+        const activePoolMatch = activeModel
+            ? (isClaudeFamilyModel(activeModel) || getQuotaPoolKey(resolveModelId(activeModel) || activeModel) === 'premium' ? 'premium' : 'gemini') === targetPool
+            : fallbackActive;
+        const liveSpeed = matchesActive && !hasMixedPools && activePoolMatch
+            ? (telemetry?.speedSample?.displaySpeed ?? activeTelemetry?.speedPrimary ?? null)
+            : null;
+        const speedTokPerSec = convMetrics.speedTokPerSec
+            ?? (liveSpeed !== null && Number.isFinite(liveSpeed) && liveSpeed > 0 ? liveSpeed : null);
+        const sessionCostUsd = convMetrics.sessionCostUsd
+            ?? (matchesActive && !hasMixedPools && activePoolMatch && typeof activeSessionCostUsd === 'number' && Number.isFinite(activeSessionCostUsd) && activeSessionCostUsd >= 0
+                ? activeSessionCostUsd
+                : null);
+        let sessionTokens = convMetrics.sessionTokens;
+        if (sessionTokens === null && matchesActive && !hasMixedPools && activePoolMatch) {
+            const promptTot = activeTelemetry?.primary.totalPromptTokens ?? 0;
+            const outTot = activeUsage?.totalOutputTokens ?? 0;
+            if (promptTot + outTot > 0) {
+                sessionTokens = promptTot + outTot;
+            }
+        }
+        return {
+            compacts,
+            ttftSeconds: latestTtft,
+            cacheHitPct: cachePct,
+            speedTokPerSec,
+            sessionCostUsd,
+            sessionTokens,
+        };
+    };
+
+    const fallbackActivePoolCtx: PoolContextDisplay | null =
+        activeReading && activeReading.used !== null && activeReading.limit !== null && activeReading.limit > 0
+            ? {
+                usedTokens: activeReading.used,
+                limitTokens: activeReading.limit,
+                usagePercent: activeReading.percent ?? (activeReading.used / activeReading.limit) * 100,
+                modelDisplayName: activeUsage?.modelDisplayName,
+                title: activeUsage?.title,
+                cascadeId: activeUsage?.cascadeId,
+            }
+            : null;
+
+    const geminiCtx = poolCtxs?.gemini ?? (!activeIsClaude ? fallbackActivePoolCtx : null);
+    const agyClaudeCtx = poolCtxs?.claude ?? (activeIsClaude ? fallbackActivePoolCtx : null);
+
+    const resolveGroupPct = (g: ModelQuotaGroup | undefined) => {
+        if (!g) { return { q5: null as number | null, q7: null as number | null, reset: '' }; }
+        const at = quotaGroupAt(g, now);
+        const f5 = at.fiveHourQuota?.remainingFraction ?? at.minimum;
+        const f7 = at.weeklyQuota?.remainingFraction ?? null;
+        const r5 = at.fiveHourQuota?.resetAt ?? parsePositivePoolResetMs(at.fiveHourQuota?.resetTime ?? at.resetTime);
+        const r7 = at.weeklyQuota?.resetAt ?? parsePositivePoolResetMs(at.weeklyQuota?.resetTime);
+        return {
+            q5: typeof f5 === 'number' && Number.isFinite(f5) ? f5 * 100 : null,
+            q7: typeof f7 === 'number' && Number.isFinite(f7) ? f7 * 100 : null,
+            reset: fmtReset(r5) || fmtReset(r7),
+        };
+    };
+
+    // 1. Antigravity · Gemini
+    const agyTodayCost = typeof telemetry?.todayCostUsd === 'number' && Number.isFinite(telemetry.todayCostUsd) && telemetry.todayCostUsd > 0
+        ? telemetry.todayCostUsd
+        : null;
+    if (geminiGroup || geminiCtx) {
+        const gq = resolveGroupPct(geminiGroup);
+        const gs = extractAgyPoolStats(geminiCtx, !activeIsClaude, 'gemini');
+        cards.push({
+            id: 'antigravity-gemini',
+            brand: 'gemini',
+            title: 'Antigravity · Gemini',
+            subtitle: geminiCtx?.modelDisplayName || 'Gemini Pool',
+            isRunning: Boolean(actState?.['antigravity-gemini']?.isRunning),
+            unread: actState?.['antigravity-gemini']?.unreadCompleted ?? 0,
+            q5RemPct: gq.q5,
+            q7RemPct: gq.q7,
+            resetText: gq.reset,
+            ctxUsed: geminiCtx?.usedTokens ?? null,
+            ctxLimit: geminiCtx?.limitTokens ?? null,
+            compactionCount: gs.compacts,
+            ttftSeconds: gs.ttftSeconds,
+            cacheHitPct: gs.cacheHitPct,
+            speedTokPerSec: gs.speedTokPerSec,
+            sessionCostUsd: gs.sessionCostUsd,
+            sessionTokens: gs.sessionTokens,
+            todayCostUsd: agyTodayCost,
+            cacheBytes: cacheSizes?.antigravityBytes ?? null,
+        });
+    }
+
+    // 2. Antigravity · Claude
+    if (claudeGroup || agyClaudeCtx) {
+        const cq = resolveGroupPct(claudeGroup);
+        const cs = extractAgyPoolStats(agyClaudeCtx, activeIsClaude, 'premium');
+        cards.push({
+            id: 'antigravity-claude',
+            brand: 'claude',
+            title: 'Antigravity · Claude',
+            subtitle: agyClaudeCtx?.modelDisplayName || 'Claude / GPT Pool',
+            isRunning: Boolean(actState?.['antigravity-claude']?.isRunning),
+            unread: actState?.['antigravity-claude']?.unreadCompleted ?? 0,
+            q5RemPct: cq.q5,
+            q7RemPct: cq.q7,
+            resetText: cq.reset,
+            ctxUsed: agyClaudeCtx?.usedTokens ?? null,
+            ctxLimit: agyClaudeCtx?.limitTokens ?? null,
+            compactionCount: cs.compacts,
+            ttftSeconds: cs.ttftSeconds,
+            cacheHitPct: cs.cacheHitPct,
+            speedTokPerSec: cs.speedTokPerSec,
+            sessionCostUsd: cs.sessionCostUsd,
+            sessionTokens: cs.sessionTokens,
+            cacheBytes: !geminiGroup && !geminiCtx ? (cacheSizes?.antigravityBytes ?? null) : null,
+        });
+    }
+
+    // 3. Codex (ChatGPT) — before Claude Code, matching status bar order
+    const pushExt = (
+        agg: MultiProviderSnapshot['codex'] | undefined,
+        id: 'codex' | 'claude-code',
+        brand: 'codex' | 'claude',
+        title: string,
+        cacheBytes: number | null | undefined,
+    ) => {
+        if (!agg || !agg.enabled || (!agg.available && !agg.activeSession && !agg.quota && agg.todayTotals.calls === 0)) {
+            return;
+        }
+        const q5: ProviderQuotaWindow | null | undefined = agg.quota?.fiveHour;
+        const q7: ProviderQuotaWindow | null | undefined = agg.quota?.weekly;
+        const sess = agg.activeSession;
+        const activeConv = sess
+            ? (agg.conversations.find(c => c.cascadeId === sess.sessionId) ?? agg.conversations[0])
+            : undefined;
+        const extMetrics = extractConversationSessionMetrics(activeConv?.calls ?? []);
+        const fallbackSessTokens = sess
+            ? (Math.max(0, sess.inputTokens || 0)
+                + Math.max(0, sess.outputTokens || 0)
+                + Math.max(0, sess.cacheReadTokens || 0)
+                + Math.max(0, sess.cacheWriteTokens || 0))
+            : 0;
+        let extCachePct: number | null = sess?.cacheHitPct ?? null;
+        if (extCachePct === null && sess) {
+            const denom = id === 'codex'
+                ? sess.inputTokens
+                : sess.inputTokens + sess.cacheReadTokens + sess.cacheWriteTokens;
+            if (denom > 0) {
+                extCachePct = Math.max(0, Math.min(100, (sess.cacheReadTokens / denom) * 100));
+            }
+        }
+        cards.push({
+            id,
+            brand,
+            title,
+            subtitle: sess?.modelDisplay || agg.quota?.planType || 'Ready',
+            isRunning: Boolean(actState?.[id]?.isRunning ?? agg.isRunning),
+            unread: actState?.[id]?.unreadCompleted ?? 0,
+            q5RemPct: q5?.remainingPercent ?? null,
+            q7RemPct: q7?.remainingPercent ?? null,
+            resetText: fmtReset(q5?.resetAtMs) || fmtReset(q7?.resetAtMs),
+            ctxUsed: sess?.usedTokens ?? null,
+            ctxLimit: sess?.limitTokens ?? null,
+            compactionCount: sess ? (sess.compactionCount ?? 0) : null,
+            ttftSeconds: sess?.latestTtftSeconds ?? null,
+            cacheHitPct: extCachePct,
+            speedTokPerSec: extMetrics.speedTokPerSec,
+            sessionCostUsd: agg.sessionCostUsd ?? extMetrics.sessionCostUsd,
+            sessionTokens: extMetrics.sessionTokens ?? (fallbackSessTokens > 0 ? fallbackSessTokens : null),
+            todayCostUsd: agg.todayTotals.estimatedCostUsd > 0 ? agg.todayTotals.estimatedCostUsd : null,
+            cacheBytes: cacheBytes ?? null,
+        });
+    };
+
+    pushExt(ext?.codex, 'codex', 'codex', 'Codex (ChatGPT)', cacheSizes?.codexBytes);
+    pushExt(ext?.claudeCode, 'claude-code', 'claude', 'Claude Code', cacheSizes?.claudeCodeBytes);
+
+    // While the first ~/.claude + ~/.codex scan is deferred, reserve their card slots with skeletons.
+    const extSkeletonHtml = telemetry?.externalProvidersLoading && !ext
+        ? [
+            skeletonCard(4, tBi('Loading Codex…', '正在加载 Codex…')),
+            skeletonCard(4, tBi('Loading Claude Code…', '正在加载 Claude Code…')),
+        ].join('')
+        : '';
+
+    if (cards.length === 0 && !extSkeletonHtml) {
+        return '';
+    }
+
+    const cardHtml = cards.map((c) => {
+        const has5 = c.q5RemPct !== null;
+        const has7 = c.q7RemPct !== null;
+        const quotaPair = has5 && has7
+            ? `${fmtPct(c.q5RemPct)} / ${fmtPct(c.q7RemPct)}`
+            : has5 ? fmtPct(c.q5RemPct) : has7 ? `7d ${fmtPct(c.q7RemPct)}` : 'N/A';
+        const qTone = quotaToneClass(c.q5RemPct, c.q7RemPct);
+        const ctxPct = c.ctxUsed !== null && c.ctxLimit !== null && c.ctxLimit > 0
+            ? (c.ctxUsed / c.ctxLimit) * 100
+            : null;
+        const cTone = ctxToneClass(ctxPct);
+        const ctxFill = ctxPct !== null ? Math.max(0, Math.min(100, ctxPct)) : 0;
+        const ctxText = c.ctxUsed !== null && c.ctxLimit !== null
+            ? `${formatCompactTokens(c.ctxUsed)} / ${formatCompactTokens(c.ctxLimit)}`
+            : 'No active chat';
+        const compactsText = c.compactionCount !== null ? String(c.compactionCount) : '—';
+        const ttftText = c.ttftSeconds !== null && Number.isFinite(c.ttftSeconds) && c.ttftSeconds > 0
+            ? formatLatency(c.ttftSeconds)
+            : '—';
+        const cachePctText = c.cacheHitPct !== null && Number.isFinite(c.cacheHitPct)
+            ? formatCachePercent(c.cacheHitPct / 100)
+            : '—';
+        const speedText = c.speedTokPerSec !== null && Number.isFinite(c.speedTokPerSec) && c.speedTokPerSec > 0
+            ? formatSpeed(c.speedTokPerSec)
+            : '—';
+        const sessionCostText = c.sessionCostUsd !== null && Number.isFinite(c.sessionCostUsd) && c.sessionCostUsd >= 0
+            ? formatCurrencyAmount(c.sessionCostUsd, currencyCfg, { mode: 'standard' })
+            : '—';
+        const sessionTokensText = c.sessionTokens !== null && Number.isFinite(c.sessionTokens) && c.sessionTokens > 0
+            ? formatCompactTokens(c.sessionTokens)
+            : '—';
+        const stateBadge = c.isRunning
+            ? `<span class="ov-prov-badge is-running">Running</span>`
+            : (c.unread > 0
+                ? `<span class="ov-prov-badge is-unread">Unread (${c.unread})</span>`
+                : '');
+        const metaItems: string[] = [];
+        if (c.todayCostUsd && c.todayCostUsd > 0) {
+            metaItems.push(`<span>Today <b data-shine-key="card:${esc(c.id)}:today">${esc(formatCurrencyAmount(c.todayCostUsd, currencyCfg, { mode: 'standard' }))}</b></span>`);
+        }
+        if (typeof c.cacheBytes === 'number' && c.cacheBytes > 0) {
+            metaItems.push(`<span>Disk <b data-shine-key="card:${esc(c.id)}:cache">${esc(formatCacheSizeMb(c.cacheBytes, 'compact'))}</b></span>`);
+        }
+        if (metaItems.length === 0) {
+            metaItems.push(`<span class="ov-prov-meta-muted">${c.id === 'antigravity-claude' ? 'Shared Antigravity cache' : '—'}</span>`);
+        }
+        return `<article class="ov-provider-card" data-overview-provider="${esc(c.id)}">
+            <header class="ov-prov-head">
+                <span class="ov-prov-icon${c.isRunning ? ' is-running' : ''}">${OVERVIEW_PROVIDER_SVGS[c.brand]}</span>
+                <div class="ov-prov-titles">
+                    <strong>${esc(c.title)}</strong>
+                    <span class="ov-prov-sub">${esc(c.subtitle || '\u00A0')}</span>
+                </div>
+                ${stateBadge}
+            </header>
+            <div class="ov-prov-metrics">
+                <div class="ov-prov-row">
+                    <span class="ov-prov-label">5h / 7d Quota</span>
+                    <span class="ov-prov-val${qTone}" data-shine-key="card:${esc(c.id)}:quota">${esc(quotaPair)}${c.resetText ? ` <small>${esc(c.resetText)}</small>` : ''}</span>
+                </div>
+                <div class="ov-prov-row">
+                    <span class="ov-prov-label">Context</span>
+                    <span class="ov-prov-val${cTone}" data-shine-key="card:${esc(c.id)}:ctx">${esc(ctxText)}${ctxPct !== null ? ` <small>(${Math.round(ctxPct)}%)</small>` : ''}</span>
+                </div>
+                <div class="ov-prov-bar${ctxPct === null ? ' is-idle' : ''}" aria-hidden="true"><span class="ov-prov-bar-fill${cTone}" data-shine-bar="card:${esc(c.id)}:bar" style="width:${ctxFill.toFixed(1)}%"></span></div>
+                <div class="ov-prov-kpis">
+                    <div class="ov-prov-kpi"><span>Compacts</span><b data-shine-key="card:${esc(c.id)}:compacts">${esc(compactsText)}</b></div>
+                    <div class="ov-prov-kpi"><span>TTFT</span><b data-shine-key="card:${esc(c.id)}:ttft">${esc(ttftText)}</b></div>
+                    <div class="ov-prov-kpi"><span>Cache</span><b data-shine-key="card:${esc(c.id)}:cachepct">${esc(cachePctText)}</b></div>
+                    <div class="ov-prov-kpi"><span>Speed</span><b data-shine-key="card:${esc(c.id)}:speed">${esc(speedText)}</b></div>
+                    <div class="ov-prov-kpi"><span>Session</span><b data-shine-key="card:${esc(c.id)}:cost">${esc(sessionCostText)}</b></div>
+                    <div class="ov-prov-kpi"><span>Tokens</span><b data-shine-key="card:${esc(c.id)}:tokens">${esc(sessionTokensText)}</b></div>
+                </div>
+            </div>
+            <footer class="ov-prov-meta">${metaItems.join('')}</footer>
+        </article>`;
+    }).join('');
+
+    return `<section class="ov-all-providers" data-overview-all-providers aria-label="${esc(tBi('All active AI providers', '所有活跃 AI 提供商'))}">
+        <div class="ov-all-providers-grid">${cardHtml}${extSkeletonHtml}</div>
+    </section>`;
 }
 
 export function buildOverviewTabContent(
@@ -2460,6 +3105,12 @@ export function buildOverviewTabContent(
     telemetry?: OverviewExtras,
 ): string {
     const appOnboardingBannerHtml = buildAppOnboardingBannerHtml(telemetry);
+    const providerQuickSetupHtml = buildProviderQuickSetupBannerHtml({
+        externalProviders: telemetry?.externalProviders,
+        externalProvidersLoading: telemetry?.externalProvidersLoading,
+        claudeBridgeStatus: telemetry?.claudeBridgeStatus,
+        surface: telemetry?.surface,
+    });
     const staleBannerHtml = buildStaleBannerHtml(telemetry?.staleState, 'overview');
     const d9SelectionBannersHtml = buildD9SelectionBannersHtml(telemetry);
     const obsProjection = telemetry?.observation ? projectForOverview(telemetry.observation) : null;
@@ -2640,73 +3291,25 @@ export function buildOverviewTabContent(
             account: telemetry?.account ?? userInfo?.email,
             viewportWidthPx: telemetry?.viewportWidthPx,
             agyUsageCliStatus: telemetry?.agyUsageCliStatus,
+            externalProviders: telemetry?.externalProviders,
             now,
         })
         : '';
 
     const emptyContextHtml = telemetry?.inspectedMemberId ? tHtml('swarm.readUnavailable') : status.state === 'idle'
-        ? tBiHtml('No context measurement for this conversation yet.', '当前会话暂无上下文计量。')
-        : tBiHtml('Open an Antigravity conversation to see its context usage.', '打开 Antigravity 会话后即可查看上下文用量。');
+        ? 'No context measurement for this conversation yet.'
+        : 'Open an Antigravity conversation to see its context usage.';
 
     const glossaryHtml = connected ? buildOverviewGlossaryHtml() : '';
-    const planTipAttrs = richTipAttrs({
-        key: 'overview:plan-pill',
-        title: tBi('Subscription Plan', '订阅方案'),
-        body: plan,
-        focusable: true,
-    });
     const aiCreditsTipAttrs = richTipAttrs({
         key: 'overview:ai-credits',
-        title: tBi('Account AI Credits', '账号 AI 积分'),
+        title: 'Account AI Credits',
         body: credits === null
-            ? tBi('Not reported by local service.', '本地服务暂未上报。')
-            : `${tBi('Available', '可用')}: ${number(credits)}`,
+            ? 'Not reported by local service.'
+            : `Available: ${number(credits)}`,
         focusable: true,
     });
 
-    const obsAttrs = obsProjection
-        ? ` data-observation-subject="${esc(obsProjection.subjectCascadeId ?? '')}" data-observation-data-rev="${obsProjection.dataRevision}" data-observation-pct="${esc(obsProjection.primaryPctText)}" data-observation-denom="${obsProjection.denominatorTokens ?? ''}" data-observation-basis="${esc(obsProjection.actualBasis)}" data-observation-health="${esc(obsProjection.healthStatus)}" data-observation-fill="${obsProjection.geometryFillPct}" data-compaction-warning="${esc(obsProjection.compactionWarningActive ? obsProjection.compactionWarningLevel : 'none')}"`
-        : '';
-
-    const remaining = getContextRemaining(activeReading?.used ?? null, activeReading?.limit ?? null);
-    const nativeBasis = contextPctBasis === 'native';
-    const label = tBi('Context used', '上下文占用');
-    const ratio = obsProjection?.primaryPctText ?? (activeReading?.percent == null ? '—' : `${number(activeReading.percent, 1)}%`);
-    const pills: string[] = [];
-    const bar = activeReading?.percent == null
-        ? `<span class="overview-meta" data-observation-incomplete="true">${tBiHtml('Context measurement unavailable', '暂无上下文计量')}</span>`
-        : obsProjection ? buildObservationMarkersHtml(label, obsProjection, resolvedWatermarks, pills)
-        : buildDualWatermarkMeterHtml(label, activeReading.percent, ratio, contextMeterTone(activeReading.percent), resolvedWatermarks, pills, nativeBasis);
-    const estimate = (nativeBasis ? telemetry?.observation?.nativeLimitProvenance : telemetry?.observation?.compactionLimitProvenance) === 'model_guess';
-    const turns = telemetry?.headroomTurns;
-    const parts = connected && active && activeReading?.used && !obsProjection?.isIncomplete && !obsProjection?.isZeroStepFresh
-        ? renderPartition7BarSvgHtml({ partitions: telemetry?.partitionTokens ?? scopedContextBreakdown?.segments, a11yPatternOverlay, heightPx: 10 })
-        : '';
-    const basisSwitchHtml = ovSegSwitch('contextPctBasis', contextPctBasis, tBi('Compare against', '查看依据'), [
-        { val: 'compaction', labelHtml: tRegHtml('ctx.basis.compaction', { cap: compact ? formatCompactTokens(compact) : '—' }, copyRegister), disabled: !compact },
-        { val: 'native', labelHtml: tRegHtml('ctx.basis.native', { cap: native ? formatCompactTokens(native) : '—' }, copyRegister), disabled: !native || compact === native },
-    ]);
-    const summary = activeReading ? `<div class="overview-session"${obsAttrs}>
-        <div class="overview-reading">
-            <div>
-                <div class="ov-left">${nativeBasis ? tBiHtml('Capacity left', '按总容量还剩') : tBiHtml('Est. remaining', '预计还可用')}
-                <strong>${number(remaining?.tokens)}</strong> ${tBiHtml('tokens', '词元')}
-                ${renderDualLayerHelpButtonHtml('cap', { instanceKey: 'ov-cap' })}</div>
-                ${remaining ? `<p class="overview-meta">${nativeBasis ? tBiHtml('The app may summarize before this window fills.', '应用可能在用满前自动整理。') : tBiHtml('The app decides when to summarize.', '自动整理的时机由应用决定。')}
-                ${turns != null ? `<span class="ov-headroom-pill" data-headroom-turns="${turns}">${tRegHtml('ctx.headroom', { n: turns }, copyRegister)}</span>` : ''}</p>` : ''}
-            </div>
-            <div>${bar}
-                <div class="ov-scale"><span>${tBiHtml('Used', '已用')} <b>${number(activeReading.used)}${remaining ? ' · ' + esc(ratio) : ''}</b></span>
-                <span>${!activeReading.limit ? tBiHtml('Limit unknown', '上限未知') : `${nativeBasis ? tBiHtml('Capacity', '总容量') : tBiHtml('Guide', '参考线')} <b>${estimate ? '≈ ' : ''}${number(activeReading.limit)}</b>`}</span></div>
-            </div>
-        </div>
-    </div>` : '';
-    const measurement = activeReading ? `<details id="ovMeasurement">
-        <summary>${parts ? tBiHtml('Limits & breakdown', '查看依据与分项') : tBiHtml('Context limits', '查看计量依据')}</summary>
-        <div class="ov-basis-row">${basisSwitchHtml}
-        ${parts ? `<button type="button" class="ov-7bar-wrap" data-navigate-tab="context"><span>${tBiHtml('Category shares', '分项占比')}</span> ${parts}</button>` : ''}</div>
-        ${pills.length ? `<div class="overview-watermark-meta">${pills.join('')}</div>` : ''}
-    </details>` : '';
     const activity = connected && telemetry?.requests
         ? buildOverviewActivity(telemetry.requests, now, telemetry.displayCurrency, telemetry.historyNotice)
         : '';
@@ -2714,7 +3317,7 @@ export function buildOverviewTabContent(
     const urgent = (activeReading?.percent ?? 0) >= 85;
     const contextLink = active || obsProjection?.subjectCascadeId
         ? `<button type="button" class="ova-link" data-navigate-tab="context"${urgent ? ' data-action="locateLargestContextItem"' : ''}>${tRegHtml(urgent ? 'ctx.cta.largest' : 'ctx.cta.inspect', undefined, copyRegister)}</button>`
-        : `<button type="button" class="ova-link" id="ovRestoreSessionsBtn" data-action="restoreRecentSessions" ${directory}>${tBiHtml('Browse sessions', '查看历史会话')} →</button>`;
+        : `<button type="button" class="ova-link" id="ovRestoreSessionsBtn" data-action="restoreRecentSessions" ${directory}>Browse sessions →</button>`;
     const sessionTitle = active?.title
         ? `<span class="overview-session-title">${esc(active.title)}</span>`
         : '';
@@ -2731,11 +3334,21 @@ export function buildOverviewTabContent(
         !session || !showBudgetWarning ? handoffV2Html : '',
         orchestratorSplitHtml, session?.diagnostics, breakdownHtml,
     ].join('');
-    const support = `${telemetryHtml ? `<h3>${telemetryData?.primaryScope === 'active' ? tBiHtml('Current session', '当前会话') : tBiHtml('Performance', '性能与费用')}</h3>${telemetryHtml}` : ''}
+    const support = `${telemetryHtml ? `<h3>${telemetryData?.primaryScope === 'active' ? 'Current session' : 'Performance'}</h3>${telemetryHtml}` : ''}
         ${!activity ? action('gm', tRegHtml('nav.requests', undefined, copyRegister)) : ''}
-        ${swarmLiveStripHtml}${appOnboardingBannerHtml}${glossaryHtml}`;
-    const isRootLocked = Boolean(telemetry?.lockedRootId || telemetry?.lockToMainAgent);
-    const lockRootControlHtml = `<span class="ov-lock-wrap"><button type="button" id="lockRootBtn" class="action-btn ov-lock-btn${isRootLocked ? ' is-active' : ''}" data-action="toggleLockToMain" aria-pressed="${isRootLocked}">${ICON.lock} <span>${tRegHtml('lock.toggle', undefined, copyRegister)}</span></button>${renderDualLayerHelpButtonHtml('rootLock', { instanceKey: 'ov-lock' })}</span>`;
+        ${swarmLiveStripHtml}${providerQuickSetupHtml}${appOnboardingBannerHtml}${glossaryHtml}`;
+
+    const allProvidersStripHtml = buildAllActiveProvidersOverviewHtml({
+        groups,
+        activeUsage: active,
+        activeReading,
+        telemetry,
+        now,
+        quotaDirectionMode,
+        activeTelemetry: telemetryData,
+        activeSessionCostUsd: effectiveSessionCostUsd,
+        activeCascadeId,
+    });
 
     return `<section class="monitor-overview" data-monitor-overview data-monitor-state="${status.state}" aria-labelledby="overview-heading">
         <header class="overview-header">
@@ -2746,20 +3359,9 @@ export function buildOverviewTabContent(
         ${d9SelectionBannersHtml}
         ${lowQuotaBannerHtml}
         ${recoveryBriefHtml}
+        ${allProvidersStripHtml}
         ${connected ? `<div class="overview-grid${activity ? ' has-activity' : ''}">
-            <section class="overview-context" aria-labelledby="overview-context-heading">
-                ${activeReading?.percent == null ? sessionTitle : ''}
-                ${summary}
-                <div class="ov-status"><h3 id="overview-context-heading" tabindex="-1" class="overview-section-heading"><span class="overview-state-dot" aria-hidden="true"></span><span>${statusHeadingHtml(status.state)}</span></h3>
-                ${session?.live ?? `${subjectBadgeHtml}${summary ? '' : `<p class="overview-empty">${emptyContextHtml}</p>`}${cacheTtlHtml}${turnCacheHtml}`}</div>
-                <div class="ov-more">${measurement}
-                    <div class="ov-header-controls">
-                        ${activity && active ? `<button type="button" class="ova-link" ${directory}>${tBiHtml('Sessions', '全部会话')} →</button>` : ''}
-                        ${lockRootControlHtml}
-                        ${connected && plan ? `<p class="overview-meta overview-plan-pill"${planTipAttrs}>${esc(plan)}</p>` : ''}
-                    </div>
-                </div>
-            </section>
+            ${!allProvidersStripHtml && !activity ? `<p class="overview-empty">${emptyContextHtml}</p>` : ''}
             ${activity}
             ${quotaCardHtml}
             ${tools ? `<div class="ova-tools">${tools}</div>` : ''}
@@ -2770,6 +3372,9 @@ export function buildOverviewTabContent(
             <p class="overview-empty">${status.state === 'disconnected'
                 ? backendMessageHtml(status.backendIssue)
                 : tBiHtml('Waiting for the local backend.', '正在等待本地后端。')}</p>
+            ${status.state === 'connecting'
+                ? `<div class="acm-skel-grid" style="margin-top:12px">${skeletonCard(3, tBi('Connecting to backend…', '正在连接后端…'))}${skeletonCard(3, tBi('Loading quotas…', '正在加载配额…'))}</div>`
+                : ''}
         </div>`}
         ${!connected || userInfo || billingDay > 0 ? `<footer class="overview-footer">
             ${connected && (userInfo || billingDay > 0) ? `<p${aiCreditsTipAttrs}>
@@ -2833,12 +3438,12 @@ export function getOverviewStyles(): string {
         }
         .overview-grid > * { min-width: 0; }
         .overview-context { grid-column: 1 / -1; }
-        .ova-tools, .ova-support { border-top: 1px solid var(--ed-border); padding-top: 14px; }
+        .ova-tools, .ova-support { border-top: 1px solid var(--ed-border); padding-top: 14px; grid-column: 1 / -1; }
+        .ova-support h3 { margin-bottom: 8px; }
         @media (min-width: 840px) {
             .overview-grid.has-activity { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(24px, 4vh, 52px) 0; }
-            .ova-activity, .has-activity .ova-tools { padding-right: var(--ov-gap); }
-            .has-activity .overview-quota { border-inline-start: 1px solid var(--ed-border); }
-            .has-activity :is(.overview-quota, .ova-support) { padding-left: var(--ov-gap); }
+            .ova-activity { padding-right: var(--ov-gap); }
+            .has-activity .overview-quota { border-inline-start: 1px solid var(--ed-border); padding-left: var(--ov-gap); }
         }
         .monitor-overview h3 { margin: 0; padding: 0; color: inherit; font-size: .875rem; font-weight: 600; }
         .monitor-overview .overview-section-heading { display: flex; gap: 8px; align-items: center; font-size: .9375rem; }
@@ -2968,10 +3573,15 @@ export function getOverviewStyles(): string {
         .overview-quota [aria-current="true"] { color: var(--ed-ink); text-decoration: underline; text-underline-offset: 3px; }
         .ov-at { display: inline-block; max-width: 100%; }
         .overview-quota-reading:empty { display: none; }
-        .monitor-overview .overview-quota-top .overview-action { font-size: 13px; padding: 4px 0; }
+        .overview-quota-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
+        .ov-quota-top-right { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+        .monitor-overview .overview-quota-top .overview-action { font-size: 12.5px; padding: 3px 6px; margin-inline-start: 0; gap: 4px; }
         .overview-quota .quota-dual-pct { font-size: clamp(17px, 1.7vw, 21px); }
         .overview-quota .quota-dual-pct strong { font-weight: 700; }
-        .overview-quota .ov-quota-controls { justify-content: start; }
+        .overview-quota .ov-quota-controls { display: inline-flex; align-items: center; gap: 4px; margin: 0; justify-content: end; }
+        .overview-quota .ov-seg-switch.is-compact-icons { padding: 1px; gap: 1px; border-radius: var(--ed-radius-sm, 6px); }
+        .overview-quota .ov-seg-switch.is-compact-icons .ov-seg-btn { min-height: 22px; height: 22px; padding: 0 5px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; line-height: 1; white-space: nowrap; }
+        .overview-quota .ov-qctrl-icon { display: block; flex: none; }
         .overview-quota-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
         .overview-quota-heading > div { min-width: 0; }
         .overview-quota-reading { display: flex; flex-wrap: wrap; justify-content: end; align-items: baseline; gap: 4px 7px; }
@@ -3026,8 +3636,73 @@ export function getOverviewStyles(): string {
         }
         :is(.vscode-high-contrast, .vscode-high-contrast-light, [data-acm-theme="hc"], [data-acm-theme="hc-light"]) .overview-action { border-color: var(--ed-border); margin-inline-start: 0; }
         :is(.vscode-high-contrast, .vscode-high-contrast-light, [data-acm-theme="hc"], [data-acm-theme="hc-light"]) .overview-meter { outline: 1px solid var(--ed-border); }
+        .ov-all-providers { margin: 8px 0 14px; }
+        .ov-all-providers-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: stretch; }
+        .ov-provider-card { border: 1px solid var(--ed-border); border-radius: var(--ed-radius-md, 10px); padding: 10px 12px; background: var(--ed-surface-subtle, rgba(128,128,128,.04)); display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+        .ov-prov-head { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 34px; }
+        .ov-prov-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--ed-ink); opacity: .92; }
+        @keyframes ov-prov-levitate { 0%, 100% { transform: translateY(0) scale(1); opacity: .9; } 50% { transform: translateY(-2px) scale(1.06); opacity: 1; } }
+        .ov-prov-icon.is-running { animation: ov-prov-levitate 1.3s ease-in-out infinite; }
+        .ov-prov-titles { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+        .ov-prov-titles strong { font-size: .84rem; font-weight: 650; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ov-prov-sub { font-size: .72rem; line-height: 1.35; min-height: 1.35em; color: var(--ed-ink-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ov-prov-badge { flex: 0 0 auto; font-size: .68rem; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--ed-border); }
+        .ov-prov-badge.is-running { color: var(--ed-accent-text); border-color: var(--ed-accent-text); }
+        .ov-prov-badge.is-unread { color: #38bdf8; border-color: #38bdf8; }
+        .ov-prov-metrics { display: flex; flex-direction: column; gap: 5px; font-size: .78rem; }
+        .ov-prov-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; min-height: 1.35em; }
+        .ov-prov-label { color: var(--ed-ink-muted); flex: 0 0 auto; }
+        .ov-prov-val { font-weight: 600; font-variant-numeric: tabular-nums lining-nums; text-align: end; white-space: nowrap; }
+        .ov-prov-val small { font-weight: 500; color: var(--ed-ink-muted); }
+        .ov-prov-val.is-warn { color: var(--ed-warn-text, #f59e0b); }
+        .ov-prov-val.is-danger { color: var(--ed-danger-text, #ef4444); }
+        .ov-prov-bar { height: 4px; border-radius: 999px; background: var(--ed-border); overflow: hidden; margin-top: 2px; }
+        .ov-prov-bar.is-idle { opacity: .4; }
+        .ov-prov-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--ed-accent-text, currentColor); transition: width .35s ease; }
+        .ov-prov-bar-fill.is-warn { background: var(--ed-warn-text, #f59e0b); }
+        .ov-prov-bar-fill.is-danger { background: var(--ed-danger-text, #ef4444); }
+        .ov-prov-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 4px; margin-top: 2px; border-top: 1px dashed var(--ed-border); }
+        .ov-prov-kpi { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+        .ov-prov-kpi span { font-size: .66rem; color: var(--ed-ink-muted); line-height: 1.25; white-space: nowrap; }
+        .ov-prov-kpi b { font-size: .76rem; font-weight: 600; font-variant-numeric: tabular-nums lining-nums; color: var(--ed-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ov-prov-meta { margin-top: auto; display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; font-size: .72rem; line-height: 1.35; min-height: 1.35em; color: var(--ed-ink-muted); padding-top: 5px; border-top: 1px dashed var(--ed-border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .ov-prov-meta b { color: var(--ed-ink); font-weight: 600; }
+        .ov-prov-meta-muted { opacity: .7; }
+        .ov-qcompact-list { list-style: none; margin: 4px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+        .ov-qcompact-row { padding: 7px 10px; border: 1px solid var(--ed-border); border-radius: var(--ed-radius-sm, 8px); background: var(--ed-surface-subtle, rgba(128,128,128,.03)); display: flex; flex-direction: column; gap: 5px; }
+        .ov-qcompact-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .78rem; }
+        .ov-qcompact-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+        .ov-qcompact-icon { display: inline-flex; align-items: center; opacity: .88; flex: none; }
+        .ov-qcompact-icon svg { width: 13px; height: 13px; }
+        .ov-qcompact-cap { font-size: .70rem; color: var(--ed-ink-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .ov-qcompact-bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .ov-qcompact-win { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+        .ov-qcompact-win-meta { display: flex; justify-content: space-between; align-items: baseline; gap: 4px; font-size: .71rem; color: var(--ed-ink-muted); font-variant-numeric: tabular-nums; }
+        .ov-qcompact-win-meta b { color: var(--ed-ink); font-weight: 650; }
+        .ov-qcompact-win-meta b.is-warn { color: var(--ed-warn-text, #f59e0b); }
+        .ov-qcompact-win-meta b.is-danger { color: var(--ed-danger-text, #ef4444); }
+        .ov-qcompact-track { height: 4px; border-radius: 999px; background: var(--ed-border); overflow: hidden; }
+        .ov-qcompact-track i { display: block; height: 100%; border-radius: 999px; transition: width .35s ease; }
+        .ov-qcompact-track i.is-5h { background: var(--ed-accent-text, #38bdf8); }
+        .ov-qcompact-track i.is-7d { background: #e879f9; }
+        .ov-qcompact-track i.is-warn { background: var(--ed-warn-text, #f59e0b); }
+        .ov-qcompact-track i.is-danger { background: var(--ed-danger-text, #ef4444); }
+        @keyframes acm-slide-shine-rtl {
+            0% { background-position: 140% 0; filter: brightness(1); }
+            45% { filter: brightness(1.32); }
+            100% { background-position: -140% 0; filter: brightness(1); }
+        }
+        [data-shine-key].acm-shine-flip {
+            background-image: linear-gradient(105deg, transparent 22%, rgba(255, 255, 255, 0.34) 50%, transparent 78%);
+            background-size: 240% 100%;
+            background-repeat: no-repeat;
+            border-radius: 3px;
+            animation: acm-slide-shine-rtl 650ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+        }
         @media (prefers-reduced-motion: reduce) {
             .overview-action, .overview-action svg { transition: none; }
+            .ov-prov-icon.is-running { animation: none; }
+            [data-shine-key].acm-shine-flip { animation: none; background-image: none; }
         }
         ${getOverviewActivityStyles()}
     `;

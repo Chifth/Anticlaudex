@@ -32,6 +32,7 @@ import {
     type OrchestratorPricingMode,
 } from './durable-state';
 import type { AppSettingsWithV118, CdpDiagnosticCode, CdpLauncherStatus, CdpStatus } from './app/sidecar-types';
+import type { ClaudeBridgeInstallStatus, DashboardProviderFilter, MultiProviderSnapshot } from './providers/types';
 import {
     DEFAULT_MASKED_GLOBAL_RULES_PATH,
     GLOBAL_RULES_CANDIDATE_PATHS,
@@ -125,6 +126,13 @@ export interface MonitorDocumentSettings {
     copyRegister?: 'plain' | 'technical';
     contextWarnPct?: number;
     contextCriticalPct?: number;
+    // Multi-provider local telemetry
+    enableClaudeCode?: boolean;
+    enableCodex?: boolean;
+    claudeHomeDir?: string;
+    codexHomeDir?: string;
+    dashboardProviderFilter?: DashboardProviderFilter;
+    externalProviders?: MultiProviderSnapshot | null;
 }
 
 export type ComposerRingSizePreset = 'compact' | 'normal' | 'large' | 'xlarge';
@@ -184,6 +192,8 @@ export interface SettingsTabOptions {
     globalRules?: GlobalRulesStatus | null;
     includeRepoRulesReference?: boolean;
     privacyMasked?: boolean;
+    externalProviders?: MultiProviderSnapshot | null;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
 }
 
 export const DEFAULT_MONITOR_DOCUMENT_SETTINGS: MonitorDocumentSettings = {
@@ -400,7 +410,7 @@ function readOptionalVsCodeSettings(): Partial<MonitorDocumentSettings> {
                 };
             };
         };
-        const cfg = vscodeApi?.workspace?.getConfiguration?.('antigravityContextMonitor');
+        const cfg = vscodeApi?.workspace?.getConfiguration?.('anticlaudex');
         if (!cfg) { return {}; }
         return {
             pollingInterval: cfg.get<number>('pollingInterval', 5),
@@ -1481,7 +1491,7 @@ modelInternalId\tsettings-tip-model-internal-id\tShow Model Internal ID\t显示�
     const checkedAt = options?.updateStatus?.checkedAt;
     const checkedTime = typeof checkedAt === 'number' ? new Date(checkedAt) : null;
     const validTime = checkedTime && Number.isFinite(checkedTime.getTime()) && checkedTime.getTime() > 0;
-    const openVsxUrl = 'https://open-vsx.org/extension/AGI-is-going-to-arrive/antigravity-context-monitor';
+    const openVsxUrl = 'https://open-vsx.org/extension/chifty/anticlaudex';
     const updates = `
         <section class="stg-card stg-updates" id="updatesSettingsCard" data-settings-group="version-updates">
             <div class="stg-header">
@@ -1509,13 +1519,128 @@ modelInternalId\tsettings-tip-model-internal-id\tShow Model Internal ID\t显示�
             </label>
             <details id="settings-agent-install" class="stg-guide-details">
                 <summary>${tBiHtml('Install or upgrade with an AI agent', '通过 AI 智能体安装或升级')}</summary>
-                <p class="stg-hint-note"><code>${esc(tBi('Follow AGENTS.md in AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor to install or upgrade this plugin.', '请按 AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor 仓库的 AGENTS.md 安装或升级该插件。'))}</code></p>
+                <p class="stg-hint-note"><code>Follow AGENTS.md in Chifth/Anticlaudex to install or upgrade this plugin.</code></p>
             </details>
         </section>`;
 
+    const claudeEnabled = mergedRaw.enableClaudeCode !== false;
+    const codexEnabled = mergedRaw.enableCodex !== false;
+    const claudeHomeDirVal = typeof mergedRaw.claudeHomeDir === 'string' ? mergedRaw.claudeHomeDir : '';
+    const codexHomeDirVal = typeof mergedRaw.codexHomeDir === 'string' ? mergedRaw.codexHomeDir : '';
+    const ext = options?.externalProviders;
+    const bridgeStatus = options?.claudeBridgeStatus;
+    const bridgeConnected = bridgeStatus?.state === 'connected';
+    const bridgeConflict = bridgeStatus?.state === 'custom_existing';
+
+    const claudeStatusText = !claudeEnabled
+        ? tBi('Disabled', '已禁用')
+        : ext?.claudeCode?.quota?.fiveHour || ext?.claudeCode?.quota?.weekly
+            ? tBi('Active + Live 5h/7d Quotas', '已启用 + 实时 5h/7d 配额')
+            : bridgeConnected
+                ? tBi('Bridge Connected (awaiting prompt)', '已连接桥接（等待下次对话）')
+                : bridgeConflict
+                    ? tBi('Custom statusLine detected', '检测到自定义 statusLine')
+                    : ext?.claudeCode?.available
+                        ? tBi('Sessions Active (Bridge not yet linked)', '会话已就绪（未连接配额桥接）')
+                        : tBi('Waiting for ~/.claude data', '等待 ~/.claude 数据');
+    const claudePillClass = !claudeEnabled
+        ? 'stg-status-pill'
+        : ext?.claudeCode?.quota?.fiveHour || bridgeConnected
+            ? 'stg-status-pill is-uptodate'
+            : bridgeConflict
+                ? 'stg-status-pill is-error'
+                : 'stg-status-pill';
+
+    const codexStatusText = !codexEnabled
+        ? tBi('Disabled', '已禁用')
+        : ext?.codex?.quota?.fiveHour || ext?.codex?.quota?.weekly
+            ? tBi('Active + Live 5h/7d Quotas', '已启用 + 实时 5h/7d 配额')
+            : ext?.codex?.available
+                ? tBi('Sessions Active', '会话已就绪')
+                : tBi('Waiting for ~/.codex data', '等待 ~/.codex 数据');
+    const codexPillClass = !codexEnabled
+        ? 'stg-status-pill'
+        : ext?.codex?.quota?.fiveHour || ext?.codex?.available
+            ? 'stg-status-pill is-uptodate'
+            : 'stg-status-pill';
+
+    const claudeBridgeSnippet = JSON.stringify({
+        statusLine: {
+            type: 'command',
+            command: 'node "~/.claude/anticlaudex-statusline-bridge.mjs"',
+        },
+    }, null, 2);
+
+    const groupProviders = `
+        <details class="stg-card stg-group" id="settings-providers" data-settings-group="external-providers" data-accent="display">
+            <summary class="stg-header">
+                <span class="stg-header-icon">${ICON.settings}</span>
+                <span class="stg-group-label">${tBiHtml('External Providers (Claude Code & Codex)', '外部提供商（Claude Code 与 Codex）')}</span>
+            </summary>
+            <div class="toggle-group">
+                <div class="toggle-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    ${renderToggleRow('toggleEnableClaudeCode', claudeEnabled, `<strong>Claude Code</strong> <span class="dim">(~/.claude)</span>`, ' data-app-setting="enableClaudeCode" data-feedback-id="providersFeedback"')}
+                    <span class="${claudePillClass}" id="claudeProviderStatusPill">${esc(claudeStatusText)}</span>
+                </div>
+                <div class="toggle-row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                    ${renderToggleRow('toggleEnableCodex', codexEnabled, `<strong>Codex (ChatGPT)</strong> <span class="dim">(~/.codex)</span>`, ' data-app-setting="enableCodex" data-feedback-id="providersFeedback"')}
+                    <span class="${codexPillClass}" id="codexProviderStatusPill">${esc(codexStatusText)}</span>
+                </div>
+            </div>
+            <div class="stg-divider"></div>
+            <div class="setting-row">
+                <label>${tBiHtml('Claude Code live 5h/7d quota bridge', 'Claude Code 实时 5h/7d 配额桥接')}</label>
+                <p class="stg-hint-note">${tBiHtml(
+                    'Codex 5h/7d limits are read directly from local session logs. For Claude Code, click below to install a lightweight read-only statusLine script into ~/.claude/settings.json.',
+                    'Codex 的 5h/7d 限额直接从本地会话日志读取。如需 Claude Code 实时 5h/7d 配额，请点击下方按钮将轻量只读 statusLine 桥接写入 ~/.claude/settings.json。',
+                )}</p>
+                <div class="storage-actions" style="margin-top:8px;">
+                    <button type="button" class="action-btn${bridgeConnected ? '' : ' stg-btn-primary'}" id="setupClaudeBridgeBtn" data-action="setupClaudeBridge" data-feedback-id="providersFeedback">
+                        ${ICON.bolt} <span>${bridgeConnected
+                            ? tBiHtml('Reinstall statusLine Bridge', '重装 statusLine 桥接')
+                            : (bridgeConflict
+                                ? tBiHtml('Replace Existing statusLine', '替换现有 statusLine')
+                                : tBiHtml('Connect statusLine Bridge', '一键连接 statusLine 桥接'))}</span>
+                    </button>
+                    <button type="button" class="action-btn" id="removeClaudeBridgeBtn" data-action="removeClaudeBridge" data-feedback-id="providersFeedback"${bridgeConnected ? '' : ' hidden'}>
+                        ${ICON.trash} <span>${tBiHtml('Disconnect Bridge', '断开桥接')}</span>
+                    </button>
+                    <button type="button" class="action-btn cdp-copy-btn" id="copyClaudeBridgeBtn" data-copy-command="${esc(claudeBridgeSnippet)}">
+                        ${ICON.copy} <span>${tBiHtml('Copy JSON', '复制 JSON')}</span>
+                    </button>
+                    <span id="providersFeedback" class="threshold-feedback" role="status"></span>
+                </div>
+                <pre class="storage-path-box" style="overflow-x:auto;font-size:11px;padding:8px;margin-top:8px;"><code>${esc(claudeBridgeSnippet)}</code></pre>
+            </div>
+            <details id="settings-provider-dirs" class="stg-guide-details">
+                <summary>${tBiHtml('Custom provider directories (optional)', '自定义目录路径（可选）')}</summary>
+                <div class="stg-form-grid" style="margin-top:8px;">
+                    <div class="stg-field">
+                        <label for="claudeHomeDirInput">${tBiHtml('Claude Code directory', 'Claude Code 目录')}</label>
+                        <div style="display:flex;gap:6px;align-items:center;">
+                            <input type="text" id="claudeHomeDirInput" class="threshold-input" style="flex:1;" data-app-setting="claudeHomeDir" data-setting-type="string" data-feedback-id="providersDirsFeedback" value="${esc(claudeHomeDirVal)}" placeholder="~/.claude" />
+                            ${isAppSidecar ? '' : `<button type="button" class="action-btn" data-action="browseProviderDir" data-target="claudeHomeDir" data-feedback-id="providersDirsFeedback">${ICON.folder} <span>${tBiHtml('Browse…', '浏览…')}</span></button>`}
+                        </div>
+                    </div>
+                    <div class="stg-field">
+                        <label for="codexHomeDirInput">${tBiHtml('Codex directory', 'Codex 目录')}</label>
+                        <div style="display:flex;gap:6px;align-items:center;">
+                            <input type="text" id="codexHomeDirInput" class="threshold-input" style="flex:1;" data-app-setting="codexHomeDir" data-setting-type="string" data-feedback-id="providersDirsFeedback" value="${esc(codexHomeDirVal)}" placeholder="~/.codex" />
+                            ${isAppSidecar ? '' : `<button type="button" class="action-btn" data-action="browseProviderDir" data-target="codexHomeDir" data-feedback-id="providersDirsFeedback">${ICON.folder} <span>${tBiHtml('Browse…', '浏览…')}</span></button>`}
+                        </div>
+                    </div>
+                </div>
+                <div class="storage-actions" style="margin-top:8px;">
+                    <button type="button" class="action-btn" id="saveProviderDirsBtn"><span>${tBiHtml('Save Paths', '保存路径')}</span></button>
+                    ${isAppSidecar ? '' : `<button type="button" class="action-btn" id="openProviderWizardBtn" data-action="openProviderWizard">${ICON.bolt} <span>${tBiHtml('Setup Wizard…', '配置向导…')}</span></button>`}
+                    <span id="providersDirsFeedback" class="threshold-feedback" role="status"></span>
+                </div>
+            </details>
+        </details>`;
+
     return `${updates}<div class="stg-categories">
         <div class="stg-column">${isAppSidecar ? group4OverlaysCdp : ''}${group1DisplayLanguage}${group2TelemetryMetrics}${isAppSidecar ? '' : group3CurrencyPricing}</div>
-        <div class="stg-column">${isAppSidecar ? group3CurrencyPricing : group4OverlaysCdp}${groupGlobalRules}${group5DataBackupDiag}</div>
+        <div class="stg-column">${isAppSidecar ? group3CurrencyPricing : group4OverlaysCdp}${groupProviders}${groupGlobalRules}${group5DataBackupDiag}</div>
     </div>`;
 }
 

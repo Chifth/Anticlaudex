@@ -595,6 +595,11 @@ describe('Wave 1B IDE Wiring: minFraction null, fullStatus.ok, cache gating, mul
         let releaseFirstDiscover!: () => void;
         const firstDiscoverGate = new Promise<void>(r => { releaseFirstDiscover = r; });
 
+        // A same-backend refresh must see the current IDE's matching built-in hint.
+        const { port, csrfToken } = makeMockLS();
+        vi.spyOn(vscode.extensions, 'getExtension').mockImplementation(id => id === 'google.google-antigravity'
+            ? { isActive: true, exports: { port, csrfToken } } as vscode.Extension<unknown>
+            : undefined);
         vi.spyOn(backendConnection, 'discoverPreferredBackend').mockImplementation(async () => {
             discoverCount++;
             if (discoverCount === 1) {
@@ -729,12 +734,12 @@ describe('Wave 1B IDE Wiring: minFraction null, fullStatus.ok, cache gating, mul
             expect(stepCalls).toBe(0);
 
             // Trigger poll #3 via refresh -> metaCalls=2 (ok=true), stepCalls=1 (hasGaps=true -> NOT latched!)
-            registeredCommands.get('antigravity-context-monitor.refresh')!();
+            registeredCommands.get('anticlaudex.refresh')!();
             await vi.waitFor(() => expect(stepCalls).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
             expect(metaCalls).toBeGreaterThanOrEqual(2);
 
             // Trigger poll #4 via refresh -> because stepCalls=1 had gaps and was NOT latched, retries and succeeds!
-            registeredCommands.get('antigravity-context-monitor.refresh')!();
+            registeredCommands.get('anticlaudex.refresh')!();
             await vi.waitFor(() => expect(stepCalls).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
 
             // Multi-root + worker isolation: activeTrajectory MUST be mainInRootB (2nd root), NEVER workerBurst!
@@ -750,7 +755,7 @@ describe('Wave 1B IDE Wiring: minFraction null, fullStatus.ok, cache gating, mul
 
             // A manual refresh against the same backend retains the inspected target.
             inspectSwarmMember(workerBurst.cascadeId);
-            registeredCommands.get('antigravity-context-monitor.refresh')!();
+            registeredCommands.get('anticlaudex.refresh')!();
             await vi.waitFor(() => expect(getPublishedMonitorObservation()?.subjectCascadeId).toBe(workerBurst.cascadeId), { timeout: 5_000 });
             expect(getWindowSelectionState().inspectedMemberId).toBe(workerBurst.cascadeId);
             await deactivate();

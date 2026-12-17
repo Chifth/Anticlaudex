@@ -49,17 +49,25 @@ export function jsonCopy(value: unknown, depth = 0): unknown {
     if (value === null || typeof value === 'string' || typeof value === 'boolean'
         || (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0) && (!Number.isInteger(value) || Number.isSafeInteger(value)))) { return value; }
     if (Array.isArray(value)) {
-        return Array.from({ length: value.length }, (_, index) => {
+        const len = value.length;
+        const out = new Array(len);
+        for (let index = 0; index < len; index++) {
             const entry = Object.getOwnPropertyDescriptor(value, index);
             if (!entry || !('value' in entry)) { return projectionFailure(); }
-            return jsonCopy(entry.value, depth + 1);
-        });
+            out[index] = jsonCopy(entry.value, depth + 1);
+        }
+        return out;
     }
-    return Object.fromEntries(Object.entries(Object.getOwnPropertyDescriptors(record(value))).flatMap(([key, entry]) => {
-        if (!entry.enumerable) { return []; }
-        if (!('value' in entry)) { return projectionFailure(); }
-        return entry.value === undefined ? [] : [[key === '' ? key : safeKey(key), jsonCopy(entry.value, depth + 1)]];
-    }));
+    const obj = record(value);
+    const out: ProjectionRecord = {};
+    for (const key of Object.keys(obj)) {
+        const entry = Object.getOwnPropertyDescriptor(obj, key);
+        if (!entry || !('value' in entry)) { return projectionFailure(); }
+        if (entry.value !== undefined) {
+            out[key === '' ? key : safeKey(key)] = jsonCopy(entry.value, depth + 1);
+        }
+    }
+    return out;
 }
 
 export function sanitizeGitRemoteUrl(value: unknown): string {

@@ -205,7 +205,16 @@ export function sharedBackendFingerprint(identity: PollIdentity | null): string 
     return null;
 }
 
+let pollSupportDirectoryOverride: string | null = null;
+
+export function setPollSupportDirectoryOverride(dir: string | null): void {
+    pollSupportDirectoryOverride = dir && dir.trim() ? path.resolve(dir.trim()) : null;
+}
+
 export function pollSupportDirectory(): string {
+    if (pollSupportDirectoryOverride) {
+        return pollSupportDirectoryOverride;
+    }
     if (process.platform === 'win32' && process.env.APPDATA) {
         return path.join(process.env.APPDATA, 'Antigravity Context Monitor');
     }

@@ -136,6 +136,7 @@ export type ContextPctBasis = 'compaction' | 'native';
 export type SpeedMetricMode = 'decode' | 'e2e';
 export type QuotaWindowMode = '5h' | '7d' | 'tightest';
 export type QuotaDirectionMode = 'remaining' | 'used';
+export type DashboardProviderFilter = 'all' | 'antigravity' | 'claude-code' | 'codex';
 
 export const PANEL_APPEARANCE_ENUMS = {
     themeMode: ['auto', 'light', 'dark', 'paper', 'ink'],
@@ -256,6 +257,13 @@ export interface AppSettings extends PanelAppearanceSettings {
 
     // v1.18.5 panel hover tooltip preference (Issue #91)
     showPanelHoverTooltips: boolean;
+
+    // Multi-provider local telemetry (Claude Code & Codex)
+    enableClaudeCode?: boolean;
+    enableCodex?: boolean;
+    claudeHomeDir?: string;
+    codexHomeDir?: string;
+    dashboardProviderFilter?: DashboardProviderFilter;
 }
 
 export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
@@ -310,6 +318,11 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
     statusbarShowQuotaValue: false,
 
     showPanelHoverTooltips: true,
+    enableClaudeCode: true,
+    enableCodex: true,
+    claudeHomeDir: '',
+    codexHomeDir: '',
+    dashboardProviderFilter: 'all',
 });
 
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
@@ -348,6 +361,13 @@ function normalizeQuotaDirectionMode(value: unknown): QuotaDirectionMode {
     return value === 'used' ? 'used' : 'remaining';
 }
 
+export function normalizeDashboardProviderFilter(value: unknown): DashboardProviderFilter {
+    if (value === 'antigravity' || value === 'claude-code' || value === 'codex') {
+        return value;
+    }
+    return 'all';
+}
+
 function normalizeLastUpdateCheck(value: unknown): LastUpdateCheckRecord | null {
     if (!isPlainObject(value)) { return null; }
     const checkedAt = typeof value.checkedAt === 'number' && Number.isFinite(value.checkedAt) && value.checkedAt > 0
@@ -371,6 +391,7 @@ const APP_SETTINGS_BOOL_KEYS = [
     'showCacheHit', 'showSessionCost', 'showModelInternalId', 'lockToMainAgent',
     'appComposerRingEnabled', 'appTopBarEnabled', 'autoCheckUpdates', 'showNativeHudBar',
     'ideShowNativeHudBar', 'nativeHudAutoHideOnOverview', 'showPanelHoverTooltips', 'appOnboardingDismissed', 'legacyLockMigrated',
+    'enableClaudeCode', 'enableCodex',
 ] as const;
 
 /**
@@ -458,6 +479,9 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
         calendarRetentionDays: clampInt(src.calendarRetentionDays, DEFAULT_APP_SETTINGS.calendarRetentionDays, 30, 3650),
         lastUpdateCheck: normalizeLastUpdateCheck(src.lastUpdateCheck),
         activityMaxRecentSteps: resolvedMaxRecentSteps,
+        claudeHomeDir: typeof src.claudeHomeDir === 'string' ? src.claudeHomeDir.trim() : '',
+        codexHomeDir: typeof src.codexHomeDir === 'string' ? src.codexHomeDir.trim() : '',
+        dashboardProviderFilter: normalizeDashboardProviderFilter(src.dashboardProviderFilter),
         activityMaxArchives: resolvedMaxArchives,
         languagePreference: normalizeLanguagePreference(src.languagePreference, DEFAULT_APP_SETTINGS.languagePreference),
         customFxCurrency,
@@ -538,16 +562,16 @@ function mirrorable(key: string, value: unknown): boolean {
     return MEMENTO_FALLBACK_ALLOWLIST.has(key) && ['string', 'boolean', 'number'].includes(typeof value)
         && Buffer.byteLength(JSON.stringify(value)) <= MEMENTO_MAX_VALUE_BYTES;
 }
-function frozenCopy<T>(value: T): T {
-    function freeze(input: unknown): void {
-        if (input && typeof input === 'object' && !Object.isFrozen(input)) {
-            Object.freeze(input);
-            for (const child of Object.values(input)) { freeze(child); }
-        }
+function freezeInPlace<T>(value: T): T {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+        Object.freeze(value);
+        for (const child of Object.values(value)) { freezeInPlace(child); }
     }
-    const copy = structuredClone(value);
-    freeze(copy);
-    return copy;
+    return value;
+}
+
+function frozenCopy<T>(value: T): T {
+    return freezeInPlace(structuredClone(value));
 }
 
 function validWrite(value: unknown, depth = 0): void {
@@ -3580,8 +3604,11 @@ function mergeStateWithDisk(
     baseData: DurableStateFile,
     targetVersion: number,
     maps: DirtyMapsView,
+    preSerializedDisk?: string,
 ): DurableStateFile {
-    const merged: DurableStateFile = deepClone(diskData);
+    const merged: DurableStateFile = preSerializedDisk
+        ? JSON.parse(preSerializedDisk) as DurableStateFile
+        : deepClone(diskData);
     if (maps.dg.has('__workspacePrune__')) {
         mergeWorkspacePrune(merged.global, baseData.global, localSnapshot.global);
     }
@@ -4730,7 +4757,7 @@ export class DurableState {
         const serialized = JSON.stringify(diskData);
         if (serialized === s.ls) { return hadBufferedExternal; }
         const prevBaseGlobal = s.bd.global;
-        const merged = mergeStateWithDisk(diskData, s.dt, s.bd, s.pv, withDeferredDirty(s.m, s.df, s.dt.global, s.pv));
+        const merged = mergeStateWithDisk(diskData, s.dt, s.bd, s.pv, withDeferredDirty(s.m, s.df, s.dt.global, s.pv), serialized);
         for (const [key, value] of Object.entries(merged.global)) {
             if (!s.m.dg.has(key) && DEEP_MERGE_OBJECT_KEYS.has(key) && !deepEqual(prevBaseGlobal[key], s.df.has(key) ? diskData.global[key] : value)) {
                 const existing = s.ue.get(key);
@@ -4738,7 +4765,7 @@ export class DurableState {
             }
         }
         s.dt = merged;
-        s.bd = frozenCopy(diskData);
+        s.bd = freezeInPlace(diskData);
         s.ls = serialized;
         pruneDeferred(s);
         return true;

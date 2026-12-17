@@ -224,6 +224,22 @@ export function computeSuffixMinValidTimestamps(calls: readonly Pick<GMCallEntry
     return suffixMin;
 }
 
+/** Ledger cursors move forward. Only an undated call needs a bound from the
+ * remaining conversation, including any deferred in-flight tail. */
+function ledgerTimeLookup(calls: readonly GMCallEntry[]) {
+    let suffix: Float64Array | undefined;
+    let offset = 0;
+    return (index: number): number => {
+        const raw = calls[index].createdAt;
+        if (raw && isValidCallTimestamp(raw)) { return Date.parse(raw); }
+        if (!suffix || index < offset) {
+            offset = index;
+            suffix = computeSuffixMinValidTimestamps(index ? calls.slice(index) : calls);
+        }
+        return suffix[index - offset];
+    };
+}
+
 /**
  * Durable logical call ID independent of mutable array indices.
  * Scoped by `cascadeId` + stable call fingerprint (`exec:<executionId>` or `archive|...`).
@@ -774,6 +790,16 @@ export class GMTracker {
                         enrichmentFailed = true;
                         // Enrichment is best-effort only; keep lightweight GM payload.
                     }
+                    // When full GetCascadeTrajectory fails or truncates step batches on large sessions,
+                    // recover recent planner timestamps via bounded GetCascadeTrajectorySteps paging.
+                    if ((enrichmentFailed || calls.slice(-20).some(c => !isValidCallTimestamp(c.createdAt)))
+                        && t.stepCount > 0) {
+                        try {
+                            calls = await dateRecentMemberCalls(ls, t.cascadeId, t.stepCount, calls, signal);
+                        } catch (dateErr) {
+                            if (signal?.aborted) { throw dateErr; }
+                        }
+                    }
                 }
 
                 // Restore/tag accountEmail using persistent call-key map.
@@ -785,8 +811,19 @@ export class GMTracker {
                 // to prevent stale account tags after extension restart when the
                 // API returns the same calls at different array positions.
                 const willBeStartupBaselined = this.#pendingStartupBaselines.has(t.cascadeId);
+                const liveNowFallbackIso = (isRunning || justBecameIdle)
+                    ? (isValidCallTimestamp(t.lastModifiedTime) ? t.lastModifiedTime : new Date().toISOString())
+                    : '';
                 for (let i = 0; i < calls.length; i++) {
                     const c = calls[i];
+                    if (
+                        liveNowFallbackIso
+                        && previous?.hydrated
+                        && i >= previous.calls.length
+                        && !isValidCallTimestamp(c.createdAt)
+                    ) {
+                        c.createdAt = liveNowFallbackIso;
+                    }
                     const key = c.executionId
                         ? computeGMCallFingerprint(c)
                         : `${t.cascadeId}:${c.stepIndices.join(',')}:${c.model}`;
@@ -1041,10 +1078,14 @@ export class GMTracker {
         const dayStartMs = dateKeyToStartOfDayMs(todayKey);
 
         for (const [, conv] of this._cache) {
-            const convSuffixMinMs = computeSuffixMinValidTimestamps(conv.calls);
+            // Only aggregate calls from the current cycle (after baseline)
+            const baseline = this._callBaselines.get(conv.cascadeId) || 0;
+            const sliced = baseline > 0 ? conv.calls.slice(baseline) : conv.calls;
+            // Earlier calls cannot affect the suffix minimum for any retained call.
+            const convSuffixMinMs = computeSuffixMinValidTimestamps(sliced);
             const suffixMinByCall = new Map<GMCallEntry, number>();
-            for (let ci = 0; ci < conv.calls.length; ci++) {
-                suffixMinByCall.set(conv.calls[ci], convSuffixMinMs[ci]);
+            for (let ci = 0; ci < sliced.length; ci++) {
+                suffixMinByCall.set(sliced[ci], convSuffixMinMs[ci]);
             }
             const isCallEligibleForToday = (c: GMCallEntry): boolean => {
                 if (dayStartMs <= 0) { return true; }
@@ -1058,10 +1099,6 @@ export class GMTracker {
                 }
                 return true;
             };
-
-            // Only aggregate calls from the current cycle (after baseline)
-            const baseline = this._callBaselines.get(conv.cascadeId) || 0;
-            const sliced = baseline > 0 ? conv.calls.slice(baseline) : conv.calls;
 
             // Filter out calls already archived by per-pool resets
             // skipArchivalFilter: used by getArchivalSummary() for midnight archival
@@ -1136,9 +1173,9 @@ export class GMTracker {
             // Uses `todayFilteredSliced` (post-baseline, pre-archival, today-only) so tool counts represent today's rank.
             const countedToolSteps = new Set<number>();
             const convToolCounts: Record<string, number> = {};
-            const todayFilteredSliced = dayStartMs > 0
-                ? sliced.filter(isCallEligibleForToday)
-                : sliced;
+            const todayFilteredSliced = activeCalls === sliced
+                ? todayFilteredCalls
+                : (dayStartMs > 0 ? sliced.filter(isCallEligibleForToday) : sliced);
             for (const c of todayFilteredSliced) {
                 const callTime = c.createdAt || '';
                 for (const stepIdx of c.stepIndices) {
@@ -1767,9 +1804,8 @@ export class GMTracker {
             }
 
             const delta = effectiveEnd - start;
-            if (delta > 0) {
-                debug.push(`${id.substring(0, 8)}: bl=${baseline} pos=${lastRecorded} len=${conv.calls.length} → +${delta}`);
-            }
+            if (delta <= 0) { continue; }
+            debug.push(`${id.substring(0, 8)}: bl=${baseline} pos=${lastRecorded} len=${conv.calls.length} → +${delta}`);
 
             const execOrdinalByIdx = new Int32Array(effectiveEnd);
             if (effectiveEnd > 0) {
@@ -1786,16 +1822,14 @@ export class GMTracker {
                 }
             }
 
-            const suffixMinValidMs = computeSuffixMinValidTimestamps(conv.calls);
+            const effectiveTime = ledgerTimeLookup(conv.calls);
             for (let i = start; i < effectiveEnd; i++) {
                 const call = conv.calls[i];
                 // Bounded cross-midnight window: allow late calls within the last 48h to reach
                 // DailyLedger's true local date bucket while excluding ancient multi-day history
                 // (including undated calls bounded by later dated calls in the same conversation).
                 if (minEligibleMs > 0) {
-                    const effectiveCallMs = call.createdAt && isValidCallTimestamp(call.createdAt)
-                        ? Date.parse(call.createdAt)
-                        : suffixMinValidMs[i];
+                    const effectiveCallMs = effectiveTime(i);
                     if (Number.isFinite(effectiveCallMs) && effectiveCallMs < minEligibleMs) {
                         continue;
                     }
@@ -1924,7 +1958,7 @@ export class GMTracker {
             const existingPos = this._ledgerPositions.get(conversationId) || 0;
             const ackedIndices = ackedIndicesByConversation.get(conversationId) || new Set<number>();
             const cachedConv = this._cache.get(conversationId);
-            const suffixMinValidMs = cachedConv ? computeSuffixMinValidTimestamps(cachedConv.calls) : null;
+            const effectiveTime = cachedConv ? ledgerTimeLookup(cachedConv.calls) : null;
             const maxAckedIndex = ackedIndices.size > 0 ? Math.max(...ackedIndices) : -1;
 
             let cursor = Math.max(baseline, existingPos);
@@ -1950,10 +1984,8 @@ export class GMTracker {
                     }
                     // Only step past an unacknowledged slot if it is permanently outside the 48h window
                     // AND a later call in the same conversation was already acknowledged.
-                    if (cursor < maxAckedIndex && minEligibleMs > 0 && suffixMinValidMs) {
-                        const effectiveCallMs = call.createdAt && isValidCallTimestamp(call.createdAt)
-                            ? Date.parse(call.createdAt)
-                            : suffixMinValidMs[cursor];
+                    if (cursor < maxAckedIndex && minEligibleMs > 0 && effectiveTime) {
+                        const effectiveCallMs = effectiveTime(cursor);
                         if (Number.isFinite(effectiveCallMs) && effectiveCallMs < minEligibleMs) {
                             cursor++;
                             continue;

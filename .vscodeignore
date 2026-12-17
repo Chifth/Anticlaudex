@@ -6,6 +6,7 @@
 !CHANGELOG.md
 !LICENSE
 !assets/icon.png
+!assets/anticlaudex-icons.woff
 !dist-stage/ide/extension.js
 
 # Explicit exclusions (defense-in-depth; never shipped in VSIX)

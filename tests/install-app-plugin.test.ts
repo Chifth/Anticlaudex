@@ -152,8 +152,8 @@ describe('install-app-plugin CLI parsing, security & cross-platform helpers', ()
         const mod = await loadInstaller();
 
         for (const okUrl of [
-            'https://api.github.com/repos/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/latest',
-            'https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/download/v1.17.6/antigravity-context-monitor-app-1.17.6.zip',
+            'https://api.github.com/repos/Chifth/Anticlaudex/releases/latest',
+            'https://github.com/Chifth/Anticlaudex/releases/download/v1.17.6/antigravity-context-monitor-app-1.17.6.zip',
             'https://objects.githubusercontent.com/github-production-release-asset/12345',
             'https://release-assets.githubusercontent.com/github-production-release-asset/12345',
         ]) {
@@ -638,16 +638,16 @@ describe('install-app-plugin CLI parsing, security & cross-platform helpers', ()
 
         const releaseJson = {
             tag_name: 'v1.17.6',
-            html_url: 'https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/tag/v1.17.6',
+            html_url: 'https://github.com/Chifth/Anticlaudex/releases/tag/v1.17.6',
             assets: [
                 {
                     name: zipName,
                     size: zipBuf.length,
-                    browser_download_url: `https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/download/v1.17.6/${zipName}`,
+                    browser_download_url: `https://github.com/Chifth/Anticlaudex/releases/download/v1.17.6/${zipName}`,
                 },
                 {
                     name: 'SHA256SUMS.txt',
-                    browser_download_url: 'https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/download/v1.17.6/SHA256SUMS.txt',
+                    browser_download_url: 'https://github.com/Chifth/Anticlaudex/releases/download/v1.17.6/SHA256SUMS.txt',
                 },
             ],
         };

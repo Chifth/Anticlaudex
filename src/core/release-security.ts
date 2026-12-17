@@ -18,8 +18,8 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 
 export const EXPECTED_PLUGIN_NAME = 'antigravity-context-monitor';
-export const APPROVED_GITHUB_REPO_OWNER = 'AGI-is-going-to-arrive';
-export const APPROVED_GITHUB_REPO_NAME = 'Antigravity-Context-Window-Monitor';
+export const APPROVED_GITHUB_REPO_OWNER = 'Chifth';
+export const APPROVED_GITHUB_REPO_NAME = 'Anticlaudex';
 export const APPROVED_GITHUB_REPO_SLUG = `${APPROVED_GITHUB_REPO_OWNER}/${APPROVED_GITHUB_REPO_NAME}`;
 export const CHECKSUMS_ASSET_NAME = 'SHA256SUMS.txt';
 

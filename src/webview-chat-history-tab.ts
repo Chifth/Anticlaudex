@@ -14,6 +14,7 @@ import {
     redactPrivacyString,
     richTipAttrs,
     sanitizeDurationMs,
+    skeletonCard,
     tBiHtml,
     toSafeTipKey,
 } from './webview-helpers';
@@ -2697,7 +2698,10 @@ function renderSessions(
             ? `<small>${tBiHtml('Local history across accounts · Est. costs only', '含跨账号本机历史 · 费用为估算')}</small>` : '';
     if (!source.items.length) {
         const empty = options.requests ? tBi('No visible sessions. Open a session, then refresh.', '暂无可见会话。打开会话后刷新。') : sesBiHtml(63);
-        return header + tree + swarm + (notice || (tree ? '' : `<p class="empty-msg">${empty}</p>`));
+        const checkingSkel = options.historyNotice && /Verifying|正在核验/.test(options.historyNotice)
+            ? `<div class="acm-skel-grid" style="margin-top:10px">${skeletonCard(4, tBi('Loading sessions…', '正在加载会话…'))}${skeletonCard(4)}</div>`
+            : '';
+        return header + tree + swarm + (notice ? notice + checkingSkel : (tree ? '' : `<p class="empty-msg">${empty}</p>`));
     }
 
     const view = sessionsView(source);

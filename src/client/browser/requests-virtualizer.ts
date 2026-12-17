@@ -35,6 +35,7 @@ import {
     type RequestRowsIsland,
     type RequestSortColumn,
     type RequestStatusFilter,
+    type RequestTimeRange,
     type RequestsTabRenderOptions,
 } from '../../webview-requests-tab';
 
@@ -48,6 +49,7 @@ export interface RequestsVirtualizerControllerOptions {
     readonly reviewScope?: boolean;
     readonly copyRegister?: CopyRegisterMode;
     readonly usePatterns?: boolean;
+    readonly defaultTimeRange?: RequestTimeRange;
     readonly onOpenWaterfallDrawer?: (row: RequestLedgerRow, triggerSelector: string, drawerHtml: string, fromPollTick?: boolean) => void;
     readonly onExportCsv?: (csvData: { rowCount: number; csv: string; previewCsv: string }) => void | boolean | Promise<boolean | void>;
     readonly onCopyText?: (text: string) => boolean | Promise<boolean>;
@@ -122,9 +124,13 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     let copyRegister = options.copyRegister ?? initial.copyRegister ?? 'plain';
     let usePatterns = Boolean(options.usePatterns);
     let metric: RequestMetricMode = initial.metric ?? 'requests';
-    let chartStyle: RequestChartStyle = initial.chartStyle ?? 'bar';
+    let chartStyle: RequestChartStyle = initial.chartStyle ?? 'stack';
     let leaderDim: RequestLeaderboardDimension = initial.leaderDim ?? 'model';
     let filter: RequestFilterState = initial.filter ?? {};
+    const appliedDefaultTimeRange = !filter.timeRange && Boolean(options.defaultTimeRange);
+    if (appliedDefaultTimeRange && options.defaultTimeRange) {
+        filter = { ...filter, timeRange: options.defaultTimeRange };
+    }
     initial = {};
     let allRows = prepareRequestLedgerRows(options.initialRows ?? [], privacyMasked);
     let filtered: RequestLedgerRow[] = [];
@@ -783,7 +789,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     syncLanguage();
     recompute();
     // Keep the host's initial window until a hidden ledger has a measurable chart.
-    if (reviewScope || !allRows.length || !chart || page.clientWidth || typeof ResizeObserver === 'undefined') { render(true); }
+    if (appliedDefaultTimeRange || reviewScope || !allRows.length || !chart || page.clientWidth || typeof ResizeObserver === 'undefined') { render(true); }
     return {
         updateRows,
         captureView,

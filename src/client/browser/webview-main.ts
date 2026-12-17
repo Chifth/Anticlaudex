@@ -808,6 +808,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     let locatedFrom: RequestVisit | null = null;
     let sessionsCtrl: SessionsController | null = null;
     let requestsTabCtrl: RequestsVirtualizerHandle | null = null;
+    let requestsDefaultTimeRangeApplied = false;
     let reviewRequestScope = false;
     let ctxtextReqCounter = 0;
     const pendingCtxtextResolvers = new Map<number, (data: CtxInspectorDrawerData | null) => void>();
@@ -1021,6 +1022,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     }
 
     function openSessionRequests(handle: string, id?: string): boolean {
+        ensureV2TabControllersMounted('requests');
         if (!requestsTabCtrl || !hasRequest(handle, id)) { return false; }
         const origin = id && sessionOrigin?.handle === handle && byId('sx-return') ? sessionOrigin : null;
         const context = origin && contextOrigin;
@@ -1045,6 +1047,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     }
 
     function openContextRequest(handle: string, id: string): boolean {
+        ensureV2TabControllersMounted('requests');
         if (!requestsTabCtrl || handle !== contextHandle() || !hasRequest(handle, id)) { return false; }
         persistentDrawer?.close({ restoreFocus: false });
         clearVisits();
@@ -1076,67 +1079,77 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         });
     }
 
-    function ensureV2TabControllersMounted(): void {
+    function ensureV2TabControllersMounted(onlyTab?: string): void {
         try {
-            const ctxContainer = byId('slot-context') || byId('tab-context');
-            if (ctxContainer && !contextTabCtrl && ctxContainer.querySelector('.ctx-v2-tab')) {
-                contextTabCtrl = mountContextTabController({
-                    container: ctxContainer,
-                    drawer: persistentDrawer || undefined,
-                    onRequestItemPreview: requestCtxtextPreviewFromHost,
-                    onOpenRequest: openContextRequest,
-                    onDeferredPatch: html => {
-                        lastTabHtmls.context = html;
-                        applyPrivacyMask();
-                        syncMetricControls({});
-                        reanchorRichTipPopover();
-                    },
-                });
+            const mountAll = !onlyTab;
+            const norm = onlyTab?.toLowerCase();
+            if (mountAll || norm === 'context') {
+                const ctxContainer = byId('slot-context') || byId('tab-context');
+                if (ctxContainer && !contextTabCtrl && ctxContainer.querySelector('.ctx-v2-tab')) {
+                    contextTabCtrl = mountContextTabController({
+                        container: ctxContainer,
+                        drawer: persistentDrawer || undefined,
+                        onRequestItemPreview: requestCtxtextPreviewFromHost,
+                        onOpenRequest: openContextRequest,
+                        onDeferredPatch: html => {
+                            lastTabHtmls.context = html;
+                            applyPrivacyMask();
+                            syncMetricControls({});
+                            reanchorRichTipPopover();
+                        },
+                    });
+                }
             }
-            const reqContainer = byId('slot-requests') || byId('slot-gm') || byId('tab-requests');
-            if (reqContainer && !requestsTabCtrl && reqContainer.querySelector('.req-tab-root[data-requests-tab="v2"]')) {
-                const island = currentRequestIsland = parseRequestsIslandFromRoot(reqContainer);
-                requestsTabCtrl = mountRequestsVirtualizer({
-                    container: reqContainer,
-                    reviewScope: reviewRequestScope,
-                    initialRows: island?.rows ?? [],
-                    historyState: island ? island.historyState : 'unavailable',
-                    tariffs: island?.tariffs,
-                    currency: island?.currency,
-                    privacyMasked: isAccountMasked(),
-                    copyRegister: appearance.settings.copyRegister,
-                    usePatterns: appearance.settings.a11yPatternOverlay,
-                    onOpenWaterfallDrawer: (row, triggerSelector, drawerHtml, fromPollTick) => {
-                        if (!fromPollTick) { hideRichTip(true); }
-                        const back = contextOrigin
-                            ? `<button type="button" id="ctxBackToContext">← ${pickLocalizedText('Back to context', '返回上下文')}</button>`
-                            : '';
-                        persistentDrawer?.openOrPatch({
-                            key: `req-wf:${row.id}`,
-                            kind: 'request',
-                            titleHtml: esc(row.model || row.id),
-                            bodyHtml: back + drawerHtml,
-                            trigger: triggerSelector,
-                        }, { fromPollTick });
-                    },
-                    onCopyText: copyTextSafe,
-                    onExportCsv: ({ csv }) => copyTextSafe(csv),
-                });
-                reviewRequestScope = false;
+            if (mountAll || norm === 'requests' || norm === 'gm' || norm === 'gmdata' || norm === 'activity') {
+                const reqContainer = byId('slot-requests') || byId('slot-gm') || byId('tab-requests');
+                if (reqContainer && !requestsTabCtrl && reqContainer.querySelector('.req-tab-root[data-requests-tab="v2"]')) {
+                    const island = currentRequestIsland = parseRequestsIslandFromRoot(reqContainer);
+                    requestsTabCtrl = mountRequestsVirtualizer({
+                        container: reqContainer,
+                        reviewScope: reviewRequestScope,
+                        initialRows: island?.rows ?? [],
+                        historyState: island ? island.historyState : 'unavailable',
+                        tariffs: island?.tariffs,
+                        currency: island?.currency,
+                        privacyMasked: isAccountMasked(),
+                        copyRegister: appearance.settings.copyRegister,
+                        usePatterns: appearance.settings.a11yPatternOverlay,
+                        defaultTimeRange: requestsDefaultTimeRangeApplied ? undefined : 'today',
+                        onOpenWaterfallDrawer: (row, triggerSelector, drawerHtml, fromPollTick) => {
+                            if (!fromPollTick) { hideRichTip(true); }
+                            const back = contextOrigin
+                                ? `<button type="button" id="ctxBackToContext">← ${pickLocalizedText('Back to context', '返回上下文')}</button>`
+                                : '';
+                            persistentDrawer?.openOrPatch({
+                                key: `req-wf:${row.id}`,
+                                kind: 'request',
+                                titleHtml: esc(row.model || row.id),
+                                bodyHtml: back + drawerHtml,
+                                trigger: triggerSelector,
+                            }, { fromPollTick });
+                        },
+                        onCopyText: copyTextSafe,
+                        onExportCsv: ({ csv }) => copyTextSafe(csv),
+                    });
+                    requestsDefaultTimeRangeApplied = true;
+                    reviewRequestScope = false;
+                }
             }
-            const sessions = byId('slot-sessions') || byId('slot-chats') || byId('tab-sessions');
-            if (sessions && sessions.querySelector('[data-sessions-v2]')) {
-                sessionsCtrl ??= mountSessionsController({
-                    container: sessions,
-                    drawer: persistentDrawer ?? undefined,
-                    onOpenRequests: openSessionRequests,
-                    onReturnToRequests: returnToRequests,
-                });
+            if (mountAll || norm === 'sessions' || norm === 'chats' || norm === 'chat-history') {
+                const sessions = byId('slot-sessions') || byId('slot-chats') || byId('tab-sessions');
+                if (sessions && sessions.querySelector('[data-sessions-v2]')) {
+                    sessionsCtrl ??= mountSessionsController({
+                        container: sessions,
+                        drawer: persistentDrawer ?? undefined,
+                        onOpenRequests: openSessionRequests,
+                        onReturnToRequests: returnToRequests,
+                    });
+                }
+                sessionsCtrl?.refresh();
             }
-            sessionsCtrl?.refresh();
         } catch { /* ignore in minimal mock VMs */ }
     }
-    ensureV2TabControllersMounted();
+    ensureV2TabControllersMounted(activeTab);
 
     function hasRealTabControlOrPane(tabId: string): boolean {
         const pane = byId('tab-' + tabId);
@@ -1263,6 +1276,17 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             lastTabHtmls[initialTabName] = tabPanes[tp].innerHTML;
         }
     }
+    try {
+        const slotEls = document.querySelectorAll<HTMLElement>('[data-tab-slot]');
+        for (let si = 0; si < slotEls.length; si++) {
+            const sk = slotEls[si].getAttribute('data-tab-slot');
+            if (sk) { lastTabHtmls[sk] = slotEls[si].innerHTML; }
+        }
+        const gmInner = byId('slot-gm');
+        if (gmInner && lastTabHtmls.requests !== undefined) {
+            lastTabHtmls.requests = gmInner.innerHTML;
+        }
+    } catch { /* ignore in minimal mock VMs */ }
 
     // ─── Tab Slider & Zero-Scroll Helpers ───
     function setTabHintState(enabled: boolean): void {
@@ -1462,6 +1486,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         for (let j = 0; j < tabPanes.length; j++) {
             tabPanes[j].classList.toggle('active', tabPanes[j].id === 'tab-' + tabName);
         }
+        ensureV2TabControllersMounted(tabName);
         if (tabName === 'requests') { requestsTabCtrl?.syncScroll(); }
         syncPaletteVisibility();
 
@@ -3403,6 +3428,32 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (msg.command === 'cdpLauncherResult') {
             applyCdpLauncherReply(msg, typeof msg.action === 'string' ? msg.action : null, 'onboardingFeedback');
         }
+        if (msg.command === 'claudeBridgeResult') {
+            const setupBtn = byId('setupClaudeBridgeBtn') as HTMLButtonElement | null;
+            const removeBtn = byId('removeClaudeBridgeBtn') as HTMLButtonElement | null;
+            if (setupBtn) { setupBtn.disabled = false; }
+            if (removeBtn) { removeBtn.disabled = false; }
+            const bridgeStatusObj = msg.bridgeStatus as { state?: string } | undefined;
+            if (setupBtn) {
+                if (msg.conflict) {
+                    setupBtn.setAttribute('data-confirm-replace', 'true');
+                } else {
+                    setupBtn.removeAttribute('data-confirm-replace');
+                }
+                if (bridgeStatusObj?.state === 'connected') {
+                    setupBtn.classList.remove('stg-btn-primary');
+                }
+            }
+            if (removeBtn && bridgeStatusObj?.state) {
+                removeBtn.hidden = bridgeStatusObj.state !== 'connected';
+            }
+            const bridgeText = pickLocalizedText(
+                String(msg.messageEn || msg.error || strings.savedText),
+                String(msg.messageZh || msg.error || strings.savedText),
+            );
+            flashFeedback('providersFeedback', bridgeText, 5000);
+            announcePolite(bridgeText);
+        }
         if (msg.command === 'pluginUpdateResult') {
             const applyMsg = msg.ok
                 ? (String(msg.message || '') || strings.upgradeDoneText)
@@ -3414,7 +3465,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             palette.sync(msg.paletteView);
             syncCurrencyControls(msg);
             syncMetricControls(msg);
-            for (const p of 'toggleContext:showContext,toggleQuota:showQuota,toggleCountdown:showResetCountdown,toggleAiCredits:showAiCredits,toggleSpeed:showSpeed,toggleCacheHit:showCacheHit,toggleSessionCost:showSessionCost,toggleModelInternalId:showModelInternalId,toggleAppComposerRing:appComposerRingEnabled,toggleAppTopBar:appTopBarEnabled,toggleNativeHudBar:showNativeHudBar,toggleAppNativeHudBar:appShowNativeHudBar,toggleIdeNativeHudBar:ideShowNativeHudBar,toggleNativeHudAutoHide:nativeHudAutoHideOnOverview,toggleCdpHighContrast:cdpOverlayHighContrast,toggleCdpOverlayHighContrast:cdpOverlayHighContrast,toggleAutoCheckUpdates:autoCheckUpdates,toggleShowQuotaValue:showQuotaValue'.split(',')) {
+            for (const p of 'toggleContext:showContext,toggleQuota:showQuota,toggleCountdown:showResetCountdown,toggleAiCredits:showAiCredits,toggleSpeed:showSpeed,toggleCacheHit:showCacheHit,toggleSessionCost:showSessionCost,toggleModelInternalId:showModelInternalId,toggleAppComposerRing:appComposerRingEnabled,toggleAppTopBar:appTopBarEnabled,toggleNativeHudBar:showNativeHudBar,toggleAppNativeHudBar:appShowNativeHudBar,toggleIdeNativeHudBar:ideShowNativeHudBar,toggleNativeHudAutoHide:nativeHudAutoHideOnOverview,toggleCdpHighContrast:cdpOverlayHighContrast,toggleCdpOverlayHighContrast:cdpOverlayHighContrast,toggleAutoCheckUpdates:autoCheckUpdates,toggleShowQuotaValue:showQuotaValue,toggleEnableClaudeCode:enableClaudeCode,toggleEnableCodex:enableCodex'.split(',')) {
                 const [id, k] = p.split(':');
                 if (typeof msg[k] === 'boolean') { const cbEl = byId(id) as HTMLInputElement | null; if (cbEl) { cbEl.checked = msg[k] as boolean; } }
             }
@@ -4077,6 +4128,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
 
         const drill = target.closest<HTMLElement>('[data-overview-drill]');
         if (drill) {
+            ensureV2TabControllersMounted();
             const { overviewDrill, navigateTab, reqFrom, reqTo, reqModel, reqStatus, reqSource } = drill.dataset;
             const fromMs = Number(reqFrom);
             const toMs = Number(reqTo);
@@ -4551,7 +4603,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             sendPrivacyMaskUpdate(true, policy);
             return;
         }
-        if (target.closest('#privacyToggle')) {
+        if (target.closest('#privacyToggle') || target.closest('[data-action="togglePrivacyMask"]')) {
             if (displayPrivacy.pending) { return; }
             const nextMasked = !isAccountMasked();
             displayPrivacy.accountAction(nextMasked);
@@ -4706,6 +4758,81 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             }, () => {
                 scheduleTimeout(() => { recheckCdpBtn.disabled = false; }, 1200);
             });
+            return;
+        }
+
+        // ── Masthead Provider Filter (All | Antigravity | Claude Code | Codex) ──
+        const providerFilterBtn = target.closest('[data-action="setProviderFilter"]');
+        if (providerFilterBtn) {
+            const nextProvider = providerFilterBtn.getAttribute('data-provider') || 'all';
+            const groupEl = byId('providerFilterGroup');
+            if (groupEl) {
+                groupEl.setAttribute('data-provider-filter', nextProvider);
+                groupEl.querySelectorAll('.provider-filter-btn').forEach((btn) => {
+                    const active = btn.getAttribute('data-provider') === nextProvider;
+                    btn.classList.toggle('is-active', active);
+                    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+                });
+            }
+            sendBridgeOrPost({ command: 'setAppSetting', key: 'dashboardProviderFilter', value: nextProvider }, () => {});
+            return;
+        }
+
+        // ── External Providers: Claude Code statusLine Bridge & Custom Dirs ──
+        const bridgeBtn = target.closest('[data-action="setupClaudeBridge"], [data-action="removeClaudeBridge"]');
+        if (bridgeBtn) {
+            const cmd = bridgeBtn.getAttribute('data-action') || 'setupClaudeBridge';
+            const forceReplace = cmd === 'setupClaudeBridge' && bridgeBtn.getAttribute('data-confirm-replace') === 'true';
+            (bridgeBtn as HTMLButtonElement).disabled = true;
+            setFeedback('providersFeedback', pickLocalizedText('Updating ~/.claude/settings.json…', '正在配置 ~/.claude/settings.json…'));
+            sendBridgeOrPost(
+                { command: cmd, ...(forceReplace ? { force: true } : {}) },
+                (reply) => {
+                    (bridgeBtn as HTMLButtonElement).disabled = false;
+                    if (!reply) { return; }
+                    if (reply.conflict) {
+                        bridgeBtn.setAttribute('data-confirm-replace', 'true');
+                    } else {
+                        bridgeBtn.removeAttribute('data-confirm-replace');
+                    }
+                    const fb = pickLocalizedText(
+                        String(reply.messageEn || reply.error || strings.savedText),
+                        String(reply.messageZh || reply.error || strings.savedText),
+                    );
+                    flashFeedback('providersFeedback', fb, 5000);
+                },
+                () => {
+                    (bridgeBtn as HTMLButtonElement).disabled = false;
+                    flashFeedback('providersFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000);
+                },
+            );
+            return;
+        }
+        if (target.closest('#saveProviderDirsBtn')) {
+            const claudeDirEl = byId('claudeHomeDirInput');
+            const codexDirEl = byId('codexHomeDirInput');
+            if (claudeDirEl) { commitAppSettingControl(claudeDirEl); }
+            if (codexDirEl) { commitAppSettingControl(codexDirEl); }
+            return;
+        }
+
+        const browseDirBtn = target.closest('[data-action="browseProviderDir"]');
+        if (browseDirBtn) {
+            const key = browseDirBtn.getAttribute('data-target') || 'claudeHomeDir';
+            vscode.postMessage({ command: 'browseProviderDir', key });
+            return;
+        }
+        if (target.closest('[data-action="openProviderWizard"]')) {
+            vscode.postMessage({ command: 'openProviderWizard' });
+            return;
+        }
+        if (target.closest('[data-action="openProviderSettings"]')) {
+            switchTab('settings');
+            const provCard = byId('settings-providers') as HTMLDetailsElement | null;
+            if (provCard) {
+                provCard.open = true;
+                provCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
             return;
         }
 
@@ -5316,12 +5443,77 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             // its node, even when polling wins the race with that event.
             const boundDetails = pane.querySelectorAll<HTMLDetailsElement>('details[id]');
             if (boundDetails.length) { saveDetails(boundDetails); }
+            const prevOverviewShine = new Map<string, string>();
+            if (isOverviewSlot) {
+                pane.querySelectorAll<HTMLElement>('[data-shine-key]').forEach((el) => {
+                    const sk = el.getAttribute('data-shine-key');
+                    if (sk) { prevOverviewShine.set(sk, el.textContent || ''); }
+                });
+            }
+            const triggerSlideShine = (el: HTMLElement): void => {
+                el.classList.remove('acm-shine-flip');
+                void el.offsetWidth;
+                el.classList.add('acm-shine-flip');
+                window.setTimeout(() => { el.classList.remove('acm-shine-flip'); }, 720);
+            };
+            const tryPatchOverviewInPlace = (): boolean => {
+                if (!isOverviewSlot || prevOverviewShine.size === 0) { return false; }
+                const staged = stageTab(tabHtml);
+                const liveKeys = pane.querySelectorAll<HTMLElement>('[data-shine-key]');
+                const nextKeys = staged.querySelectorAll<HTMLElement>('[data-shine-key]');
+                if (liveKeys.length === 0 || liveKeys.length !== nextKeys.length) { return false; }
+                const liveBars = pane.querySelectorAll<HTMLElement>('[data-shine-bar]');
+                const nextBars = staged.querySelectorAll<HTMLElement>('[data-shine-bar]');
+                if (liveBars.length !== nextBars.length) { return false; }
+                // Verify structural identity outside live-value / progress-bar nodes
+                const normalize = (root: ParentNode): string => {
+                    const holder = document.createElement('div');
+                    if (root instanceof HTMLElement) {
+                        holder.innerHTML = root.innerHTML;
+                    } else {
+                        holder.appendChild(root.cloneNode(true));
+                    }
+                    holder.querySelectorAll<HTMLElement>('[data-shine-key]').forEach((n) => {
+                        n.textContent = '';
+                        n.classList.remove('acm-shine-flip');
+                    });
+                    holder.querySelectorAll<HTMLElement>('[data-shine-bar]').forEach((n) => {
+                        n.removeAttribute('style');
+                    });
+                    return holder.innerHTML;
+                };
+                if (normalize(pane) !== normalize(staged)) { return false; }
+                for (let i = 0; i < liveKeys.length; i++) {
+                    const lk = liveKeys[i];
+                    const nk = nextKeys[i];
+                    if (lk.innerHTML !== nk.innerHTML || lk.className.replace(/\bacm-shine-flip\b/g, '').trim() !== nk.className.trim()) {
+                        lk.className = nk.className;
+                        lk.innerHTML = nk.innerHTML;
+                        triggerSlideShine(lk);
+                    }
+                }
+                for (let i = 0; i < liveBars.length; i++) {
+                    const lb = liveBars[i];
+                    const nb = nextBars[i];
+                    if (lb.className !== nb.className) { lb.className = nb.className; }
+                    if (lb.style.width !== nb.style.width) { lb.style.width = nb.style.width; }
+                }
+                return true;
+            };
             if (resolved.slotKey === 'settings') {
                 if (fxDraft && focusedId === 'customFxRateInput') { continue; }
                 // Keep the live draft on malformed updates. Never reparse or cache a rejected fragment.
                 if (key !== 'settings' || !patchPaletteSettings(pane, stageTab(tabHtml))) { continue; }
-            } else {
+            } else if (!tryPatchOverviewInPlace()) {
                 pane.innerHTML = tabHtml;
+                if (isOverviewSlot && prevOverviewShine.size > 0) {
+                    pane.querySelectorAll<HTMLElement>('[data-shine-key]').forEach((el) => {
+                        const sk = el.getAttribute('data-shine-key');
+                        if (sk && prevOverviewShine.has(sk) && prevOverviewShine.get(sk) !== (el.textContent || '')) {
+                            triggerSlideShine(el);
+                        }
+                    });
+                }
             }
             if (isPricingSlot || focusedId) { restoreDetailsState(vscode.getState() || {}); }
             if (resolved.unhideWhenNonEmpty) {
@@ -5794,5 +5986,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     win.__ACM_WEBVIEW_CLIENT__ = handle;
 
     vscode.postMessage({ command: 'panelReady' });
+    scheduleTimeout(() => { if (isMounted) { ensureV2TabControllersMounted(); } }, 32);
     return handle;
 }

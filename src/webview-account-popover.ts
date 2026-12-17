@@ -63,6 +63,8 @@ export interface AccountSnapshot {
     credits?: { creditType: string; creditAmount: number | null }[];
     /** Optional per-pool implied quota value summary keyed by pool (`gemini`, `premium`). */
     quotaCapsByPool?: Record<string, string>;
+    /** Optional provider identifier for multi-AI accounts (`antigravity`, `codex`, `claude-code`). */
+    provider?: 'antigravity' | 'codex' | 'claude-code';
 }
 
 export interface AccountStatusPanelOptions {
@@ -198,11 +200,14 @@ export function buildAccountStatusPanel(
                 resetHtml = `<div class="acct-pools">${poolRows}</div>`;
             }
 
+            const isExternalProvider = snap.provider === 'codex' || snap.provider === 'claude-code';
             const statusTag = snap.isActive
                 ? `<span class="acct-tag-active" ${richTipAttrs(
                       `acct-status-${acctKey}`,
                       tBi('Active Account', '当前在线账号'),
-                      tBi('Signed in to Antigravity.', '当前登录的账号。'),
+                      isExternalProvider
+                          ? tBi('Detected via local CLI telemetry.', '通过本机 CLI 遥测检测到。')
+                          : tBi('Signed in to Antigravity.', '当前登录的账号。'),
                   )}>${tBiHtml('Active', '在线')}</span>`
                 : `<span class="acct-tag-cached" ${richTipAttrs(
                       `acct-status-${acctKey}`,
@@ -333,14 +338,14 @@ export function buildAccountStatusPanel(
                 quotaCapRow = `<div class="acct-credits acct-quota-caps" data-acct-quota-caps="true">${tBiHtml('Estimated quota value, not a balance', '配额估算，非余额')}${capChipItems.join('')}</div>`;
             }
 
-            const displayedName = privacyMasked
+            const displayedName = privacyMasked && !isExternalProvider
                 ? `${tReg('privacy.maskedToken')} #${si + 1}`
                 : snap.name || '—';
-            const displayedEmail = privacyMasked
+            const displayedEmail = privacyMasked && !isExternalProvider
                 ? (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken'))
                 : snap.email;
 
-            return `<div class="acct-card">
+            return `<div class="acct-card"${snap.provider ? ` data-acct-provider="${esc(snap.provider)}"` : ''}>
             <div class="acct-indicator ${indicatorClass}"></div>
             <div class="acct-identity">
                 <span class="acct-name">${esc(displayedName)} ${statusTag}${deleteLink ? ` ${deleteLink}` : ''}</span>
@@ -355,7 +360,15 @@ export function buildAccountStatusPanel(
         })
         .join('');
 
-    return `<div class="acct-panel"><div class="acct-panel-header">${ICON.user} <span>${tBiHtml('Account Status', '账号状态')}</span> <span class="acct-panel-count">(${sorted.length})</span></div>${cards}</div>`;
+    const privacyToggleBtn = `<button type="button" class="acct-privacy-toggle${privacyMasked ? ' is-masked' : ''}" data-action="togglePrivacyMask" aria-pressed="${privacyMasked ? 'true' : 'false'}" ${richTipAttrs(
+        'acct-privacy-toggle',
+        privacyMasked ? tBi('Reveal Account Info', '显示账号信息') : tBi('Mask Account Info', '隐藏账号信息'),
+        privacyMasked
+            ? tBi('Show real account names and emails in this panel.', '在面板中显示真实账号名称和邮箱。')
+            : tBi('Hide account names and emails for screen sharing.', '隐藏账号名称和邮箱，方便录屏或分享。'),
+    )}>${ICON.shield} <span>${privacyMasked ? tBiHtml('Reveal', '显示') : tBiHtml('Mask', '隐藏')}</span></button>`;
+
+    return `<div class="acct-panel"><div class="acct-panel-header">${ICON.user} <span>${tBiHtml('Account Status', '账号状态')}</span> <span class="acct-panel-count">(${sorted.length})</span>${privacyToggleBtn}</div>${cards}</div>`;
 }
 
 export function getAccountPopoverStyles(): string {
@@ -366,6 +379,9 @@ export function getAccountPopoverStyles(): string {
     }
     .acct-panel-header { position:sticky; top:0; z-index:1; padding:8px; background:var(--ed-surface); font-size:15px; font-weight:600; }
     .acct-panel-header svg,.acct-pool-more { color:var(--ed-highlight); }
+    .acct-privacy-toggle { margin-inline-start:auto; display:inline-flex; align-items:center; gap:5px; padding:3px 9px; min-height:26px; font:inherit; font-size:12px; font-weight:550; color:var(--ed-ink-secondary); background:var(--ed-surface-well); border:1px solid var(--ed-border); border-radius:var(--ed-radius-sm, 6px); cursor:pointer; }
+    .acct-privacy-toggle:hover { color:var(--ed-ink); background:var(--ed-soft); border-color:var(--ed-accent); }
+    .acct-privacy-toggle.is-masked { color:var(--ed-accent-text); border-color:var(--ed-accent); }
     .acct-panel .acct-card { align-items:start; padding:14px 8px; border-top:1px solid var(--ed-border); gap:10px; }
     .acct-indicator { width:8px; height:8px; border-radius:50%; margin-top:6px; background:var(--ed-ink-muted); }
     .acct-indicator-active { background:var(--ed-good); }

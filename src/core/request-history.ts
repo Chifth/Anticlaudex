@@ -87,7 +87,7 @@ export function historicalProjects(view: RequestHistory, archive: DailyStoreStat
 }
 
 function model(value: unknown): string {
-    return typeof value === 'string' && /^(?:model_|claude|gemini|gpt|o[134]|antigravity|grok|deepseek|qwen|llama|mistral|orchestrator)[\w.()+ -]{0,72}$/i.test(value)
+    return typeof value === 'string' && /^(?:model_|claude|gemini|gpt|codex|o[134]|antigravity|grok|deepseek|qwen|llama|mistral|orchestrator)[\w.()+ -]{0,72}$/i.test(value)
         && !/(?:secret|password|token|acct-|sk-|key-|[a-z0-9]{24})/i.test(value) ? value : '';
 }
 

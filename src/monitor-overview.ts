@@ -73,7 +73,7 @@ export interface MonitorStatus {
     backendIssue?: 'notFound' | 'lost' | 'other';
 }
 
-export const MONITOR_COMMAND = 'antigravity-context-monitor.showDetails';
+export const MONITOR_COMMAND = 'anticlaudex.showDetails';
 export type OverviewDestination =
     | 'overview'
     | 'requests'

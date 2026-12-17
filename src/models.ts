@@ -376,10 +376,11 @@ export function guessContextLimitSpec(modelId: string): { cpLimit: number; cpThr
         return mkLimitSpec(0, 0, 16384, false);
     }
 
-    if (idLower.includes('claude') || idLower.includes('opus') || idLower.includes('sonnet')) {
-        return /(?:^|[-_\s])5[._-]5(?:$|[-_\s(])/.test(idLower)
-            ? mkLimitSpec(256000, 50000, 1000000)
-            : mkLimitSpec(160000, 50000, 250000);
+    if (idLower.includes('claude') || idLower.includes('opus') || idLower.includes('sonnet') || idLower.includes('haiku')) {
+        if (/\[1m\]/i.test(idLower) || /(?:^|[-_\s])5[._-]5(?:$|[-_\s(])/.test(idLower)) {
+            return mkLimitSpec(256000, 50000, 1000000);
+        }
+        return mkLimitSpec(200000, 50000, 200000);
     }
     if (idLower.includes('pro')) {
         return mkLimitSpec(128000, 50000, 1048576);
@@ -393,6 +394,12 @@ export function guessContextLimitSpec(modelId: string): { cpLimit: number; cpThr
             return mkLimitSpec(128000, 50000, 1048576, false);
         }
         return mkLimitSpec(256000, 140000, 1048576);
+    }
+    if (/^gpt[-_\s]?6\.\d[-_\s]+(?:sol|terra)|^gpt[-_\s]?6\.\d+[-_\s]+sol/i.test(idLower)) {
+        return mkLimitSpec(500000, 50000, 500000);
+    }
+    if (/^gpt[-_\s]?[56]|^codex|^o[34](?:$|[-_\s])/i.test(idLower)) {
+        return mkLimitSpec(272000, 50000, 272000);
     }
     if (idLower.includes('gpt') || idLower.includes('oss')) {
         return mkLimitSpec(80000, 50000, 131072);
@@ -587,10 +594,47 @@ export function getModelShortId(modelId: string): string {
     return m ? m[1] : '';
 }
 
+// A history can contain thousands of rows but only a handful of model identities.
+// Cache successful and missing lookups for one catalog revision. Unknown telemetry
+// must not make a long-lived sidecar retain arbitrarily many (or large) strings.
+let catalogRevision = 0;
+const MAX_LOOKUP_ENTRIES = 256;
+const MAX_LOOKUP_NAME_LENGTH = 256;
+
+export function memoizeCatalogLookup<T>(
+    lookup: (name: string) => T,
+    scope: 'catalog' | 'batch' = 'catalog',
+): (name: string) => T {
+    const results = new Map<string, T>();
+    let revision = catalogRevision;
+    let batchChars = 0;
+    return name => {
+        if (revision !== catalogRevision) {
+            results.clear();
+            batchChars = 0;
+            revision = catalogRevision;
+        }
+        if (scope === 'catalog' && name.length > MAX_LOOKUP_NAME_LENGTH) { return lookup(name); }
+        if (results.has(name)) { return results.get(name)!; }
+        const result = lookup(name);
+        if (scope === 'batch') {
+            // A short-lived projection can reuse long labels within the same total
+            // key budget. Keep its early hits when a long tail of unique names arrives.
+            if (results.size >= MAX_LOOKUP_ENTRIES
+                || batchChars + name.length > MAX_LOOKUP_ENTRIES * MAX_LOOKUP_NAME_LENGTH) { return result; }
+            batchChars += name.length;
+        } else if (results.size >= MAX_LOOKUP_ENTRIES) {
+            results.clear();
+        }
+        results.set(name, result);
+        return result;
+    };
+}
+
 /**
  * Resolve a model ID or display label back to the canonical model ID.
  */
-export function resolveModelId(modelOrDisplay: string): string | undefined {
+export const resolveModelId = memoizeCatalogLookup((modelOrDisplay: string): string | undefined => {
     const clean = modelOrDisplay.trim();
     if (!clean) { return undefined; }
     // Direct model ID match (API-registered or retired)
@@ -679,7 +723,7 @@ export function resolveModelId(modelOrDisplay: string): string | undefined {
         return resolveModelId(suffixStripped);
     }
     return undefined;
-}
+});
 
 /**
  * Exact allowlist of official historical/API Nano Banana & Gemini Image catalog slugs
@@ -949,6 +993,7 @@ export function updateModelDisplayNames(
     configs: ModelConfig[],
     opts: { authoritative?: boolean } = {},
 ): void {
+    catalogRevision++;
     // An authoritative update comes from a live language-server fetch and REPLACES the table, because
     // the reverse label lookup below iterates in insertion order and returns the first non-retired
     // match. Merging instead would let an identifier read off disk — persisted before a platform
@@ -992,7 +1037,10 @@ export function registerResponseModelAlias(responseModel: string, placeholderId:
         // conflicting sample remap all future response-only records.
         return;
     }
-    responseModelAliases[responseKey] = target;
+    if (ownValue(responseModelAliases, responseKey) !== target) {
+        responseModelAliases[responseKey] = target;
+        catalogRevision++;
+    }
 }
 
 /**
@@ -1130,6 +1178,7 @@ export function getCatalogModelSpec(modelOrId: string): ModelSpec | undefined {
 
 export function updateModelSpec(placeholderId: string, spec: Partial<ModelSpec>): void {
     if (!isConcreteAliasTarget(placeholderId) && placeholderId !== 'MODEL_UNSPECIFIED') { return; }
+    catalogRevision++;
     if (!ownValue(activeModelSpecs, placeholderId)) {
         const seed = ownValue(CATALOG_ONLY_MODEL_SPECS, placeholderId);
         activeModelSpecs[placeholderId] = {
@@ -1160,8 +1209,9 @@ export function getModelSpecs(): ModelSpec[] {
             // key (MODEL_UNSPECIFIED is in neither the API map nor the static fallbacks) would
             // permanently overwrite the spec's own displayName with the placeholder string.
             const resolvedName = getModelDisplayName(key);
-            if (resolvedName && resolvedName !== key) {
+            if (resolvedName && resolvedName !== key && spec.displayName !== resolvedName) {
                 spec.displayName = resolvedName;
+                catalogRevision++;
             }
             ordered.push(spec);
         }
@@ -1173,8 +1223,9 @@ export function getModelSpecs(): ModelSpec[] {
             // key (MODEL_UNSPECIFIED is in neither the API map nor the static fallbacks) would
             // permanently overwrite the spec's own displayName with the placeholder string.
             const resolvedName = getModelDisplayName(key);
-            if (resolvedName && resolvedName !== key) {
+            if (resolvedName && resolvedName !== key && spec.displayName !== resolvedName) {
                 spec.displayName = resolvedName;
+                catalogRevision++;
             }
             ordered.push(spec);
         }
@@ -1194,10 +1245,10 @@ function getImageGenerationSpec(identity: string): ModelSpec | undefined {
         && (item.modelId === clean || item.displayName === clean));
 }
 
-export function isImageGenerationModel(identity: string): boolean {
+export const isImageGenerationModel = memoizeCatalogLookup((identity: string): boolean => {
     if (getImageGenerationSpec(identity)) { return true; }
     return resolveKnownExternalImageSlug(identity) !== null;
-}
+});
 
 /** Call with [] when the authenticated account/backend changes. */
 export function setAvailableImageModelIds(ids: readonly string[]): void {

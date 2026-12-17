@@ -331,7 +331,7 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
             expect(FALLBACK_APP_VERSION).toBe(pkg.version);
             expect(pkg.scripts.package).toContain(`/v${pkg.version}`);
 
-            const prop = pkg.contributes.configuration.properties['antigravityContextMonitor.showPanelHoverTooltips'];
+            const prop = pkg.contributes.configuration.properties['anticlaudex.showPanelHoverTooltips'];
             expect(prop).toBeDefined();
             expect(prop.type).toBe('boolean');
             expect(prop.default).toBe(true);
@@ -874,9 +874,9 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
             panelPostedMessages.length = 0;
             configValues.showPanelHoverTooltips = true;
             const affectsConfiguration = vi.fn((k: string) =>
-                k === 'antigravityContextMonitor' || k === 'antigravityContextMonitor.showPanelHoverTooltips');
+                k === 'anticlaudex' || k === 'anticlaudex.showPanelHoverTooltips');
             onConfigChange!({ affectsConfiguration });
-            expect(affectsConfiguration).toHaveBeenCalledWith('antigravityContextMonitor.showPanelHoverTooltips');
+            expect(affectsConfiguration).toHaveBeenCalledWith('anticlaudex.showPanelHoverTooltips');
             expect(getSharedAppSettings().showPanelHoverTooltips).toBe(true);
             expect(panelPostedMessages.some(m => m.command === 'syncSettingsControls' && m.showPanelHoverTooltips === true)).toBe(true);
             expect((await flushDurableState()).committed).toBe(true);

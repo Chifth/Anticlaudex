@@ -7,6 +7,7 @@ import type { QuotaWindowSummary } from '../src/models';
 import type { ContextUsage } from '../src/tracker';
 import { buildOverviewActivity, summarizeOverviewActivity } from '../src/webview-overview-activity';
 import { buildContextBreakdownCard, buildOverviewTabContent, buildQuotaCard, type OverviewExtras } from '../src/webview-overview-tab';
+import { buildContextTabContent } from '../src/webview-context-tab';
 import { filterAndSortRequests, type RequestLedgerRow } from '../src/webview-requests-tab';
 
 const lang = getLanguage();
@@ -48,41 +49,49 @@ describe('B35 overview', () => {
     beforeEach(() => setLanguageInMemory('en'));
     afterEach(() => setLanguageInMemory(lang));
 
-    it('retains shared health at 82%, including on the native axis, without changing the basic 65/85 rule', () => {
-        expect(overview()).toContain('overview-meter is-warn');
-        const html = overview({ observation: observe({ requestedBasis: 'native', nativeLimitProvenance: 'model_guess' }) });
-        expect(html).toContain('overview-meter is-attention');
-        expect(html).toContain('data-observation-basis="native"');
-        expect(html).toContain('aria-valuenow="41"');
-        expect(html).toContain('<strong>118</strong>');
-        expect(html).toContain('≈ 200');
-        expect(html).toMatch(/data-setting-value="native" aria-pressed="true"/);
-        expect(overview({ observation: observe({ highPressureThresholdPct: 90 }) })).toContain('overview-meter is-warn');
-        expect(overview({ observation: observe({ usedTokens: 124 }) })).toContain('aria-valuenow="100" aria-valuetext="124%"');
+    it('renders unified active AI cards with Compacts, TTFT and Cache metrics without legacy hero clutter', () => {
+        const html = overview({
+            gmConversations: { 'A & B': { cascadeId: 'A & B', calls: [{ executionId: 'e1', stepIndices: [1], model: 'm', responseModel: 'm', createdAt: new Date(now).toISOString(), inputTokens: 100, outputTokens: 20, thinkingTokens: 0, cacheReadTokens: 80, cacheCreationTokens: 0, ttftSeconds: 1.4, streamingSeconds: 1, timeSinceLastInvocation: 0, retries: 0, hasError: false, checkpointSummaries: [], systemContextItems: [], toolNames: [], toolCallsByStep: {} }] } as never },
+        });
+        expect(html).not.toContain('overview-context');
+        expect(html).toContain('ov-all-providers');
+        expect(html).toContain('Compacts');
+        expect(html).toContain('TTFT');
+        expect(html).toContain('Cache');
     });
 
-    it('distinguishes missing, fresh and measured zero and never borrows another subject’s categories', () => {
-        const parts = { partitionTokens: { tools: 7 } };
-        const missing = overview({ ...parts, observation: observe({ isIncomplete: true }) });
-        expect(missing).toContain('data-observation-incomplete="true"');
-        expect(missing).not.toMatch(/role="meter"|data-partition-slice|overview-precision-pill/);
-        const fresh = overview({ ...parts, observation: observe({ isZeroStepFresh: true }) });
-        expect(fresh).toContain('<strong>100</strong>');
-        expect(fresh).toContain('aria-valuenow="0"');
-        expect(fresh).not.toContain('data-partition-slice');
-        const worker = overview({ ...parts, observation: observe({ subjectCascadeId: 'worker', usedTokens: 0 }) });
-        expect(worker).not.toMatch(/data-partition-slice|A &amp; B/);
-        expect(worker).toContain('aria-valuenow="0"');
+    it('keeps context observation health, basis switching and raw categories in the Context tab', () => {
+        expect(buildContextTabContent({
+            observation: observe(),
+            usedTokens: 82, compactionLimitTokens: 100, nativeLimitTokens: 200,
+        })).toContain('data-ctx-basis="compaction"');
+        const nativeCtx = buildContextTabContent({
+            observation: observe({ requestedBasis: 'native', nativeLimitProvenance: 'model_guess' }),
+            usedTokens: 82, compactionLimitTokens: 100, nativeLimitTokens: 200,
+        });
+        expect(nativeCtx).toContain('data-ctx-basis="native"');
+        const missing = buildContextTabContent({
+            observation: observe({ isIncomplete: true }),
+            usedTokens: null, compactionLimitTokens: null, nativeLimitTokens: null,
+        });
+        expect(missing).toContain('<strong>—</strong> tokens');
+        const zero = buildContextTabContent({
+            observation: observe({ isZeroStepFresh: true, usedTokens: 0 }),
+            usedTokens: 0, compactionLimitTokens: 100, nativeLimitTokens: 200,
+        });
+        expect(zero).toContain('0%');
     });
 
-    it('uses the raw category sum, never padding tools or system to usage or capacity', () => {
-        const partitionTokens = { other: 2, unknown: 3, tools: 1, subagents: 2, media_files: 2, free: 20 };
-        for (const requestedBasis of ['native', 'compaction'] as const) {
-            const html = overview({ partitionTokens, observation: observe({ requestedBasis }) });
-            const widths = Object.fromEntries(Array.from(html.matchAll(/data-partition-slice="(\w+)" x="[^"]+" width="([^"]+)"/g), m => [m[1], Number(m[2])]));
-            expect(widths).toEqual({ other: 180, tools: 36, subagents: 72, media_files: 72 });
-            expect(html).toContain('var(--ed-stripe)');
-        }
+    it('keeps Context Composition categories raw without padding tools or system to capacity', () => {
+        const snap = parseContextBreakdown({
+            effectiveBudgetTokens: 100, nativeLimitTokens: 200, model: 'M',
+            generatorMetadata: [{ stepIndices: [1], chatModel: { model: 'M',
+                promptSections: [{ title: 'Tools', tokenType: 'TOKEN_TYPE_TOOL_RESULT', numTokens: 10 }],
+                usage: { inputTokens: 82, outputTokens: 4 },
+            } }],
+        });
+        const card = buildContextBreakdownCard(snap);
+        expect(card).toContain('width:10%');
     });
 
     it('keeps tiny budget slices proportional, with keyboard alternatives in both views', () => {

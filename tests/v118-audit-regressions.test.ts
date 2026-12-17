@@ -21,7 +21,7 @@ import {
 import { DailyStore } from '../src/daily-store';
 import { FALLBACK_APP_VERSION } from '../src/core/version';
 import { acquireFencedLockFile, DEFAULT_APP_SETTINGS, DurableState, normalizeAppSettings } from '../src/durable-state';
-import { buildIdePublishedObservation, resolveMonitorCommandDestination } from '../src/extension';
+import { applyGMContextToUsage, buildIdePublishedObservation, extractLatestGeneratorWindow, resolveMonitorCommandDestination } from '../src/extension';
 import { getCurrentIdePanelHostNonce, ideCdpLauncherActions, showMonitorPanel, updateMonitorPanel } from '../src/webview-panel';
 import { createFastDurableState } from './helpers/factories';
 
@@ -610,6 +610,36 @@ describe('v1.18.0 Wave 1 Core Bridge, Theme, IDE IPC, Onboarding & Audit Regress
         expect(recoveredObs!.isIncomplete).toBe(false);
         expect(recoveredObs!.usedTokens).toBe(128_000);
         expect(recoveredObs!.primaryPct).toBeGreaterThan(0);
+
+        // Poll 1 -> Poll 2 GM persistence: applyGMContextToUsage keeps GM fallback valid even when contextUsed is unchanged on Poll 2
+        const gmOnlyUsage: any = { ...baseUsage, cascadeId: 'conv-huge-gm-1', contextUsed: 0, lastModelUsage: null };
+        expect(applyGMContextToUsage(gmOnlyUsage, 142_000)).toBe(true);
+        expect(applyGMContextToUsage(gmOnlyUsage, 142_000)).toBe(false);
+        const gmPersistedObs = buildIdePublishedObservation(gmOnlyUsage, { summary: null });
+        expect(gmPersistedObs!.isIncomplete).toBe(false);
+        expect(gmPersistedObs!.usedTokens).toBe(142_000);
+        expect(gmPersistedObs!.primaryPct).toBeGreaterThan(0);
+
+        // Measured GeneratorMetadata breakdown keeps observation valid on hasGaps sessions even without steps suffix
+        const bdMeasuredObs = buildIdePublishedObservation(
+            { ...baseUsage, cascadeId: 'conv-huge-bd-1', contextUsed: 0, lastModelUsage: null },
+            { summary: null, breakdown: { measurementState: 'measured', usedTokens: 151_000 } },
+        );
+        expect(bdMeasuredObs!.isIncomplete).toBe(false);
+        expect(bdMeasuredObs!.usedTokens).toBe(151_000);
+
+        // extractLatestGeneratorWindow recovers context window directly from GetCascadeTrajectoryGeneratorMetadata
+        const genWin = extractLatestGeneratorWindow([
+            {
+                chatModel: {
+                    responseModel: 'gemini-4-hydrogen',
+                    chatStartMetadata: {
+                        contextWindowMetadata: { estimatedTokensUsed: 382_000, maxContextTokens: 512_000 },
+                    },
+                },
+            },
+        ]);
+        expect(genWin).toEqual({ usedTokens: 382_000, maxContextTokens: 512_000, model: 'gemini-4-hydrogen' });
 
         // App Sidecar runtime test
         const dir = makeTmpDir();

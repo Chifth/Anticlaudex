@@ -76,6 +76,18 @@ import {
     buildMonitorTabsPayload,
     type MonitorDocumentBuildParams,
 } from './webview-document';
+import type {
+    AgentActivityStateMap,
+    AntigravityPoolContexts,
+    ClaudeBridgeInstallStatus,
+    MultiProviderSnapshot,
+    ProviderCacheSizes,
+} from './providers/types';
+import {
+    inspectClaudeBridgeStatus,
+    removeClaudeStatuslineBridge,
+    setupClaudeStatuslineBridge,
+} from './providers/claude-bridge-setup';
 import { buildProfileContent } from './webview-profile-tab';
 import {
     buildCalendarExportData,
@@ -462,6 +474,11 @@ let lastQuotaCapSummary: QuotaCapUiSummary | null = null;
 let lastQuotaCapEstimator: QuotaCapEstimator | QuotaCapPersistedState | null = null;
 let lastAgyUsageCliStatus: Partial<AgyUsageCliUiStatus> | null = null;
 let lastShowQuotaValue: boolean | undefined = undefined;
+let lastExternalProviders: MultiProviderSnapshot | null = null;
+let lastExternalProvidersLoading = false;
+let lastProviderCacheSizes: ProviderCacheSizes | null = null;
+let lastAntigravityPoolContexts: AntigravityPoolContexts | null = null;
+let lastAgentActivityState: AgentActivityStateMap | null = null;
 export const LARGE_STATE_FILE_WARN_BYTES = 1 * 1024 * 1024;
 const SAFE_CASCADE_ID_RE = /^[a-zA-Z0-9_-]{4,128}$/;
 
@@ -1017,6 +1034,20 @@ export function setPanelDurableState(state: StateBucket): void {
     panelDurableState = state;
 }
 
+function readSafeClaudeBridgeStatus(claudeHomeDir?: string, privacyMasked = true): ClaudeBridgeInstallStatus {
+    const raw = inspectClaudeBridgeStatus({ claudeHomeDir: claudeHomeDir || undefined });
+    if (!privacyMasked) {
+        return raw;
+    }
+    return {
+        state: raw.state,
+        command: raw.state === 'connected' ? 'node "~/.claude/anticlaudex-statusline-bridge.mjs"' : (raw.state === 'custom_existing' ? '[custom]' : null),
+        bridgeScriptPath: '~/.claude/anticlaudex-statusline-bridge.mjs',
+        settingsPath: '~/.claude/settings.json',
+        hasBackup: raw.hasBackup,
+    };
+}
+
 function clamp(value: number, min: number, max: number): number {
     return Math.min(Math.max(value, min), max);
 }
@@ -1062,7 +1093,7 @@ function readIdeDocumentSettings(sync = true): MonitorDocumentSettings {
     const bridge = getIdePanelHostBridge();
     if (sync) { bridge.syncDurableStateFromDisk(false); }
     const hydrated = bridge.isSharedAppSettingsHydrated();
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
     const shared = bridge.getSharedAppSettings();
 
     if (hydrated) {
@@ -2192,6 +2223,12 @@ function cachePayload(p: PanelPayload): void {
     if ('quotaCapEstimator' in p) { lastQuotaCapEstimator = p.quotaCapEstimator ?? null; }
     if ('agyUsageCliStatus' in p) { lastAgyUsageCliStatus = p.agyUsageCliStatus ?? null; }
     if ('showQuotaValue' in p) { lastShowQuotaValue = p.showQuotaValue; }
+    if ('externalProviders' in p) { lastExternalProviders = p.externalProviders ?? null; }
+    if ('externalProvidersLoading' in p) { lastExternalProvidersLoading = Boolean(p.externalProvidersLoading); }
+    else if (p.externalProviders) { lastExternalProvidersLoading = false; }
+    if ('providerCacheSizes' in p) { lastProviderCacheSizes = p.providerCacheSizes ?? null; }
+    if ('antigravityPoolContexts' in p) { lastAntigravityPoolContexts = p.antigravityPoolContexts ?? null; }
+    if ('agentActivityState' in p) { lastAgentActivityState = p.agentActivityState ?? null; }
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
@@ -2200,10 +2237,13 @@ function cachePayload(p: PanelPayload): void {
  * Show or reveal the WebView monitor panel.
  * Creates the panel on first call, reveals it on subsequent calls.
  */
+let panelAwaitingInitialReady = false;
+
 export function showMonitorPanel(p: PanelPayload): void {
     cachePayload(p);
 
     if (panel) {
+        panelAwaitingInitialReady = false;
         const wasVisible = panel.visible;
         if (p.initialTab) { pendingTab = { tab: p.initialTab, requestId: ++nextTabRequest }; }
         panel.reveal(undefined, false);
@@ -2219,14 +2259,17 @@ export function showMonitorPanel(p: PanelPayload): void {
     const ownerNonce = panelHostNonce;
 
     panel = vscode.window.createWebviewPanel(
-        'antigravityMonitor',
-        `${tBi('Antigravity Monitor', 'Antigravity 监控面板')}`,
+        'anticlaudex',
+        'Anticlaudex',
         { viewColumn: vscode.ViewColumn.Two, preserveFocus: false },
         { enableScripts: true },
     );
     try {
-        void vscode.commands.executeCommand?.('setContext', 'antigravityContextMonitor.panelFocused', true);
-    } catch { /* test mock without executeCommand */ }
+        if (extensionCtx?.extensionPath && typeof vscode.Uri?.file === 'function') {
+            panel.iconPath = vscode.Uri.file(path.join(extensionCtx.extensionPath, 'assets', 'icon.png'));
+        }
+        void vscode.commands.executeCommand?.('setContext', 'anticlaudex.panelFocused', true);
+    } catch { /* test mock without executeCommand/Uri */ }
 
     const buildIdeHandoffV2 = (): HandoffV2Result => {
         const privacyCtx = panelPrivacyMasked ? collectSensitiveContext() : null;
@@ -2353,6 +2396,7 @@ export function showMonitorPanel(p: PanelPayload): void {
             msg = { ...msg, command: msg.type };
         }
         if (msg.command === 'panelReady') {
+            panelAwaitingInitialReady = false;
             cancelLanguageCheck();
             refreshRevealedPanel();
             sendPendingTab();
@@ -2409,9 +2453,9 @@ export function showMonitorPanel(p: PanelPayload): void {
             await bridge.updateSharedAppSetting('languagePreference', msg.lang).catch(() => {});
             await bridge.flushDurableState();
             refreshMonitorPanelLanguage();
-            vscode.commands.executeCommand('antigravity-context-monitor.refresh');
+            vscode.commands.executeCommand('anticlaudex.refresh');
         } else if (msg.command === 'refresh') {
-            vscode.commands.executeCommand('antigravity-context-monitor.refresh');
+            vscode.commands.executeCommand('anticlaudex.refresh');
         } else if (msg.command === 'togglePause') {
             isPaused = !isPaused;
             safePostMessage({ command: 'setPaused', paused: isPaused });
@@ -3003,11 +3047,63 @@ export function showMonitorPanel(p: PanelPayload): void {
             if (panel) {
                 postSettingsControlSync();
             }
+        } else if (msg.command === 'setupClaudeBridge' || msg.command === 'removeClaudeBridge') {
+            const bridge = getIdePanelHostBridge();
+            const shared = bridge.getSharedAppSettings();
+            const claudeHomeDir = shared.claudeHomeDir || undefined;
+            const actionRes = msg.command === 'setupClaudeBridge'
+                ? setupClaudeStatuslineBridge({ claudeHomeDir, force: Boolean(msg.force) })
+                : removeClaudeStatuslineBridge({ claudeHomeDir });
+            const privacyCtx = panelPrivacyMasked ? collectSensitiveContext() : null;
+            const safeStatus = readSafeClaudeBridgeStatus(claudeHomeDir, panelPrivacyMasked);
+            safePostMessage({
+                command: 'claudeBridgeResult',
+                action: msg.command,
+                ok: actionRes.ok,
+                conflict: Boolean(actionRes.conflict),
+                messageEn: privacyCtx ? scrubSensitiveText(actionRes.messageEn, privacyCtx) : actionRes.messageEn,
+                messageZh: privacyCtx ? scrubSensitiveText(actionRes.messageZh, privacyCtx) : actionRes.messageZh,
+                ...(actionRes.error ? { error: privacyCtx ? scrubSensitiveText(actionRes.error, privacyCtx) : actionRes.error } : {}),
+                bridgeStatus: safeStatus,
+            });
+            if (actionRes.ok) {
+                await vscode.commands.executeCommand('anticlaudex.refresh');
+            }
+            if (panel) {
+                postSettingsControlSync();
+                postCurrentTabs();
+            }
+        } else if (msg.command === 'browseProviderDir') {
+            const targetKey = msg.key === 'codexHomeDir' ? 'codexHomeDir' : 'claudeHomeDir';
+            if (typeof vscode.window?.showOpenDialog === 'function') {
+                const picked = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: targetKey === 'codexHomeDir' ? 'Select .codex folder' : 'Select .claude folder',
+                });
+                const chosenPath = picked && picked[0]?.fsPath ? picked[0].fsPath : '';
+                if (chosenPath) {
+                    const bridge = getIdePanelHostBridge();
+                    const res = await bridge.updateSharedAppSetting(targetKey, chosenPath);
+                    if (res.ok && res.committed !== false) {
+                        lastAppSettings = bridge.getSharedAppSettings();
+                        await vscode.commands.executeCommand('anticlaudex.refresh');
+                        if (panel) {
+                            safePostMessage({ command: 'configSaved', key: targetKey });
+                            postSettingsControlSync();
+                            postCurrentTabs();
+                        }
+                    }
+                }
+            }
+        } else if (msg.command === 'openProviderWizard') {
+            await vscode.commands.executeCommand('anticlaudex.configureProviders');
         } else if (msg.command === 'setPollingInterval' && typeof msg.value === 'number') {
             const val = Math.max(1, Math.min(60, msg.value));
             const res = await getIdePanelHostBridge().updateSharedAppSetting('pollingInterval', val);
             if (res.ok && res.committed !== false) {
-                const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+                const cfg = vscode.workspace.getConfiguration('anticlaudex');
                 if (typeof cfg.update === 'function') {
                     await cfg.update('pollingInterval', val, vscode.ConfigurationTarget?.Global);
                 }
@@ -3048,7 +3144,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                 const normalizedValue = sanitizeConfigValue(msg.key, msg.value);
                 const res = await getIdePanelHostBridge().updateSharedAppSetting(msg.key, normalizedValue);
                 if (res.ok && res.committed !== false) {
-                    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+                    const cfg = vscode.workspace.getConfiguration('anticlaudex');
                     if (typeof cfg.update === 'function') {
                         await cfg.update(msg.key, normalizedValue, vscode.ConfigurationTarget?.Global);
                     }
@@ -3506,7 +3602,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                 }
             }
         } else if (msg.command === 'clearToolCatalog') {
-            await vscode.commands.executeCommand('antigravity-context-monitor.clearToolCatalog');
+            await vscode.commands.executeCommand('anticlaudex.clearToolCatalog');
             if (panel) {
                 renderDocument();
             }
@@ -3773,15 +3869,18 @@ export function showMonitorPanel(p: PanelPayload): void {
     panel.onDidChangeViewState((e) => {
         if (panelHostNonce !== ownerNonce) { return; }
         try {
-            void vscode.commands.executeCommand?.('setContext', 'antigravityContextMonitor.panelFocused', Boolean(e.webviewPanel.active));
+            void vscode.commands.executeCommand?.('setContext', 'anticlaudex.panelFocused', Boolean(e.webviewPanel.active));
         } catch { /* test mock without executeCommand */ }
         if (e.webviewPanel.visible) {
             if (e.webviewPanel.active === false) { cancelLanguageCheck(); }
-            refreshRevealedPanel();
+            if (!panelAwaitingInitialReady) {
+                refreshRevealedPanel();
+            }
             sendPendingTab();
             scheduleIdeCdpProbeIfEnabled();
         } else {
             // A hidden panel can lose its script context without being disposed.
+            panelAwaitingInitialReady = false;
             invalidatePanelDocument();
         }
     });
@@ -3789,12 +3888,13 @@ export function showMonitorPanel(p: PanelPayload): void {
     panel.onDidDispose(() => {
         if (panelHostNonce !== ownerNonce) { return; }
         try {
-            void vscode.commands.executeCommand?.('setContext', 'antigravityContextMonitor.panelFocused', false);
+            void vscode.commands.executeCommand?.('setContext', 'anticlaudex.panelFocused', false);
         } catch { /* test mock without executeCommand */ }
         clearDisposedPanel();
     });
 
     // A replacement panel opened during the write gets one fresh first paint.
+    panelAwaitingInitialReady = true;
     const render = () => { if (panelHostNonce === ownerNonce) { renderDocument(p.initialTab); } };
     if (savingLanguage) { void savingLanguage.then(render, render); }
     else { render(); }
@@ -3826,6 +3926,7 @@ export function updateMonitorPanel(p: PanelPayload): void {
     if (panel?.visible && (!isPaused || awaitingSelectionUpdate)) {
         const id = lastWindowSelectionState?.inspectedMemberId;
         if (id && lastUsage && lastUsage.cascadeId !== id) { return; }
+        panelAwaitingInitialReady = false;
         awaitingSelectionUpdate = false;
         postCurrentTabs();
         if (pendingTab) { sendPendingTab(); }
@@ -4205,6 +4306,13 @@ function makeDocumentParams(
             ...(lastQuotaCapEstimator ? { quotaCapEstimator: lastQuotaCapEstimator } : {}),
             agyUsageCliStatus: resolvedIdeQuotaCapSummary?.agyUsageCliStatus ?? resolvedIdeCliStatus,
             showQuotaValue: effectiveShowQuotaValue,
+            externalProviders: lastExternalProviders,
+            ...(lastExternalProvidersLoading ? { externalProvidersLoading: true } : {}),
+            providerCacheSizes: lastProviderCacheSizes,
+            antigravityPoolContexts: lastAntigravityPoolContexts,
+            agentActivityState: lastAgentActivityState,
+            providerFilter: effectiveAppSettings.dashboardProviderFilter,
+            claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, false),
             contextBreakdown: lastContextBreakdown,
             turnDiagnostics: lastTurnDiagnostics,
             quotaRunways: lastQuotaRunways,
@@ -4367,7 +4475,7 @@ function makeDocumentParams(
         : null;
     const redactedRecoveryBrief: CompactionRecoveryBrief | null = rawRecoveryBrief
         ? formatCompactionRecoveryBriefForPrivacy(rawRecoveryBrief, {
-            privacyMasked: true,
+            privacyMasked: panelDisplayPolicy !== 'local',
             redactText: (s) => scrubSensitiveText(s, privacyCtx),
             lang: getLanguage(),
         })
@@ -4426,6 +4534,13 @@ function makeDocumentParams(
         quotaCapSummary: resolvedIdeQuotaCapSummary,
         agyUsageCliStatus: resolvedIdeQuotaCapSummary?.agyUsageCliStatus ?? resolvedIdeCliStatus,
         showQuotaValue: effectiveShowQuotaValue,
+        externalProviders: lastExternalProviders,
+        ...(lastExternalProvidersLoading ? { externalProvidersLoading: true } : {}),
+        providerCacheSizes: lastProviderCacheSizes,
+        antigravityPoolContexts: lastAntigravityPoolContexts,
+        agentActivityState: lastAgentActivityState,
+        providerFilter: effectiveAppSettings.dashboardProviderFilter,
+        claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, panelPrivacyMasked),
         contextBreakdown: redactContextBreakdownForPrivacy(lastContextBreakdown, privacyCtx),
         turnDiagnostics: lastTurnDiagnostics,
         quotaRunways: lastQuotaRunways,

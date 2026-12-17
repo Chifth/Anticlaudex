@@ -433,7 +433,7 @@ describe('[webview-v1175-features]', () => {
             // Deterministic 24-hour HH:MM:SS (no AM/PM)
             expect(html).toMatch(/<span class="update-time">\s*\d{2}:\d{2}:\d{2}<\/span>/);
             // Preserves h1 title cleanly without mixing surface badge inside h1
-            expect(html).toMatch(/<h1>[\s\S]*?Antigravity Monitor[\s\S]*?<\/h1>/);
+            expect(html).toMatch(/<h1>[\s\S]*?Anticlaudex[\s\S]*?<\/h1>/);
             expect(html).not.toMatch(/<h1>[\s\S]*?Antigravity App[\s\S]*?<\/h1>/);
         });
 
@@ -798,7 +798,7 @@ describe('[webview-v1175-features]', () => {
                 await onMessage!({ command: 'inspectMember', cascadeId: 'conv-sub-002' });
                 expect(inspectSwarmMember).toHaveBeenCalledWith('conv-sub-002');
                 expect(refreshSelection).toHaveBeenCalledTimes(3);
-                expect(executedCommands).not.toContain('antigravity-context-monitor.refresh');
+                expect(executedCommands).not.toContain('anticlaudex.refresh');
 
                 // panelReady emits updateTabs with deterministic 24-hour HH:MM:SS time and mastheadControls
                 posted.length = 0;

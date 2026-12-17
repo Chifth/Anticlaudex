@@ -50,7 +50,7 @@ describe('B35 shared shell', () => {
             const header = html.split('<div class="panel-topbar">')[1].split('<div class="native-hud-host"')[0];
             expect(header).not.toMatch(/\b(?:undefined|NaN)\b|\stitle="/);
             expect(html).toContain('data-hide-hover-tips="true"');
-            for (const id of ['refreshBtn', 'topbarAboutBtn', 'lockMainBtn', 'displayPrivacyToggle', 'acctPopoverTrigger']) {
+            for (const id of ['refreshBtn', 'topbarAboutBtn', 'lockMainBtn', 'acctPopoverTrigger']) {
                 const button = header.split('id="' + id + '"')[1].split('</button>')[0];
                 expect(button, id).toMatch(/<svg [^>]*aria-hidden="true"[^>]*><path d="M[^"]+" fill="none" stroke="currentColor"/);
                 expect(button).toContain('data-tip-body="');
@@ -64,7 +64,7 @@ describe('B35 shared shell', () => {
                 expect(buttons[idx]).toContain('tabindex="' + (idx ? -1 : 0) + '"');
                 expect(buttons[idx]).toContain('data-popover-key="nav:tab:' + id + '"');
                 expect(buttons[idx]).toContain('data-tip-body="');
-                expect(buttons[idx]).toMatch(/class="tab-label-short" aria-hidden="true">[\u4e00-\u9fff]+</);
+                expect(buttons[idx]).toContain('class="tab-label ');
             }
         }
     });

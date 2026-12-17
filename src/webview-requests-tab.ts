@@ -18,6 +18,7 @@ import {
     fritschCarlsonPath,
     richTipAttrs,
     sanitizeDurationMs,
+    skeletonBar,
     tBiHtml,
 } from './webview-helpers';
 
@@ -35,7 +36,7 @@ export type RequestMetricMode = 'tokens' | 'cost' | 'requests' | 'speed' | 'ttft
 export type RequestChartStyle = 'bar' | 'line' | 'stack';
 export type RequestTimeRange = '1h' | 'today' | '24h' | '7d' | '30d' | '90d' | 'all' | 'custom';
 export type RequestStatusFilter = 'all' | 'ok' | 'anomaly' | 'miss' | 'slow' | 'retry' | 'failed' | 'retried' | 'compact';
-export type RequestSourceSurface = 'app' | 'ide' | 'cli' | 'history';
+export type RequestSourceSurface = 'app' | 'ide' | 'cli' | 'claude-code' | 'codex' | 'history';
 export type RequestLeaderboardDimension = 'model' | 'agent' | 'tool' | 'workspace';
 export type RequestSortColumn = 'time' | 'tokens' | 'ttft' | 'speed' | 'delta' | 'cost' | 'cache' | 'model' | 'session' | 'status';
 export type RequestSortDirection = 'asc' | 'desc';
@@ -178,7 +179,10 @@ export function decodeRequestRows({ rows, history, historyState }: RequestRowsIs
 }
 
 export function requestSourceLabel(source?: RequestSourceSurface): string {
-    return source === 'history' ? tBi('Local history', '本机历史') : source?.toUpperCase() ?? '';
+    if (source === 'history') { return tBi('Local history', '本机历史'); }
+    if (source === 'claude-code') { return 'Claude Code'; }
+    if (source === 'codex') { return 'Codex'; }
+    return source?.toUpperCase() ?? '';
 }
 
 export function recordedScope(rows: readonly RequestLedgerRow[]): string {
@@ -1138,9 +1142,9 @@ function metricDisplay(
 ): string {
     if (value === null) { return '—'; }
     switch (metric) {
-        case 'requests': return value.toLocaleString();
-        case 'tokens': return precise ? value.toLocaleString() : formatCompactTokens(value);
-        case 'ctxDelta': return precise ? `≈${value.toLocaleString()}` : deltaText(value);
+        case 'requests': return value.toLocaleString('en-US');
+        case 'tokens': return precise ? value.toLocaleString('en-US') : formatCompactTokens(value);
+        case 'ctxDelta': return precise ? `≈${value.toLocaleString('en-US')}` : deltaText(value);
         case 'ttft': return `${value > 0 && value < 0.01 ? '<0.01' : value.toFixed(value > 4 && value < 4.005 ? 3 : 2)}s`;
         case 'cache': return `${value.toFixed(2)}%`;
         case 'speed': return value.toFixed(1);
@@ -1221,9 +1225,13 @@ function timeBuckets(rows: readonly RequestLedgerRow[], width: number, opts: Req
     const seconds = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800,
         21600, 43200, 86400, 172800, 604800, 1209600, 2592000].find(s => s * 1000 * target >= span);
     const step = week ? DAY_MS : seconds ? seconds * 1000 : Math.ceil(span / target);
-    for (let start = from; start <= to;) {
+    const isDayStep = week || (!bucket && step === DAY_MS);
+    const startMs = !bucket && step >= DAY_MS
+        ? (() => { const d = new Date(from); d.setHours(0, 0, 0, 0); return d.getTime(); })()
+        : from;
+    for (let start = startMs; start <= to;) {
         if (!pick || start < pick.fromMs || start > pick.toMs) { starts.push(start); }
-        if (week) {
+        if (isDayStep) {
             const date = new Date(start);
             start = date.setDate(date.getDate() + 1);
         } else { start += step; }
@@ -1256,7 +1264,7 @@ export function buildRequestsChartSvg(
     filtered: readonly RequestLedgerRow[], options: RequestChartOptions = {},
 ): string {
     const metric = options.metric ?? 'tokens';
-    const chartStyle = options.chartStyle ?? 'bar';
+    const chartStyle = options.chartStyle ?? (isMedian(metric) ? 'bar' : 'stack');
     const W = Math.round(Math.max(260, Math.min(1800, options.hostWidthPx || 700)));
     const H = W < 440 ? 155 : 190;
     const left = metric === 'cost' ? 68 : 48;
@@ -1349,8 +1357,8 @@ export function buildRequestsChartSvg(
                     base -= h;
                     if (single) { break; }
                 }
-                if (metric === 'requests' && total.toLocaleString().length * 8 < step) {
-                    svg.push(`<text class="req-amount" x="${x}" y="${base - 5}" text-anchor="middle">${total.toLocaleString()}</text>`);
+                if (metric === 'requests' && total.toLocaleString('en-US').length * 8 < step) {
+                    svg.push(`<text class="req-amount" x="${x}" y="${base - 5}" text-anchor="middle">${total.toLocaleString('en-US')}</text>`);
                 }
             } else {
                 svg.push(`<line x1="${x - bw / 2}" x2="${x + bw / 2}" y1="${baseline}" y2="${baseline}" stroke="var(--ed-ink-secondary)" stroke-width="2"/>`);
@@ -1494,7 +1502,12 @@ export function renderRequestsVirtualRowsHtml(
     if (!filtered.length) {
         const message = options.emptySessionState ? options.historyNotice || tBi('No requests recorded yet', '尚无请求记录')
             : tBi('No requests match these filters', '没有符合筛选条件的请求');
-        return { ...slice, tbodyHtml: `<tr><td colspan="10" class="req-empty-cell">${esc(message)}</td></tr>` };
+        const isChecking = Boolean(options.emptySessionState && options.historyNotice && /Verifying|正在核验/.test(options.historyNotice));
+        const skelRows = isChecking
+            ? Array.from({ length: 4 }, (_, i) =>
+                `<tr class="req-skel-vrow acm-skel-row" aria-hidden="true"><td colspan="10">${skeletonBar(`${88 - i * 8}%`, 12)}</td></tr>`).join('')
+            : '';
+        return { ...slice, tbodyHtml: `<tr><td colspan="10" class="req-empty-cell">${esc(message)}</td></tr>${skelRows}` };
     }
     const spacer = (pos: string, height: number): string => height > 0
         ? `<tr aria-hidden="true" data-virtual-spacer="${pos}"><td colspan="10" style="height:${height}px"></td></tr>` : '';
@@ -2035,7 +2048,13 @@ export function buildRequestsTabContent(
     const f: RequestFilterState = { nowMs: Date.now(), ...options.filter };
     const rows = prepareRequestLedgerRows(options.emptySessionState ? [] : allRows, !!options.privacyMasked);
     const filtered = filterAndSortRequests(rows, f, options.tariffs);
-    const opts = { ...options, metric: options.metric ?? 'requests', filter: f, emptySessionState: rows.length === 0 };
+    const opts = {
+        ...options,
+        metric: options.metric ?? 'requests',
+        chartStyle: options.chartStyle ?? (isMedian(options.metric ?? 'requests') ? 'bar' : 'stack'),
+        filter: f,
+        emptySessionState: rows.length === 0,
+    };
     const panels = buildRequestPanels(rows, filtered, opts);
     const dropdowns = requestFilterChoices(rows, opts);
     const select = (id: string, name: string) => `<select id="${id}" aria-label="${esc(name)}">${dropdowns[id]}</select>`;

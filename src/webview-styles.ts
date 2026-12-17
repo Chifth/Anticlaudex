@@ -2,6 +2,8 @@
 // Structural layout primitives and shared component geometry for the WebView
 // monitor panel. See buildMonitorShellHtml for the order of shared and tab styles.
 
+import { getSkeletonStyles } from './webview-helpers';
+
 export function getStyles(): string {
     return `
         :root {
@@ -1946,5 +1948,6 @@ export function getStyles(): string {
             .ses-row-head { flex-direction: column; }
             .ses-row-badges { justify-content: flex-start; }
         }
+        ${getSkeletonStyles()}
     `;
 }

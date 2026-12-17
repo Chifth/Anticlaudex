@@ -29,10 +29,16 @@ import type { CliDailyUsageRecord } from './cli-usage-scanner';
 import type { UpdateCheckResult } from './app/sidecar-types';
 import type { PublishedMonitorObservation } from './core/context-display';
 import type { SwarmGroupCostSummary, SwarmTopologySnapshot } from './core/swarm-registry';
+import type {
+    AgentActivityStateMap,
+    AntigravityPoolContexts,
+    MultiProviderSnapshot,
+    ProviderCacheSizes,
+} from './providers/types';
 import { DEFAULT_APP_SETTINGS } from './durable-state';
 import { getRuntimeVersion } from './core/version';
 
-export const OPEN_VSX_EXTENSION_URL = 'https://open-vsx.org/extension/AGI-is-going-to-arrive/antigravity-context-monitor';
+export const OPEN_VSX_EXTENSION_URL = 'https://open-vsx.org/extension/chifty/anticlaudex';
 
 // ─── Panel Payload ────────────────────────────────────────────────────────────
 
@@ -114,6 +120,11 @@ export interface PanelPayload {
     quotaCapEstimator?: QuotaCapEstimator | QuotaCapPersistedState | null;
     agyUsageCliStatus?: Partial<AgyUsageCliUiStatus> | null;
     showQuotaValue?: boolean;
+    externalProviders?: MultiProviderSnapshot | null;
+    externalProvidersLoading?: boolean;
+    providerCacheSizes?: ProviderCacheSizes | null;
+    antigravityPoolContexts?: AntigravityPoolContexts | null;
+    agentActivityState?: AgentActivityStateMap | null;
     /** v2.1 Plain-first vs Developer technical terminology register. */
     copyRegister?: 'plain' | 'technical';
     /** v2.1 Primary theme mode ('auto' | 'paper' | 'ink' | 'light' | 'dark'). */

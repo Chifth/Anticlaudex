@@ -231,7 +231,15 @@ export function mountSessionsController({ container, drawer, onOpenRequests, onR
         if (!btn || btn.disabled || !source || !root) { return; }
         const d = btn.dataset;
         if (d.sxBack !== undefined) { close(); return; }
-        if (d.sxOpen) { show(d.sxOpen, undefined, false, false, btn); return; }
+        if (d.sxOpen) {
+            const isAlreadyOpen = detail?.key === d.sxOpen
+                && (drawer
+                    ? drawer.isOpen() && drawer.getActiveKey() === 'session:' + d.sxOpen
+                    : !get('[data-sx-inline]')?.hidden);
+            if (isAlreadyOpen) { close(true); return; }
+            show(d.sxOpen, undefined, false, false, btn);
+            return;
+        }
         if (d.sxRange && detail) {
             const all = d.sxRange === 'all';
             const matched = matches?.find(r => r.item.key === detail?.key)?.calls;

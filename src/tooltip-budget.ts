@@ -256,9 +256,9 @@ export function isAtomicDataUriLine(line: string): boolean {
     return /data:image\/svg\+xml;base64,/i.test(line);
 }
 
-/** True when a line embeds a registered `command:antigravity-context-monitor.` link (must NEVER be mid-sliced). */
+/** True when a line embeds a registered `command:anticlaudex.` link (must NEVER be mid-sliced). */
 export function isAtomicCommandLinkLine(line: string): boolean {
-    return /command:antigravity-context-monitor\./.test(line);
+    return /command:(?:anticlaudex|antigravity-context-monitor)\./.test(line);
 }
 
 /** True when a hover line carries an atomic Data URI or registered `command:` deep link. */

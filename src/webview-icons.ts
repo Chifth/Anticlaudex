@@ -9,7 +9,31 @@ const chat = icon('M2 2.5h12v9H8l-3.5 2.7v-2.7H2ZM5 6h6M5 8.5h3');
 const lens = 'M11.5 6.5a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM10 10l4.5 4.5';
 const lockBody = 'M3 7h10v7H3ZM8 10v1';
 
+export function brandLogoImg(size = 20, className = 'brand-logo-img'): string {
+    const id = `aclxLogoGrad${size}`;
+    return `<svg class="${className}" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true" focusable="false" style="display:inline-block;vertical-align:middle;flex-shrink:0;">`
+        + `<defs>`
+        + `<linearGradient id="${id}Arch" x1="12%" y1="90%" x2="88%" y2="20%"><stop offset="0%" stop-color="#2563eb"/><stop offset="38%" stop-color="#14b8a6"/><stop offset="72%" stop-color="#ec4899"/><stop offset="100%" stop-color="#6366f1"/></linearGradient>`
+        + `<linearGradient id="${id}Rays" x1="10%" y1="80%" x2="90%" y2="10%"><stop offset="0%" stop-color="#dc6843"/><stop offset="55%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#e05a3f"/></linearGradient>`
+        + `<linearGradient id="${id}Knot" x1="15%" y1="85%" x2="85%" y2="15%"><stop offset="0%" stop-color="#22c55e"/><stop offset="45%" stop-color="#f5b82e"/><stop offset="100%" stop-color="#ef4444"/></linearGradient>`
+        + `</defs>`
+        + `<g stroke="url(#${id}Rays)" stroke-width="3.6" stroke-linecap="round">`
+        + `<line x1="25" y1="19" x2="21" y2="9"/><line x1="33" y1="18" x2="35" y2="8"/><line x1="40" y1="21" x2="47" y2="13"/>`
+        + `<line x1="45" y1="28" x2="55" y2="26"/><line x1="45" y1="35" x2="55" y2="37"/>`
+        + `<line x1="19" y1="25" x2="11" y2="19"/><line x1="17" y1="32" x2="8" y2="31"/>`
+        + `</g>`
+        + `<path d="M13 54 C19 46 21 36 24 31 L40 31 C43 36 45 46 51 54 L44 54 C39 46 25 46 20 54 Z" fill="url(#${id}Arch)"/>`
+        + `<circle cx="32" cy="31" r="11.5" fill="var(--ed-surface, #16181d)"/>`
+        + `<g fill="none" stroke="url(#${id}Knot)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">`
+        + `<circle cx="32" cy="31" r="9.2"/>`
+        + `<polygon points="32,26 36.3,28.5 36.3,33.5 32,36 27.7,33.5 27.7,28.5"/>`
+        + `<path d="M32 21.8 L32 26 M39.9 26.4 L36.3 28.5 M39.9 35.6 L36.3 33.5 M32 40.2 L32 36 M24.1 35.6 L27.7 33.5 M24.1 26.4 L27.7 28.5"/>`
+        + `</g></svg>`;
+}
+
 export const ICON = {
+    brandLogo: brandLogoImg(20),
+    brandLogoLg: brandLogoImg(32),
     chart: icon('M2 2v12h12M5 10V8M9 10V4M13 10V6'),
     clock,
     chat,

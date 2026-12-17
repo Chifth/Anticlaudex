@@ -2835,19 +2835,71 @@ export async function buildStatuslineBundle(options = {}) {
     };
 }
 
+export async function buildClaudeStatuslineBridgeBundle(options = {}) {
+    const repoRoot = options.repoRoot || REPO_ROOT;
+    const version = readPackageVersion(repoRoot);
+    const outFile = options.claudeOutFile || join(repoRoot, 'app-plugin', 'bin', 'claude-statusline-bridge.mjs');
+
+    const result = await esbuild.build({
+        entryPoints: [join(repoRoot, 'src', 'cli', 'claude-statusline-entry.ts')],
+        bundle: true,
+        write: false,
+        platform: 'node',
+        format: 'esm',
+        target: 'node20',
+        minify: true,
+        sourcemap: false,
+        legalComments: 'none',
+        charset: 'utf8',
+        metafile: true,
+        banner: {
+            js: '#!/usr/bin/env node\n// AUTO-GENERATED from src/cli/claude-statusline-entry.ts via scripts/build-bundles.mjs — DO NOT EDIT MANUALLY.',
+        },
+        define: {
+            __ACM_IMPORT_META_URL__: 'import.meta.url',
+            __ACM_IMPORT_META_MAIN__: 'import.meta.main',
+            __ACM_APP_VERSION__: JSON.stringify(version),
+        },
+        plugins: [
+            createZeroRuntimeDepsPlugin([], 'claude-statusline-bridge'),
+        ],
+    });
+
+    const outputText = result.outputFiles[0]?.text ?? '';
+    if (!outputText.trim()) {
+        throw new Error('[build-bundles] Empty claude-statusline-bridge.mjs bundle output.');
+    }
+
+    writeIfChanged(outFile, outputText);
+    ensureExecutable(outFile);
+    assertValidEsmFileSyntax(outFile, 'claude-statusline-bridge.mjs');
+
+    const bytes = statSync(outFile).size;
+    const buildId = computeBuildId(outputText);
+    const inputCount = Object.keys(result.metafile?.inputs || {}).length;
+    return {
+        outFile,
+        version,
+        buildId,
+        bytes,
+        inputCount,
+    };
+}
+
 export async function buildAllBundles(options = {}) {
     const shared = await buildSharedUi(options.repoRoot || REPO_ROOT);
     const client = await buildClientBundles({ ...options, shared });
     if (options.clientOnly) {
-        return { client, ide: null, app: null, installer: null, statusline: null };
+        return { client, ide: null, app: null, installer: null, statusline: null, claudeStatusline: null };
     }
-    const [ide, app, installer, statusline] = await Promise.all([
+    const [ide, app, installer, statusline, claudeStatusline] = await Promise.all([
         buildIdeBundle({ ...options, shared }),
         buildAppSidecarBundle({ ...options, shared }),
         buildInstallerBundle(options),
         buildStatuslineBundle(options),
+        buildClaudeStatuslineBridgeBundle(options),
     ]);
-    return { client, ide, app, installer, statusline };
+    return { client, ide, app, installer, statusline, claudeStatusline };
 }
 
 function formatKb(bytes) {

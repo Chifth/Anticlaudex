@@ -215,7 +215,7 @@ statusBar.backendNotFound\tAntigravity backend not found. Waiting for the langua
 statusBar.backendConnectionLost\tConnection to the Antigravity backend was lost. Reconnecting...\t与 Antigravity 后端的连接已断开，正在重新连接...
 statusBar.noConversationTooltip\tNo active conversation\t无活跃会话
 statusBar.idle\tIdle\t空闲
-statusBar.name\tContext Window Monitor\t上下文窗口监控
+statusBar.name\tAnticlaudex\tAnticlaudex 上下文监控
 tooltip.modelOutput\tModel Output\t模型输出
 tooltip.toolResults\tTool Results\t工具结果
 tooltip.compressed\tContext was auto-compressed\t上下文已被模型自动压缩

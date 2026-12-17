@@ -89,3 +89,25 @@ it('keeps a user selection within its session when a different origin is withdra
     expect(ctrl.exportFullCsv().csv).not.toContain(target.id);
     ctrl.dispose();
 });
+
+it('applies defaultTimeRange="today" on mount when initial state omits timeRange', () => {
+    const now = Date.now();
+    const yesterday = now - 36 * 3600_000;
+    const todayRow = row(10, { timestampMs: now - 1000 });
+    const oldRow = row(11, { timestampMs: yesterday });
+    const body = { innerHTML: '' };
+    const scroller = { scrollTop: 0, clientHeight: 320, addEventListener() {}, removeEventListener() {} };
+    const container = {
+        clientWidth: 360, addEventListener() {}, removeEventListener() {},
+        querySelector: (s: string) => s === '#reqListBody' ? body : s === '#requestsVirtualScroller' ? scroller : null,
+    } as unknown as HTMLElement;
+    const ctrl = mountRequestsVirtualizer({
+        container,
+        initialRows: [todayRow, oldRow],
+        defaultTimeRange: 'today',
+    });
+    expect(ctrl.getFilteredRows().map(r => r.id)).toEqual([todayRow.id]);
+    ctrl.setFilter({ timeRange: 'all' });
+    expect(ctrl.getFilteredRows()).toHaveLength(2);
+    ctrl.dispose();
+});

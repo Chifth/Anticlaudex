@@ -25,3 +25,7 @@ Dockerfile*
 /diag-output
 /diag-scripts
 .playwright-mcp/
+
+# --- AI agents (private) ---
+.agents/
+.env.local

@@ -1,18 +1,18 @@
 {
-  "name": "antigravity-context-monitor",
-  "displayName": "Antigravity Context Window Monitor",
-  "description": "Real-time context window usage monitor for Antigravity (实时显示 Antigravity 当前会话的上下文窗口使用量和剩余量)",
-  "version": "2.0.0",
-  "publisher": "AGI-is-going-to-arrive",
+  "name": "anticlaudex",
+  "displayName": "Anticlaudex",
+  "description": "Antigravity, Claude Code and Codex usage monitor.",
+  "version": "2.0.1",
+  "publisher": "chifty",
   "license": "MIT",
   "icon": "assets/icon.png",
-  "homepage": "https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor#readme",
+  "homepage": "https://github.com/Chifth/Anticlaudex#readme",
   "bugs": {
-    "url": "https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues"
+    "url": "https://github.com/Chifth/Anticlaudex/issues"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor.git"
+    "url": "https://github.com/Chifth/Anticlaudex.git"
   },
   "galleryBanner": {
     "color": "#0D1014",
@@ -49,112 +49,146 @@
   "contributes": {
     "commands": [
       {
-        "command": "antigravity-context-monitor.showDetails",
+        "command": "anticlaudex.showDetails",
         "title": "Show Context Window Details / 显示上下文窗口详情"
       },
       {
-        "command": "antigravity-context-monitor.refresh",
+        "command": "anticlaudex.refresh",
         "title": "Refresh Context Window Monitor / 刷新上下文窗口监控"
       },
       {
-        "command": "antigravity-context-monitor.switchLanguage",
+        "command": "anticlaudex.switchLanguage",
         "title": "Switch Display Language / 切换显示语言"
       },
       {
-        "command": "antigravity-context-monitor.showActivityPanel",
+        "command": "anticlaudex.showActivityPanel",
         "title": "Show Model Activity / 显示模型活动"
+      },
+      {
+        "command": "anticlaudex.configureProviders",
+        "title": "Anticlaudex: Configure Claude Code & Codex Providers"
+      },
+      {
+        "command": "anticlaudex.connectClaudeBridge",
+        "title": "Anticlaudex: Connect Claude Code 5h/7d statusLine Bridge"
+      },
+      {
+        "command": "anticlaudex.configureStorage",
+        "title": "Anticlaudex: Configure Data Storage (Isolated / Copy / Shared)"
+      },
+      {
+        "command": "anticlaudex.markAllAgentsRead",
+        "title": "Anticlaudex: Mark All Completed Tasks Read"
+      },
+      {
+        "command": "anticlaudex.compactCurrentContext",
+        "title": "Anticlaudex: Compact Current AI Context"
+      },
+      {
+        "command": "anticlaudex.transferContext",
+        "title": "Anticlaudex: Transfer Chat Context to Another AI"
       }
     ],
     "keybindings": [
       {
-        "command": "antigravity-context-monitor.showDetails",
+        "command": "anticlaudex.showDetails",
         "key": "ctrl+alt+m",
         "mac": "cmd+alt+m",
         "when": "!terminalFocus"
       },
       {
-        "command": "antigravity-context-monitor.refresh",
+        "command": "anticlaudex.refresh",
         "key": "ctrl+alt+shift+r",
         "mac": "cmd+alt+shift+r",
-        "when": "antigravityContextMonitor.panelFocused || !inputFocus"
+        "when": "anticlaudex.panelFocused || !inputFocus"
       }
     ],
     "configuration": {
-      "title": "Antigravity Context Monitor / 上下文监控设置",
+      "title": "Anticlaudex",
       "properties": {
-        "antigravityContextMonitor.pollingInterval": {
+        "anticlaudex.pollingInterval": {
           "type": "number",
           "default": 5,
           "description": "Polling interval in seconds / 轮询间隔（秒）"
         },
-        "antigravityContextMonitor.statusBar.showContext": {
+        "anticlaudex.statusBar.showContext": {
           "type": "boolean",
           "default": true,
           "description": "Show used and total context tokens in the status bar / 在状态栏显示上下文用量与上限"
         },
-        "antigravityContextMonitor.statusBar.showQuota": {
+        "anticlaudex.statusBar.showQuota": {
           "type": "boolean",
           "default": true,
           "description": "Show the current model's remaining quota percentage in the status bar / 在状态栏显示当前模型的剩余配额百分比"
         },
-        "antigravityContextMonitor.statusBar.showQuotaValue": {
+        "anticlaudex.statusBar.showQuotaValue": {
           "type": "boolean",
           "scope": "resource",
           "default": false,
           "description": "Show compact estimated remaining or used quota value alongside quota percentage in the IDE status bar / 在 IDE 状态栏的配额百分比旁显示精简估算剩余或已用等效配额金额"
         },
-        "antigravityContextMonitor.showQuotaValue": {
+        "anticlaudex.showQuotaValue": {
           "type": "boolean",
           "default": false,
           "description": "Show compact estimated quota value on ambient HUD chips and CDP top-bar quota pill / 在原生精简 HUD 状态条与桌面悬浮层顶栏配额胶囊上显示精简估算等效配额金额"
         },
-        "antigravityContextMonitor.statusBar.showResetCountdown": {
+        "anticlaudex.statusBar.showResetCountdown": {
           "type": "boolean",
           "default": true,
           "description": "Show the current model's quota reset countdown in the status bar / 在状态栏显示当前模型的配额重置倒计时"
         },
-        "antigravityContextMonitor.quotaNotificationThreshold": {
+        "anticlaudex.quotaNotificationThreshold": {
           "type": "number",
           "default": 20,
           "minimum": 0,
           "maximum": 99,
           "description": "Show a warning notification when any model's remaining quota drops below this percentage (0 to disable) / 当模型剩余额度低于此百分比时弹出警告通知（设为 0 可禁用）"
         },
-        "antigravityContextMonitor.activity.maxRecentSteps": {
+        "anticlaudex.activity.maxRecentSteps": {
           "type": "number",
           "default": 100,
           "minimum": 10,
           "maximum": 500,
           "description": "Maximum number of recent activity steps to keep in the timeline / 活动时间线最多保留的操作条数"
         },
-        "antigravityContextMonitor.activity.maxArchives": {
+        "anticlaudex.activity.maxArchives": {
           "type": "number",
           "default": 20,
           "minimum": 1,
           "maximum": 100,
           "description": "Maximum number of activity archives to keep / 活动归档最多保留份数"
         },
-        "antigravityContextMonitor.statusBar.showAiCredits": {
+        "anticlaudex.statusBar.showAiCredits": {
           "type": "boolean",
           "default": true,
           "description": "Show the AI credits balance in the status bar / 在状态栏显示 AI 积分余额"
         },
-        "antigravityContextMonitor.statusBar.showSpeed": {
+        "anticlaudex.statusBar.showSpeed": {
           "type": "boolean",
           "default": false,
           "description": "Show latest or average model generation speed (tok/s) in the status bar / 在状态栏显示模型生成速度（tok/s）"
         },
-        "antigravityContextMonitor.statusBar.showCacheHit": {
+        "anticlaudex.statusBar.showCacheHit": {
           "type": "boolean",
           "default": false,
           "description": "Show token-weighted prompt cache hit rate (%) in the status bar / 在状态栏显示按 token 加权的提示词缓存命中率（%）"
         },
-        "antigravityContextMonitor.statusBar.showSessionCost": {
+        "anticlaudex.statusBar.showSessionCost": {
           "type": "boolean",
           "default": false,
           "description": "Show estimated session cost in the status bar / 在状态栏显示当前会话估算费用"
         },
-        "antigravityContextMonitor.statusBar.tooltipDensity": {
+        "anticlaudex.statusBar.showCacheSize": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show chat/brain cache size in MB per provider (Antigravity, Claude Code, Codex) in the status bar"
+        },
+        "anticlaudex.statusBar.separateProviderItems": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show separate IDE status bar panels for Claude Code and Codex instead of the unified Anticlaudex multi-provider bar"
+        },
+        "anticlaudex.statusBar.tooltipDensity": {
           "type": "string",
           "enum": [
             "auto",
@@ -164,12 +198,12 @@
           "default": "auto",
           "description": "Set the amount of detail in the status bar hover. Auto adapts to zoom, quota pool count, and language. Compact condenses the summary. Full shows all quota pools and available reset timestamps. / 设置状态栏悬停摘要的详细程度。自动根据缩放、配额池数量和语言调整，精简缩短摘要，完整显示所有配额池和可用的重置时间。"
         },
-        "antigravityContextMonitor.showModelInternalId": {
+        "anticlaudex.showModelInternalId": {
           "type": "boolean",
           "default": false,
           "description": "Show internal model ID suffix (e.g. M16, M26) next to model display names. Useful for diagnosing platform-level model changes. / 在模型名后显示内部 ID 后缀（如 M16、M26），用于诊断平台级模型变更。"
         },
-        "antigravityContextMonitor.orchestratorPricingMode": {
+        "anticlaudex.orchestratorPricingMode": {
           "type": "string",
           "enum": [
             "mapped",
@@ -178,7 +212,7 @@
           "default": "mapped",
           "description": "Pricing strategy for Antigravity Orchestrator models: 'mapped' uses the verified Gemini 4 base model API rate; 'strict' leaves unpriced unless a custom override is set. / 编排模型计费模式：mapped 按已验证的基础 Gemini 4 官方费率映射，strict 仅在配置自定义价格时计费。"
         },
-        "antigravityContextMonitor.displayCurrency": {
+        "anticlaudex.displayCurrency": {
           "type": "string",
           "enum": [
             "USD",
@@ -195,7 +229,7 @@
           "default": "USD",
           "description": "Display currency for cost estimates and calendar summaries / 费用估算与日历统计的显示币种"
         },
-        "antigravityContextMonitor.customFxRate": {
+        "anticlaudex.customFxRate": {
           "type": [
             "number",
             "null"
@@ -204,7 +238,7 @@
           "minimum": 0.0001,
           "description": "Optional custom exchange rate per 1 USD (null uses built-in reference rate) / 可选自定义汇率（1 USD 对应目标币种，留空使用内置参考汇率）"
         },
-        "antigravityContextMonitor.subscriptionPlan": {
+        "anticlaudex.subscriptionPlan": {
           "type": "string",
           "enum": [
             "none",
@@ -216,7 +250,7 @@
           "default": "none",
           "description": "Subscription plan preset for Calendar Plan ROI comparison / 用于日历套餐回本对比的订阅方案预设"
         },
-        "antigravityContextMonitor.subscriptionMonthlyFee": {
+        "anticlaudex.subscriptionMonthlyFee": {
           "type": [
             "number",
             "null"
@@ -225,7 +259,7 @@
           "minimum": 0,
           "description": "Monthly subscription fee amount for Plan ROI calculation / 用于回本计算的月订阅费用金额"
         },
-        "antigravityContextMonitor.subscriptionCurrency": {
+        "anticlaudex.subscriptionCurrency": {
           "type": "string",
           "enum": [
             "USD",
@@ -242,57 +276,69 @@
           "default": "USD",
           "description": "Currency of the monthly subscription fee / 月订阅费用所使用的币种"
         },
-        "antigravityContextMonitor.calendarRetentionDays": {
+        "anticlaudex.calendarRetentionDays": {
           "type": "number",
           "default": 400,
           "minimum": 30,
           "maximum": 3650,
           "description": "Maximum number of days retained in Calendar usage history (30–3650) / 日历用量历史最长保留天数（30–3650）"
         },
-        "antigravityContextMonitor.autoCheckUpdates": {
+        "anticlaudex.autoCheckUpdates": {
           "type": "boolean",
           "default": true,
           "description": "Automatically check GitHub Releases for updates in the background (throttled every 6 hours) / 后台自动检查 GitHub Releases 更新（每 6 小时最多一次）"
         },
-        "antigravityContextMonitor.showNativeHudBar": {
+        "anticlaudex.showNativeHudBar": {
           "type": "boolean",
           "default": false,
           "description": "Show the compact Native Ambient HUD bar at the top of the monitor panel / 在监控面板顶部显示原生精简 HUD 状态条"
         },
-        "antigravityContextMonitor.nativeHudAutoHideOnOverview": {
+        "anticlaudex.nativeHudAutoHideOnOverview": {
           "type": "boolean",
           "default": true,
           "description": "Automatically hide the Native Ambient HUD bar while viewing the Overview tab / 在概览页自动隐藏原生精简 HUD 状态条"
         },
-        "antigravityContextMonitor.showPanelHoverTooltips": {
+        "anticlaudex.showPanelHoverTooltips": {
           "type": "boolean",
           "default": true,
           "description": "Show floating rich tooltips on mouse hover inside the monitor panel. When disabled, click a help icon or badge or press Enter/Space to see details. / 在监控面板中鼠标悬停指标与徽章时自动显示浮动详情卡片。取消勾选可减少窄栏悬停干扰，仍可点击或按 Enter/Space 查看 ? 帮助图标与可固定徽章详情。"
         },
-        "antigravityContextMonitor.themeMode": {
+        "anticlaudex.themeMode": {
           "type": "string",
-          "enum": ["auto", "light", "dark", "paper", "ink"],
+          "enum": [
+            "auto",
+            "light",
+            "dark",
+            "paper",
+            "ink"
+          ],
           "default": "light",
           "description": "The panel starts in Light. Auto follows the host. High contrast always takes priority. / 面板默认浅色。自动模式跟随宿主，高对比度始终优先。"
         },
-        "antigravityContextMonitor.autoThemePair": {
+        "anticlaudex.autoThemePair": {
           "type": "string",
-          "enum": ["light-dark", "paper-ink"],
+          "enum": [
+            "light-dark",
+            "paper-ink"
+          ],
           "default": "light-dark",
           "description": "Light and dark themes used in Auto mode. / 自动模式下使用的浅色与深色主题组合。"
         },
-        "antigravityContextMonitor.a11yPatternOverlay": {
+        "anticlaudex.a11yPatternOverlay": {
           "type": "boolean",
           "default": false,
           "description": "Add patterns to charts so categories can be distinguished without relying on color. / 为图表添加纹理，方便通过图案区分类别。"
         },
-        "antigravityContextMonitor.copyRegister": {
+        "anticlaudex.copyRegister": {
           "type": "string",
-          "enum": ["plain", "technical"],
+          "enum": [
+            "plain",
+            "technical"
+          ],
           "default": "plain",
           "description": "Use plain language or technical terms for metrics and explanations. / 指标和说明使用通俗表达或专业术语。"
         },
-        "antigravityContextMonitor.languagePreference": {
+        "anticlaudex.languagePreference": {
           "type": "string",
           "enum": [
             "auto",
@@ -303,7 +349,7 @@
           "default": "auto",
           "description": "Preferred UI display language ('auto' follows IDE/system locale; explicit 'both' is preserved) / 界面显示语言偏好（auto 跟随系统语言，保留显式双语）"
         },
-        "antigravityContextMonitor.contextPctBasis": {
+        "anticlaudex.contextPctBasis": {
           "type": "string",
           "enum": [
             "compaction",
@@ -312,7 +358,7 @@
           "default": "compaction",
           "description": "Denominator basis for primary context percentage ('compaction' checkpointer limit or 'native' model window) / 主上下文百分比基准（自动压缩上限或原生窗口上限）"
         },
-        "antigravityContextMonitor.speedMetricMode": {
+        "anticlaudex.speedMetricMode": {
           "type": "string",
           "enum": [
             "decode",
@@ -321,7 +367,7 @@
           "default": "decode",
           "description": "Model-call throughput metric ('decode' streaming speed or 'e2e' model-call output/(TTFT+streaming)) / 模型调用速度口径（解码流速度或模型调用级端到端速度）"
         },
-        "antigravityContextMonitor.quotaWindowMode": {
+        "anticlaudex.quotaWindowMode": {
           "type": "string",
           "enum": [
             "5h",
@@ -331,7 +377,7 @@
           "default": "5h",
           "description": "Primary quota horizon window displayed alongside quota percentages ('5h', '7d', or 'tightest') / 配额百分比主显示窗口（5 小时 / 每周 / 按剩余较少的窗口）"
         },
-        "antigravityContextMonitor.quotaDirectionMode": {
+        "anticlaudex.quotaDirectionMode": {
           "type": "string",
           "enum": [
             "remaining",
@@ -340,7 +386,7 @@
           "default": "remaining",
           "description": "Display quota percentages as 'remaining' or 'used' / 配额百分比显示方向（剩余或已用）"
         },
-        "antigravityContextMonitor.cdpOverlayFontSize": {
+        "anticlaudex.cdpOverlayFontSize": {
           "type": "string",
           "enum": [
             "compact",
@@ -350,12 +396,12 @@
           "default": "normal",
           "description": "Font size preset for optional Antigravity App CDP ambient overlays / 可选桌面悬浮层字号档位"
         },
-        "antigravityContextMonitor.cdpOverlayHighContrast": {
+        "anticlaudex.cdpOverlayHighContrast": {
           "type": "boolean",
           "default": false,
           "description": "Enable high-contrast palette for optional Antigravity App CDP ambient overlays / 为可选桌面悬浮层启用高对比度配色"
         },
-        "antigravityContextMonitor.customFxCurrency": {
+        "anticlaudex.customFxCurrency": {
           "type": [
             "string",
             "null"
@@ -375,7 +421,155 @@
           ],
           "default": null,
           "description": "Display currency bound to customFxRate (cleared when switching currency) / 与自定义汇率绑定的目标币种（切换币种时自动解绑）"
+        },
+        "anticlaudex.providers.enableClaudeCode": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable local read-only Claude Code (~/.claude) session, cost, context, and statusLine quota monitoring"
+        },
+        "anticlaudex.providers.enableCodex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable local read-only ChatGPT / Codex (~/.codex) session, cost, context, and 5h/7d rate-limit monitoring"
+        },
+        "anticlaudex.providers.claudeHomeDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the .claude directory (defaults to ~/.claude)"
+        },
+        "anticlaudex.providers.codexHomeDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to the .codex directory (defaults to ~/.codex)"
+        },
+        "anticlaudex.providers.claudeCompactWindow": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Claude Code auto-compact context threshold in tokens (0 = auto-detect from Claude settings, e.g. 256000 or 512000 for 1M models)"
         }
+      }
+    },
+    "icons": {
+      "anticlaudex-gemini": {
+        "description": "Gemini provider icon",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E001" }
+      },
+      "anticlaudex-gemini-done": {
+        "description": "Gemini provider icon with unread completion badge",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E002" }
+      },
+      "anticlaudex-gemini-run-0": {
+        "description": "Gemini running orbital frame 0",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E003" }
+      },
+      "anticlaudex-gemini-run-1": {
+        "description": "Gemini running orbital frame 1",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E004" }
+      },
+      "anticlaudex-gemini-run-2": {
+        "description": "Gemini running orbital frame 2",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E005" }
+      },
+      "anticlaudex-gemini-run-3": {
+        "description": "Gemini running orbital frame 3",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E006" }
+      },
+      "anticlaudex-gemini-run-4": {
+        "description": "Gemini running orbital frame 4",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E007" }
+      },
+      "anticlaudex-gemini-run-5": {
+        "description": "Gemini running orbital frame 5",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E008" }
+      },
+      "anticlaudex-gemini-run-6": {
+        "description": "Gemini running orbital frame 6",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E009" }
+      },
+      "anticlaudex-gemini-run-7": {
+        "description": "Gemini running orbital frame 7",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00A" }
+      },
+      "anticlaudex-claude": {
+        "description": "Claude provider icon",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00B" }
+      },
+      "anticlaudex-claude-done": {
+        "description": "Claude provider icon with unread completion badge",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00C" }
+      },
+      "anticlaudex-claude-run-0": {
+        "description": "Claude running orbital frame 0",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00D" }
+      },
+      "anticlaudex-claude-run-1": {
+        "description": "Claude running orbital frame 1",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00E" }
+      },
+      "anticlaudex-claude-run-2": {
+        "description": "Claude running orbital frame 2",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E00F" }
+      },
+      "anticlaudex-claude-run-3": {
+        "description": "Claude running orbital frame 3",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E010" }
+      },
+      "anticlaudex-claude-run-4": {
+        "description": "Claude running orbital frame 4",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E011" }
+      },
+      "anticlaudex-claude-run-5": {
+        "description": "Claude running orbital frame 5",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E012" }
+      },
+      "anticlaudex-claude-run-6": {
+        "description": "Claude running orbital frame 6",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E013" }
+      },
+      "anticlaudex-claude-run-7": {
+        "description": "Claude running orbital frame 7",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E014" }
+      },
+      "anticlaudex-codex": {
+        "description": "Codex / OpenAI provider icon",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E015" }
+      },
+      "anticlaudex-codex-done": {
+        "description": "Codex provider icon with unread completion badge",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E016" }
+      },
+      "anticlaudex-codex-run-0": {
+        "description": "Codex running orbital frame 0",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E017" }
+      },
+      "anticlaudex-codex-run-1": {
+        "description": "Codex running orbital frame 1",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E018" }
+      },
+      "anticlaudex-codex-run-2": {
+        "description": "Codex running orbital frame 2",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E019" }
+      },
+      "anticlaudex-codex-run-3": {
+        "description": "Codex running orbital frame 3",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E01A" }
+      },
+      "anticlaudex-codex-run-4": {
+        "description": "Codex running orbital frame 4",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E01B" }
+      },
+      "anticlaudex-codex-run-5": {
+        "description": "Codex running orbital frame 5",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E01C" }
+      },
+      "anticlaudex-codex-run-6": {
+        "description": "Codex running orbital frame 6",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E01D" }
+      },
+      "anticlaudex-codex-run-7": {
+        "description": "Codex running orbital frame 7",
+        "default": { "fontPath": "./assets/anticlaudex-icons.woff", "fontCharacter": "\\E01E" }
       }
     }
   },
@@ -385,6 +579,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "typecheck:client": "tsc --noEmit -p tsconfig.client.json",
     "typecheck:tests": "tsc --noEmit -p tsconfig.tests.json",
+    "build:icons": "node scripts/build-provider-icon-font.mjs",
     "build:bundles": "node scripts/build-bundles.mjs",
     "watch": "tsc -watch -p ./",
     "test": "vitest run",
@@ -395,7 +590,7 @@
     "test:ide": "node tests/installed-ide-ui.cjs",
     "gate:tos": "node scripts/gate-tos-audit.mjs",
     "gate:ast": "node scripts/gate-ast.mjs",
-    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/v2.0.0 --baseContentUrl https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/blob/v2.0.0"
+    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v2.0.1 --baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v2.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

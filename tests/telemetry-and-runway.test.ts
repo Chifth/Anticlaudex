@@ -2353,14 +2353,14 @@ describe('[monitor-overview]', () => {
             manager.update(usage());
             const tooltip = item.tooltip as vscode.MarkdownString;
             expect(tooltip.isTrusted).toEqual({
-                enabledCommands: [MONITOR_COMMAND, 'antigravity-context-monitor.refresh'],
+                enabledCommands: [MONITOR_COMMAND, 'anticlaudex.refresh', 'anticlaudex.configureProviders', 'anticlaudex.connectClaudeBridge'],
             });
             expect(tooltip.value.match(/Gemini[^|\n]*\|[^|\n]*\*\*52%\*\*/g)).toHaveLength(1);
             expect(tooltip.value).toContain('Gemini 4 Neon \\(Extra High\\)');
             for (const tab of ['overview', 'requests', 'sessions', 'context', 'usage', 'quotas', 'settings']) {
                 expect(tooltip.value).toContain(`command:${MONITOR_COMMAND}?${encodeURIComponent(JSON.stringify([tab]))}`);
             }
-            expect(tooltip.value).toContain('command:antigravity-context-monitor.refresh');
+            expect(tooltip.value).toContain('command:anticlaudex.refresh');
             expect(item.text).not.toContain('||');
             manager.dispose();
         });
@@ -2459,7 +2459,7 @@ describe('[monitor-overview]', () => {
             // Compact density: concise context gauge, countdown, omits expiry & detail lines
             getConfigSpy.mockImplementation((section?: string) => ({
                 get: <T>(key: string, fallback?: T) => {
-                    if (section === 'antigravityContextMonitor' && key === 'statusBar.tooltipDensity') { return 'compact' as T; }
+                    if (section === 'anticlaudex' && key === 'statusBar.tooltipDensity') { return 'compact' as T; }
                     return fallback as T;
                 },
             }) as unknown as vscode.WorkspaceConfiguration);
@@ -2474,7 +2474,7 @@ describe('[monitor-overview]', () => {
             // 'detailed' alias resolves identically to 'full' density with exact numbers & diagnostics
             getConfigSpy.mockImplementation((section?: string) => ({
                 get: <T>(key: string, fallback?: T) => {
-                    if (section === 'antigravityContextMonitor' && key === 'statusBar.tooltipDensity') { return 'detailed' as T; }
+                    if (section === 'anticlaudex' && key === 'statusBar.tooltipDensity') { return 'detailed' as T; }
                     return fallback as T;
                 },
             }) as unknown as vscode.WorkspaceConfiguration);

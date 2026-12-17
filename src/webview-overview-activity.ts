@@ -5,6 +5,23 @@ import {
     estimateCoverage, formatCompactTokens, isRequestCacheEligible, normalizeRequestTokens, recordedScope, requestStatus, resolveRequestRowCost, type RequestLedgerRow,
 } from './webview-requests-tab';
 
+type ActivityProviderKey = 'antigravity' | 'codex' | 'claude-code';
+
+const ACTIVITY_PROVIDERS: ReadonlyArray<{ key: ActivityProviderKey; label: string; color: string }> = [
+    { key: 'antigravity', label: 'Antigravity', color: 'var(--ed-bar, #f5b82e)' },
+    { key: 'codex', label: 'Codex', color: '#2ec4b6' },
+    { key: 'claude-code', label: 'Claude Code', color: '#e07a5f' },
+];
+
+function classifyRowProvider(row: RequestLedgerRow): ActivityProviderKey {
+    if (row.source === 'codex') { return 'codex'; }
+    if (row.source === 'claude-code') { return 'claude-code'; }
+    const sid = row.display?.sessionHandle || row.sessionHandle || row.sessionId || row.id || '';
+    if (sid.startsWith('codex:')) { return 'codex'; }
+    if (sid.startsWith('claude:')) { return 'claude-code'; }
+    return 'antigravity';
+}
+
 interface Totals {
     count: number;
     tokens: number;
@@ -17,6 +34,7 @@ interface Bucket extends Totals {
     from: number;
     to: number;
     models: Map<string, Totals>;
+    providers: Record<ActivityProviderKey, number>;
 }
 
 function totals(): Totals {
@@ -24,15 +42,28 @@ function totals(): Totals {
 }
 
 function bucket(from: number, to: number): Bucket {
-    return { from, to, models: new Map(), ...totals() };
+    return {
+        from,
+        to,
+        models: new Map(),
+        providers: { antigravity: 0, codex: 0, 'claude-code': 0 },
+        ...totals(),
+    };
 }
 
-function record(target: Bucket, model: string, tokens: number, price: ReturnType<typeof resolveRequestRowCost>): void {
+function record(
+    target: Bucket,
+    model: string,
+    tokens: number,
+    price: ReturnType<typeof resolveRequestRowCost>,
+    provider: ActivityProviderKey,
+): void {
     let group = target.models.get(model);
     if (!group) {
         group = totals();
         target.models.set(model, group);
     }
+    target.providers[provider] = (target.providers[provider] || 0) + 1;
     for (const item of [target, group]) {
         item.count++;
         item.tokens += tokens;
@@ -80,17 +111,18 @@ export function summarizeOverviewActivity(rows: readonly RequestLedgerRow[], now
         input += nt.totalPrompt;
         output += nt.effectiveOut;
         const day = days.find(d => ms <= d.to)!;
-        record(total, row.model, nt.wholeTokens, cost);
-        record(day, row.model, nt.wholeTokens, cost);
+        const provider = classifyRowProvider(row);
+        record(total, row.model, nt.wholeTokens, cost, provider);
+        record(day, row.model, nt.wholeTokens, cost, provider);
         if (instants.size <= 7) {
             if (!instants.has(ms)) { instants.set(ms, bucket(ms, ms)); }
-            record(instants.get(ms)!, row.model, nt.wholeTokens, cost);
+            record(instants.get(ms)!, row.model, nt.wholeTokens, cost, provider);
         }
         // A single busy day can be zoomed to four-hour intervals without
         // sorting or retaining the underlying request rows.
         const start = day.from + Math.floor((ms - day.from) / 14_400_000) * 14_400_000;
         if (!periods.has(start)) { periods.set(start, bucket(start, Math.min(start + 14_400_000 - 1, day.to))); }
-        record(periods.get(start)!, row.model, nt.wholeTokens, cost);
+        record(periods.get(start)!, row.model, nt.wholeTokens, cost, provider);
     }
 
     const activeDays = days.filter(d => d.count);
@@ -138,6 +170,8 @@ function trend(a: Activity, currency?: CurrencyInput, byModel = false): string {
         ? tBiHtml('Every 4 hours', '每 4 小时') : tBiHtml('By request time', '按请求时间');
     const label = (b: Bucket) => kind === 'day' ? dayLabel(b.from)
         : formatClockTime(new Date(b.from)).slice(0, kind === 'instant' ? 8 : 5);
+    const activeProviders = ACTIVITY_PROVIDERS.filter(p => (a.total.providers[p.key] || 0) > 0);
+    const isMultiProvider = !byModel && activeProviders.length > 1;
     const peakIndex = buckets.findIndex(b => b[metric] === peak);
     const columns = buckets.map((b, idx) => {
         const tick = kind === 'instant' && buckets.length > 3 ? `#${idx + 1}` : label(b);
@@ -146,24 +180,43 @@ function trend(a: Activity, currency?: CurrencyInput, byModel = false): string {
         }
         const amount = b[metric];
         let other = amount;
-        const segments = !byModel ? '' : models.slice(0, series.length).map(([name], i) => {
-            const part = b.models.get(name)?.[metric] || 0;
-            other -= part;
-            return part ? `<i style="height:${100 * part / peak}%;background:${series[i]}"></i>` : '';
-        }).join('');
+        let segments = '';
+        if (byModel) {
+            segments = models.slice(0, series.length).map(([name], i) => {
+                const part = b.models.get(name)?.[metric] || 0;
+                other -= part;
+                return part ? `<i style="height:${100 * part / peak}%;background:${series[i]}"></i>` : '';
+            }).join('');
+        } else if (isMultiProvider) {
+            segments = activeProviders.map((p) => {
+                const part = b.providers[p.key] || 0;
+                other -= part;
+                return part ? `<i style="height:${100 * part / peak}%;background:${p.color}"></i>` : '';
+            }).join('');
+        }
         const stamp = kind === 'day' ? label(b) : `${dayLabel(b.from)} · ${label(b)}`
             + (kind === 'period' ? ' – ' + formatClockTime(new Date(b.to)) : '');
         const summary = details(b, currency);
+        const metaLines = isMultiProvider
+            ? activeProviders
+                .filter(p => (b.providers[p.key] || 0) > 0)
+                .map(p => `${p.label} · ${formatNumber(b.providers[p.key])}`)
+            : Array.from(b.models).sort((x, y) => y[1][metric] - x[1][metric]).slice(0, 3)
+                .map(([name, m]) => `${name} · ${value(m[metric])}`);
         const tip = richTipAttrs({ key: `overview:${byModel ? 'model' : 'activity'}:${b.from}`, title: stamp, body: summary,
-            meta: Array.from(b.models).sort((x, y) => y[1][metric] - x[1][metric]).slice(0, 3)
-                .map(([name, m]) => `${name} · ${value(m[metric])}`).join('\n') });
+            meta: metaLines.join('\n') });
         return `<button type="button" class="ova-column" ${drill(b)} aria-label="${esc(`${stamp} · ${summary}`)}"${tip}>
             <span class="ova-stack" aria-hidden="true">${segments}${other > 0 ? `<i style="height:${100 * other / peak}%;background:var(--ed-${byModel ? 'stripe' : 'bar'})"></i>` : ''}
-            <span class="ova-value" style="bottom:${100 * amount / peak}%">${value(amount)}</span></span>
+            <span class="ova-value" style="bottom:${100 * amount / peak}%" data-shine-key="ova:bar:${idx}">${value(amount)}</span></span>
             <span>${tick}</span></button>`;
     }).join('');
     if (!byModel) {
-        return `${kind === 'day' ? '' : `<small>${title}</small>`}<div class="ova-bars">${columns}</div>`;
+        const legendHtml = isMultiProvider
+            ? `<div class="ova-provider-legend" data-ova-provider-legend>${activeProviders.map(p =>
+                `<span><i style="background:${p.color}"></i>${esc(p.label)} <b>${formatNumber(a.total.providers[p.key])}</b></span>`,
+            ).join('')}</div>`
+            : '';
+        return `${kind === 'day' ? '' : `<small>${title}</small>`}${legendHtml}<div class="ova-bars">${columns}</div>`;
     }
     return `<div class="ova-chart">
         <div class="ova-caption"><strong>${tokens ? tBiHtml('Tokens', '词元') : tBiHtml('Requests', '请求')} · ${title}</strong>
@@ -217,9 +270,13 @@ export function buildOverviewActivity(rows: readonly RequestLedgerRow[], now: nu
             : a.unknown < total.count ? `<span>${text}</span>` : '';
     };
     return `<section class="ova-activity" aria-labelledby="ova-heading">
-        <div class="ova-heading"><h3 id="ova-heading">${daily ? tBiHtml('Last 7 days', '最近一周') : tBiHtml('Recorded activity', '当天记录')}</h3>
-            <button type="button" class="ova-link" ${drill(total)}>${tBiHtml('View requests', '查看请求')} →</button></div>
-        <div class="ova-line"><strong>${formatNumber(total.count)}</strong> ${tBiHtml(total.count === 1 ? 'request' : 'requests', '次请求')} <small>${range}</small></div>
+        <div class="ova-heading">
+            <div class="ova-heading-main">
+                <h3 id="ova-heading">${daily ? tBiHtml('Last 7 days', '最近一周') : tBiHtml('Recorded activity', '当天记录')}</h3>
+                <span class="ova-line ova-line-inline"><strong data-shine-key="ova:total-count">${formatNumber(total.count)}</strong> ${tBiHtml(total.count === 1 ? 'request' : 'requests', '次请求')} <small>${range}</small></span>
+            </div>
+            <button type="button" class="ova-link" ${drill(total)}>${tBiHtml('View requests', '查看请求')} →</button>
+        </div>
         <div class="ova-results">${result('failed', failed, tBiHtml('Failed', '失败'))}
             ${result('retried', a.retried, tBiHtml('Succeeded after retry', '重试后成功'))}
             ${a.unknown ? `<span>${tBiHtml('Unknown outcome', '结果未知')} <b>${formatNumber(a.unknown)}</b></span>` : ''}</div>
@@ -248,11 +305,12 @@ export function getOverviewActivityStyles(): string {
     body:has(#lockMainBtn) .monitor-overview .ov-lock-wrap:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .monitor-overview .ova-tools .overview-details { margin-block: 4px 0; }
     .monitor-overview .ova-tools .ctx-handoff-v2-trigger-row { margin: 0 0 var(--ed-gap-sm); }
-    .ova-heading, .ova-results, .ova-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; }
-    .ova-heading { justify-content: space-between; }
-    .ova-line { align-items: baseline; gap: 0 8px; margin: 12px 0 6px; font-size: 15px; font-weight: 600; }
-    .ova-line strong { font: 700 clamp(30px, 3.2vw, 40px)/1.1 var(--ed-numbers); color: var(--ed-highlight); }
-    .ova-line small { font-weight: 450; margin-inline-start: 6px; }
+    .ova-heading, .ova-heading-main, .ova-results, .ova-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+    .ova-heading { justify-content: space-between; margin-bottom: 4px; }
+    .ova-heading-main { align-items: baseline; gap: 4px 10px; min-width: 0; }
+    .ova-line { align-items: baseline; gap: 0 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--ed-ink-secondary); }
+    .ova-line strong { font: 700 clamp(17px, 1.8vw, 21px)/1.1 var(--ed-numbers); color: var(--ed-highlight); }
+    .ova-line small { font-weight: 450; margin-inline-start: 2px; font-size: 11.5px; }
     .ova-results { margin: 2px 0 5px; color: var(--ed-ink-secondary); min-height: 26px; font-size: 13px; }
     .ova-results b { font-size: 1.15em; }
     .monitor-overview .ova-results .ova-failed { color: var(--ed-fail); }
@@ -281,6 +339,10 @@ export function getOverviewActivityStyles(): string {
     .ova-caption { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px var(--ed-gap-sm); margin: var(--ed-gap) 0 4px; font-size: 12px; }
     .ova-caption strong { color: var(--ed-ink); font-size: 12.5px; }
     .ova-bars { display: flex; gap: 2px; background: linear-gradient(var(--ed-border),var(--ed-border)) left bottom 23px / 100% 1px no-repeat; }
+    .ova-provider-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 4px 0 2px; font-size: 11.5px; color: var(--ed-ink-secondary); }
+    .ova-provider-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .ova-provider-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+    .ova-provider-legend b { color: var(--ed-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
     .monitor-overview .ova-bars .ova-column { flex: 1 1 0; display: flex; flex-direction: column; justify-content: end; align-items: center; padding-top: 22px; text-align: center; font-size: 11px; color: var(--ed-ink-secondary); }
     .ova-column > span:last-child { line-height: 24px; }
     .ova-stack { display: flex; flex-direction: column-reverse; width: min(54%, 36px); height: clamp(80px, 16vh, 140px); position: relative; }
@@ -302,12 +364,11 @@ export function getOverviewActivityStyles(): string {
     @media (forced-colors: active) {
         .ova-stack i, .ova-track i, .ova-model i, .overview-state-dot, .monitor-overview .overview-meter span { forced-color-adjust: none; background: CanvasText !important; }
     }
-    .monitor-overview .ova-support .overview-telemetry-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); border: none; padding: 0; background: none; }
     .monitor-overview #appOnboardingBanner { display: block; padding: var(--ed-gap-sm) 0; background: none; margin: var(--ed-gap) 0 0; border: 0; border-top: 1px solid var(--ed-border); border-radius: 0; }
     .monitor-overview #appOnboardingBanner summary { font-size: 12.5px; font-weight: 550; cursor: pointer; }
     .monitor-overview #appOnboardingBanner p { margin-block: var(--ed-gap-sm); }
     @media (max-width: 580px) {
-        .monitor-overview .ova-stats, .monitor-overview .ova-support .overview-telemetry-strip { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ed-gap-sm) 0; }
+        .monitor-overview .ova-stats { grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ed-gap-sm) 0; }
         .ova-stack { height: clamp(48px, 8vh, 96px); }
         .ova-line { margin: 4px 0; }
         .ova-results { margin-block: 0; }

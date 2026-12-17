@@ -61,9 +61,12 @@ it('keeps other intervals actionable, including an empty chosen day, and retains
     const day = (offset: number) => new Date(2026, 10, 19 + offset).getTime();
     const all = [row('a', { timestampMs: day(-3) }), row('b', { model: 'Beta', outputTokens: 4 })];
     const filter = { nowMs: now, timeRange: '7d', bucket: { fromMs: day(-1), toMs: day(0) - 1, selected: true } } as const;
+    const barPanels = buildRequestPanels(all, [], { filter, metric: 'requests', chartStyle: 'bar' });
+    expect(barPanels.reqChartSvgHost).toContain('fill="var(--ed-soft)"');
+    expect(barPanels.reqChartSvgHost).toContain('fill="var(--ed-bar)"');
     const panels = buildRequestPanels(all, [], { filter, metric: 'requests' });
     expect(panels.reqChartSvgHost).toContain('fill="var(--ed-soft)"');
-    expect(panels.reqChartSvgHost).toContain('fill="var(--ed-bar)"');
+    expect(panels.reqChartSvgHost).toContain('data-req-chart-style="stack"');
     const hits = panels.reqChartSvgHost.match(/<rect class="req-chart-hit"[^>]+>/g)!;
     expect(hits).toHaveLength(7);
     expect(hits.filter(hit => hit.includes('aria-pressed="true"'))).toEqual([hits[5]]);

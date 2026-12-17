@@ -225,7 +225,7 @@ describe('Shared panel appearance', () => {
         expect(resolveEffectiveThemeId({ hostHighContrast: 'hc-dark' })).toBe('hc-dark');
         expect(normalizeMonitorDocumentSettings({}).themeMode).toBe('light');
         for (const key of PANEL_APPEARANCE_KEYS) {
-            const prop = props['antigravityContextMonitor.' + key];
+            const prop = props['anticlaudex.' + key];
             expect(prop.default).toBe(plain[key]);
             if (key !== 'a11yPatternOverlay') { expect(prop.enum).toEqual(PANEL_APPEARANCE_ENUMS[key]); }
             expect(normalizeAppSettings({ [key]: 'invalid' })[key]).toBe(plain[key]);
@@ -386,7 +386,7 @@ describe('Shared panel appearance', () => {
             app = openApp();
             expect(app.getAppSettings()).toMatchObject({ ...custom, displayCurrency: 'CAD' });
             config.themeMode = 'dark';
-            edit({ affectsConfiguration: key => key === 'antigravityContextMonitor' || key === 'antigravityContextMonitor.themeMode' });
+            edit({ affectsConfiguration: key => key === 'anticlaudex' || key === 'anticlaudex.themeMode' });
             expect(getSharedAppSettings().themeMode).toBe('dark');
             expect((await flushDurableState()).committed).toBe(true);
             expect((await app.getSnapshot(query)).data).toMatchObject({ appSettings: { themeMode: 'dark' } });

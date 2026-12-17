@@ -1,9 +1,9 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-context-monitor",
-  "displayName": "Antigravity Context Monitor",
-  "version": "2.0.0",
-  "description": "Real-time context window telemetry, token breakdown, prompt cache diagnostics, and model quota runway monitor for Antigravity.",
+  "displayName": "Anticlaudex",
+  "version": "2.0.1",
+  "description": "Antigravity, Claude Code and Codex usage monitor.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open the Context Monitor panel and check my current context window usage",

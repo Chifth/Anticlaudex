@@ -1526,7 +1526,7 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
         let activeDensity: 'compact' | 'auto' | 'full' = 'full';
         vi.spyOn(vscode.workspace, 'getConfiguration').mockImplementation((section?: string) => ({
             get: <T>(key: string, fallback?: T) => {
-                if (section === 'antigravityContextMonitor' && key === 'statusBar.tooltipDensity') {
+                if (section === 'anticlaudex' && key === 'statusBar.tooltipDensity') {
                     return activeDensity as unknown as T;
                 }
                 if (section === 'window' && key === 'zoomLevel') {
@@ -1598,7 +1598,7 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
                     `total Markdown lines (incl. dividers/blank) in density=${density} lang=${lang}:\n${md}`,
                 ).toBeLessThanOrEqual(TOOLTIP_MAX_LINES);
                 expect(md.length).toBeLessThanOrEqual(TOOLTIP_MAX_CHARS);
-                expect(md).toContain('command:antigravity-context-monitor.refresh');
+                expect(md).toContain('command:anticlaudex.refresh');
             }
         }
         manager.dispose();
@@ -2446,7 +2446,7 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
 
     it('reads quota settings at their declared scopes and preserves explicit choices on startup', async () => {
         const pkgJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8'));
-        expect(pkgJson.contributes.configuration.properties['antigravityContextMonitor.statusBar.showQuotaValue'].scope).toBe('resource');
+        expect(pkgJson.contributes.configuration.properties['anticlaudex.statusBar.showQuotaValue'].scope).toBe('resource');
 
         const folderUri = vscode.Uri.file('/workspace/folder-a');
         const workspace = vscode.workspace as { workspaceFolders?: ReadonlyArray<{ uri: vscode.Uri }> };

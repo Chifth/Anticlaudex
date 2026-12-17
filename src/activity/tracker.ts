@@ -477,7 +477,20 @@ export class ActivityTracker {
                 s.totalSteps++; s.errors++; touchFirstSeen(s);
             }
             if (emitEvent) {
-                this._pushEvent({ timestamp, icon: cls.icon, category: 'system', model: model || 'unknown', detail: 'error', durationMs: 0, stepIndex, cascadeId, source: 'step', modelBasis: 'step' });
+                const stepFingerprint = buildRawStepFingerprint(step, cascadeId);
+                this._pushEvent({
+                    timestamp,
+                    icon: cls.icon,
+                    category: 'system',
+                    model: model || 'unknown',
+                    detail: 'error',
+                    durationMs: 0,
+                    stepIndex,
+                    cascadeId,
+                    source: 'step',
+                    modelBasis: 'step',
+                    ...(stepFingerprint ? { stepFingerprint } : {}),
+                });
             }
             return;
         }
@@ -547,6 +560,9 @@ export class ActivityTracker {
             const text = ((nu.notificationContent || nu.message || '') as string).trim();
             if (!text) { return null; }
             return { ...base, icon: '📢', category: 'reasoning', model: model || '', detail: '', durationMs: 0, aiResponse: truncate(text, 96), fullAiResponse: text.length > 96 ? truncate(text, 2000) : undefined, modelBasis: model ? 'step' : undefined };
+        }
+        if (type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+            return { ...base, icon: cls.icon, category: 'system', model: model || 'unknown', detail: 'error', durationMs: 0 };
         }
         if (cls.category === 'system' || !model) { return null; }
         if (cls.category === 'reasoning') {

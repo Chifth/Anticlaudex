@@ -19,7 +19,20 @@ import {
 import { ROUTE_MAP } from './core/tab-routes';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { backendPollBreaker, forgetPollBackend, pollDigest, registerPollBackend } from './core/poll-coordinator';
+import { backendPollBreaker, forgetPollBackend, pollDigest, registerPollBackend, setPollSupportDirectoryOverride } from './core/poll-coordinator';
+import {
+    ANTICLAUDEX_PROVIDER_SETTING_KEYS,
+    copyLegacyStateToAnticlaudex,
+    detectLegacyAntigravityState,
+    readStoragePrefs,
+    resolveAnticlaudexDataDir,
+    resolveAnticlaudexStatePath,
+    resolveLegacyAntigravityStatePath,
+    splitAnticlaudexProviderPatch,
+    updateStoredProviderPrefs,
+    writeStoragePrefs,
+    type StateStorageMode,
+} from './core/state-storage-mode';
 import { LSInfo } from './discovery';
 import {
     discoverPreferredBackend,
@@ -52,6 +65,7 @@ import {
 import {
     applyModelCatalogSync,
     clearLiveModelSyncProvenance,
+    DEFAULT_CONTEXT_LIMIT,
     getQuotaPoolKey,
     resolveModelContextLimits,
     resolveModelId,
@@ -166,7 +180,7 @@ import { CascadeStatus, MAX_BACKOFF_INTERVAL_MS, MAX_DISCOVERY_BACKOFF_MS, COMPR
 import { QuotaTracker } from './quota-tracker';
 import { GMTracker, GMSummary, GMTrackerState, slimSummaryForPersistence } from './gm-tracker';
 import { PricingStore, calculateLedgerModelCosts, costFromTokens, findPricingForDate, normalizeOrchestratorPricingMode, selectPricingModel, type OrchestratorPricingMode } from './pricing-store';
-import { DailyStore, type DailyStoreState } from './daily-store';
+import { DailyStore, computeCycleTokenTotals, type DailyStoreState } from './daily-store';
 import { MonitorStore } from './monitor-store';
 import {
     calculateSettledEntryCosts,
@@ -213,6 +227,36 @@ import {
     CliUsageScanner,
     type CliDailyUsageRecord,
 } from './cli-usage-scanner';
+import { ExternalQuotaResetTracker, ProviderAggregator } from './providers/provider-aggregator';
+import { ProviderCacheSizeScanner } from './providers/cache-size-scanner';
+import {
+    buildCrossAiTransferPrompt,
+    extractAntigravityTransferContext,
+    extractClaudeTransferContext,
+    extractCodexTransferContext,
+    findClaudeSessionJsonlPath,
+    findCodexSessionJsonlPath,
+    providerDisplayName,
+    type TransferProviderId,
+    type TransferSourceContext,
+} from './providers/context-transfer';
+import { resolveProviderBaseDirs } from './providers/jsonl-scan-utils';
+import {
+    AgentActivityTracker,
+    classifyTabAsExternalProvider,
+} from './providers/agent-activity-tracker';
+import {
+    inspectClaudeBridgeStatus,
+    removeClaudeStatuslineBridge,
+    setupClaudeStatuslineBridge,
+} from './providers/claude-bridge-setup';
+import type {
+    AntigravityPoolContexts,
+    MultiProviderSnapshot,
+    PoolContextDisplay,
+    ProviderCacheSizes,
+    ProviderPeriodUsageSummary,
+} from './providers/types';
 import { checkForUpdates } from './app/plugin-updater';
 import {
     CompactionRecoveryBriefTracker,
@@ -602,17 +646,27 @@ const ACTIVE_TELEMETRY_RECHECK_MS = 60_000;
 let lastTurnDiagnostics: TurnDiagnosticsSummary | null = null;
 const branchStepPeaks = new Map<string, BranchStepPeakState>();
 const previousBreakdownUsedTokens = new Map<string, number>();
+const gmEnhancedCascadeIds = new Set<string>();
 
 // ─── v1.18 Shared App Settings, CLI Scanner, Updates & Bidirectional Hot Sync ─
 const CLI_SCAN_TTL_MS = 60_000;
 
 let sharedAppSettings: AppSettings = { ...DEFAULT_APP_SETTINGS, showNativeHudBar: false, ideShowNativeHudBar: false };
+let activeStorageMode: StateStorageMode = 'isolated';
+let activeStorageEnvOverride = false;
 let confirmedPalette: PaletteView | undefined;
 let sharedSubscriptionPlan: SubscriptionPlanPresetId = 'none';
 let lastSyncedDiskAppSettings: AppSettings | null = null;
 let hasHydratedSharedSettings = false;
 let pendingConfigSyncCount = 0;
 const cliUsageScanner = new CliUsageScanner();
+const providerAggregator = new ProviderAggregator();
+const externalQuotaResetTracker = new ExternalQuotaResetTracker();
+const cacheSizeScanner = new ProviderCacheSizeScanner();
+let agentActivityTracker = new AgentActivityTracker();
+let lastExternalProviders: MultiProviderSnapshot | null = null;
+let lastProviderCacheSizes: ProviderCacheSizes | null = null;
+let lastAntigravityPoolContexts: AntigravityPoolContexts | null = null;
 let lastUpdateStatusView: UpdateStatusView | null = null;
 let autoUpdateCheckInFlight = false;
 let quotaCapCoordinator = new QuotaCapStateCoordinator();
@@ -824,9 +878,15 @@ export function buildIdePublishedObservation(
         && !usage.lastModelUsage
         && !usage.hasGaps;
     const isSuffixRecovered = Boolean((usage as { suffixRecovered?: boolean } | null | undefined)?.suffixRecovered);
+    const hasBreakdownMeasured = Boolean(breakdown?.measurementState === 'measured' && breakdown.usedTokens > 0);
+    const hasGmEnhanced = Boolean(
+        (options?.gmEnhanced && usage.contextUsed > 0)
+        || (subjectCascadeId && gmEnhancedCascadeIds.has(subjectCascadeId) && usage.contextUsed > 0 && !usage.lastModelUsage),
+    );
     const hasValidCurrentMeasurement = Boolean(
-        (isSuffixRecovered && (usage.lastModelUsage || usage.postCompactionPending) && usedTokens > 0)
-        || (options?.gmEnhanced && usage.contextUsed > 0),
+        (isSuffixRecovered && (usage.lastModelUsage || usage.postCompactionPending || usage.contextUsed > 0) && usedTokens > 0)
+        || hasBreakdownMeasured
+        || hasGmEnhanced,
     );
     const isIncomplete = Boolean(
         (pendingCompaction && usedTokens <= 0)
@@ -1000,6 +1060,10 @@ const VSCODE_TO_APP_SETTING_MAP: ReadonlyArray<{
     { vscodeKey: 'quotaDirectionMode', appKey: 'quotaDirectionMode' },
     { vscodeKey: 'showQuotaValue', appKey: 'showQuotaValue' },
     { vscodeKey: 'statusBar.showQuotaValue', appKey: 'statusBarShowQuotaValue' },
+    { vscodeKey: 'providers.enableClaudeCode', appKey: 'enableClaudeCode' },
+    { vscodeKey: 'providers.enableCodex', appKey: 'enableCodex' },
+    { vscodeKey: 'providers.claudeHomeDir', appKey: 'claudeHomeDir' },
+    { vscodeKey: 'providers.codexHomeDir', appKey: 'codexHomeDir' },
 ];
 
 // A host notification can precede or follow completion of update(). Only
@@ -1034,7 +1098,7 @@ function mirrorVscodeKeysFromAppSettings(
     initialDiskKeys?: ReadonlySet<string>,
 ): void {
     // null reads shared defaults without binding the mirror to an editor's folder.
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor', null);
+    const cfg = vscode.workspace.getConfiguration('anticlaudex', null);
     if (typeof cfg.update !== 'function') { return; }
 
     const updates: Array<[string, unknown]> = [];
@@ -1089,7 +1153,7 @@ function hydrateSharedAppSettingsFromDisk(initialLoad: boolean): {
     const rawDisk = durableFileGlobalState.get<Record<string, unknown> | null>('appSettings', null);
     const hasRawDiskObj = Boolean(rawDisk && typeof rawDisk === 'object' && !Array.isArray(rawDisk));
     const diskNormalized = durableState.getAppSettings();
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor', null);
+    const cfg = vscode.workspace.getConfiguration('anticlaudex', null);
     const configuredAppearance = panelAppearanceSettings(
         Object.fromEntries(PANEL_APPEARANCE_KEYS.map(key => [key, cfg.get(key)])),
     );
@@ -1145,9 +1209,25 @@ function hydrateSharedAppSettingsFromDisk(initialLoad: boolean): {
         diskNormalized.subscriptionMonthlyFee,
     );
 
+    const storedProviderPrefs = readStoragePrefs()?.providerPrefs ?? {};
+    const providerOverlay = {
+        enableClaudeCode: storedProviderPrefs.enableClaudeCode ?? cfg.get<boolean>('providers.enableClaudeCode', diskNormalized.enableClaudeCode !== false),
+        enableCodex: storedProviderPrefs.enableCodex ?? cfg.get<boolean>('providers.enableCodex', diskNormalized.enableCodex !== false),
+        claudeHomeDir: storedProviderPrefs.claudeHomeDir ?? cfg.get<string>('providers.claudeHomeDir', diskNormalized.claudeHomeDir ?? ''),
+        codexHomeDir: storedProviderPrefs.codexHomeDir ?? cfg.get<string>('providers.codexHomeDir', diskNormalized.codexHomeDir ?? ''),
+        dashboardProviderFilter: storedProviderPrefs.dashboardProviderFilter ?? diskNormalized.dashboardProviderFilter ?? 'all',
+    };
+
     const nextSettings: AppSettings = {
         ...diskNormalized,
         ...appearance,
+        ...(activeStorageMode === 'shared' ? providerOverlay : {
+            enableClaudeCode: storedProviderPrefs.enableClaudeCode ?? diskNormalized.enableClaudeCode,
+            enableCodex: storedProviderPrefs.enableCodex ?? diskNormalized.enableCodex,
+            claudeHomeDir: storedProviderPrefs.claudeHomeDir ?? diskNormalized.claudeHomeDir,
+            codexHomeDir: storedProviderPrefs.codexHomeDir ?? diskNormalized.codexHomeDir,
+            dashboardProviderFilter: storedProviderPrefs.dashboardProviderFilter ?? diskNormalized.dashboardProviderFilter,
+        }),
         lockToMainAgent: resolvedLock,
         legacyLockMigrated: diskNormalized.legacyLockMigrated || migratedLock.needsMigrationPersist,
         orchestratorPricingMode: resolvedOrchMode,
@@ -1163,6 +1243,7 @@ function hydrateSharedAppSettingsFromDisk(initialLoad: boolean): {
     if (initialLoad && !hasRawDiskObj) {
         const seeded = normalizeAppSettings({
             ...appearance,
+            ...providerOverlay,
             pollingInterval: cfg.get<number>('pollingInterval', 5),
             quotaNotificationThreshold: cfg.get<number>('quotaNotificationThreshold', 20),
             showContext: cfg.get<boolean>('statusBar.showContext', true),
@@ -1423,7 +1504,7 @@ export function inspectIdeContextText(
     ];
     const principal = {
         principalScope: 'ide_webview' as const,
-        verifiedPrincipalId: 'ide:antigravity-context-monitor',
+        verifiedPrincipalId: 'ide:anticlaudex',
         sessionId: options.sessionId?.trim() || 'ide-panel-session',
         allowedRoots,
         privacyMasked: masked,
@@ -1536,7 +1617,7 @@ export async function setSharedOrchestratorPricingMode(
             error: receipt.error || 'Failed to persist orchestratorPricingMode to disk',
         };
     }
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
     if (typeof cfg.update === 'function') {
         pendingConfigSyncCount++;
         try {
@@ -1561,6 +1642,7 @@ export async function updateSharedAppSetting(
     let vscodeMirrorValue: unknown;
     let mirrorPlan: SubscriptionPlanPresetId | undefined;
     let refreshObservation = false;
+    let refreshProviders = false;
 
     switch (cleanKey) {
         case 'themeMode':
@@ -1655,6 +1737,37 @@ export async function updateSharedAppSetting(
             vscodeMirrorValue = value;
             break;
         }
+        case 'dashboardProviderFilter': {
+            if (value !== 'all' && value !== 'antigravity' && value !== 'claude-code' && value !== 'codex') {
+                return { ok: false, normalizedKey: cleanKey, error: 'Invalid dashboardProviderFilter' };
+            }
+            patch.dashboardProviderFilter = value;
+            break;
+        }
+        case 'enableClaudeCode':
+            patch.enableClaudeCode = Boolean(value);
+            vscodeMirrorKey = 'providers.enableClaudeCode';
+            vscodeMirrorValue = patch.enableClaudeCode;
+            refreshProviders = true;
+            break;
+        case 'enableCodex':
+            patch.enableCodex = Boolean(value);
+            vscodeMirrorKey = 'providers.enableCodex';
+            vscodeMirrorValue = patch.enableCodex;
+            refreshProviders = true;
+            break;
+        case 'claudeHomeDir':
+            patch.claudeHomeDir = typeof value === 'string' ? value.trim() : '';
+            vscodeMirrorKey = 'providers.claudeHomeDir';
+            vscodeMirrorValue = patch.claudeHomeDir;
+            refreshProviders = true;
+            break;
+        case 'codexHomeDir':
+            patch.codexHomeDir = typeof value === 'string' ? value.trim() : '';
+            vscodeMirrorKey = 'providers.codexHomeDir';
+            vscodeMirrorValue = patch.codexHomeDir;
+            refreshProviders = true;
+            break;
         case 'cdpOverlayFontSize': {
             if (!isCdpOverlayFontSize(value)) {
                 return { ok: false, normalizedKey: cleanKey, error: 'Invalid cdpOverlayFontSize' };
@@ -1669,7 +1782,7 @@ export async function updateSharedAppSetting(
             if (!fontReceipt.committed) {
                 return { ok: false, normalizedKey: cleanKey, committed: false, receipt: fontReceipt, error: fontReceipt.error };
             }
-            const cfgFont = vscode.workspace.getConfiguration('antigravityContextMonitor');
+            const cfgFont = vscode.workspace.getConfiguration('anticlaudex');
             if (typeof cfgFont.update === 'function') {
                 pendingConfigSyncCount++;
                 try { await cfgFont.update('cdpOverlayFontSize', value, vscode.ConfigurationTarget?.Global); }
@@ -1689,7 +1802,7 @@ export async function updateSharedAppSetting(
             if (!hcReceipt.committed) {
                 return { ok: false, normalizedKey: cleanKey, committed: false, receipt: hcReceipt, error: hcReceipt.error };
             }
-            const cfgHc = vscode.workspace.getConfiguration('antigravityContextMonitor');
+            const cfgHc = vscode.workspace.getConfiguration('anticlaudex');
             if (typeof cfgHc.update === 'function') {
                 pendingConfigSyncCount++;
                 try { await cfgHc.update('cdpOverlayHighContrast', nextHc, vscode.ConfigurationTarget?.Global); }
@@ -1965,11 +2078,25 @@ export async function updateSharedAppSetting(
             return { ok: false, normalizedKey: cleanKey, error: `Unknown setting key: ${cleanKey}` };
     }
 
+    const { sharedPatch, providerPatch } = splitAnticlaudexProviderPatch(patch as Record<string, unknown>);
+    if (!activeStorageEnvOverride && Object.keys(providerPatch).length > 0) {
+        try {
+            updateStoredProviderPrefs(providerPatch);
+        } catch { /* non-fatal storage prefs mirror */ }
+    }
+
+    const patchForDurable = activeStorageMode === 'shared'
+        ? (sharedPatch as Partial<AppSettings>)
+        : patch;
+
     let commitReceipt: DurableStateCommitReceipt = makeMemoryCommittedReceipt();
     if (durableState) {
+        const shouldWriteDurable = cleanKey === 'customFxRate' || Object.keys(patchForDurable).length > 0 || (patch.languagePreference !== undefined) || mirrorPlan !== undefined;
         const write = cleanKey === 'customFxRate' && expectedCurrency !== undefined
             ? durableState.applyCustomFxRate(expectedCurrency, patch.customFxRate ?? null).then(receipt => ({ receipt }))
-            : durableState.patchAppSettingsWithReceipt(patch);
+            : (Object.keys(patchForDurable).length > 0
+                ? durableState.patchAppSettingsWithReceipt(patchForDurable)
+                : Promise.resolve({ receipt: makeMemoryCommittedReceipt() }));
         // Stage the compatibility keys in the same publication. A delayed
         // receipt must not rewrite a newer language selected in another panel.
         const languageWrites: Promise<DurableStateCommitReceipt>[] = [];
@@ -1985,7 +2112,7 @@ export async function updateSharedAppSetting(
         if (durableFileGlobalState && (mirrorPlan !== undefined || patch.subscriptionPlan !== undefined)) {
             receipts.push(await durableState.updateGlobalWithReceipt('subscriptionPlan', sharedSubscriptionPlan));
         }
-        const flushReceipt = await durableState.flush();
+        const flushReceipt = shouldWriteDurable ? await durableState.flush() : makeMemoryCommittedReceipt();
         commitReceipt = [writeRes.receipt, ...receipts].find(receipt => !receipt.committed) ?? flushReceipt;
         if (commitReceipt.errorCode === 'EFXCONFLICT') {
             syncFromDurableStateIfChanged(false);
@@ -2021,7 +2148,7 @@ export async function updateSharedAppSetting(
         }
     }
 
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
     if (typeof cfg.update === 'function') {
         const cfgWrites: Array<[string, unknown]> = [];
         if (vscodeMirrorKey) {
@@ -2051,6 +2178,9 @@ export async function updateSharedAppSetting(
         }
     }
 
+    if (refreshProviders) {
+        refreshExternalProviders(getWorkspaceUris(), true);
+    }
     if (typeof statusBar !== 'undefined') {
         applyDisplayPrefs();
         if (refreshObservation && currentUsage) {
@@ -2439,6 +2569,10 @@ export async function importIdeSettingsBackup(rawJson: unknown): Promise<{
     }
     if (typeof appPatch.calendarRetentionDays === 'number' && dailyStore) {
         dailyStore.setMaxDays(appPatch.calendarRetentionDays);
+    }
+    if (typeof appPatch.enableClaudeCode === 'boolean' || typeof appPatch.enableCodex === 'boolean'
+        || typeof appPatch.claudeHomeDir === 'string' || typeof appPatch.codexHomeDir === 'string') {
+        refreshExternalProviders(getWorkspaceUris(), true);
     }
     if (typeof statusBar !== 'undefined') {
         applyDisplayPrefs();
@@ -2912,6 +3046,7 @@ export function invalidateLiveModelMetadata(): void {
     confirmedDeletedCascadeIds.clear();
     cascadeCompactionBoundaries.clear();
     branchStepPeaks.clear();
+    gmEnhancedCascadeIds.clear();
     lastPublishedObservation = null;
     resetImageWorkflowCache();
     setAvailableImageModelIds([]);
@@ -3345,7 +3480,7 @@ function getIdeKnownAccountCount(): number {
         billingDaysMap,
         durableGlobalBucket: durableState?.globalBucket() ?? null,
         dailyLedger: typeof dailyLedger !== 'undefined' ? dailyLedger : null,
-        estimatorState: quotaCapCoordinator.estimator.serialize(),
+        estimatorSeriesKeys: quotaCapCoordinator.estimator.getKnownSeriesKeys(),
     });
 }
 
@@ -3367,7 +3502,7 @@ export function resolveIdeEffectiveShowQuotaValue(): {
     panelShowQuotaValue: boolean;
     statusBarShowQuotaValue: boolean;
 } {
-    const panelCfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const panelCfg = vscode.workspace.getConfiguration('anticlaudex');
     const panelVal = Boolean(sharedAppSettings.showQuotaValue || panelCfg.get<boolean>('showQuotaValue', false));
     const barCfg = quotaStatusBarConfiguration();
     const barInspect = typeof barCfg.inspect === 'function'
@@ -3929,12 +4064,16 @@ function panelCascadeId(): string | undefined {
     return currentUsage?.cascadeId ?? (statusBar?.monitorStatus?.state === 'empty' ? undefined : trackedCascadeId ?? undefined);
 }
 
-function makePanelPayload(extra: Partial<PanelPayload> = {}): PanelPayload {
+function makePanelPayload(extra: Partial<PanelPayload> = {}, options?: { deferExternalScan?: boolean }): PanelPayload {
     const gmSummary = gmTracker.getUiSummary();
     const gmFullSummary = gmTracker.getUiFullSummary();
     const activeId = panelCascadeId();
     const costs = computeLiveCostSnapshot(gmSummary, activeId);
     const workspaceUris = getWorkspaceUris();
+    const extProviders = options?.deferExternalScan
+        ? lastExternalProviders
+        : (lastExternalProviders ?? refreshExternalProviders(workspaceUris, false));
+    const extLoading = Boolean(options?.deferExternalScan && !lastExternalProviders);
     const workspaceUri = workspaceUris[0];
     const isCustomActive = isCustomModel(currentUsage?.model, currentUsage?.modelDisplayName);
     const quotaRunways = getCurrentQuotaRunways();
@@ -4007,6 +4146,11 @@ function makePanelPayload(extra: Partial<PanelPayload> = {}): PanelPayload {
         quotaCapEstimator: quotaCapCoordinator.estimator,
         agyUsageCliStatus: buildIdeAgyUsageCliUiStatus(),
         showQuotaValue: resolveIdeEffectiveShowQuotaValue().panelShowQuotaValue,
+        externalProviders: extProviders,
+        ...(extLoading ? { externalProvidersLoading: true } : { externalProvidersLoading: false }),
+        providerCacheSizes: lastProviderCacheSizes,
+        antigravityPoolContexts: lastAntigravityPoolContexts,
+        agentActivityState: agentActivityTracker.getState(),
         ...extra,
     };
 }
@@ -4628,7 +4772,7 @@ function baselineExpiredPoolsForAccount(email: string): void {
             openMonitorLabel,
         ).then(choice => {
             if (choice === openMonitorLabel) {
-                vscode.commands.executeCommand('antigravity-context-monitor.showDetails');
+                vscode.commands.executeCommand('anticlaudex.showDetails');
             }
         });
         log(`Account switch reset notification: ${diagnosticAliasMap.aliasLabel(displayName)} — ${modelNames}${extra}`);
@@ -4785,11 +4929,17 @@ export function activate(context: vscode.ExtensionContext): void {
     confirmedDeletedCascadeIds.clear();
     cascadeCompactionBoundaries.clear();
     branchStepPeaks.clear();
+    gmEnhancedCascadeIds.clear();
     lastPublishedObservation = null;
     lastSwarmTopology = null;
+    lastExternalProviders = null;
+    lastAntigravityPoolContexts = null;
+    agentActivityTracker = new AgentActivityTracker();
+    providerAggregator.clearCache();
+    cacheSizeScanner.clearCache();
     swarmPollScheduler.resetForBackendEpoch();
     swarmMemberInventory.reset();
-    outputChannel = vscode.window.createOutputChannel('Antigravity Context Monitor');
+    outputChannel = vscode.window.createOutputChannel('Anticlaudex');
     log('Extension activating...');
     const initialWorkspaceUris = getWorkspaceUris();
     lastPolledWorkspaceUri = buildWorkspaceSignature(initialWorkspaceUris);
@@ -4801,7 +4951,18 @@ export function activate(context: vscode.ExtensionContext): void {
     runwayStateDirty = false;
     swarmRegistryScopeKey = '';
     ensureSwarmRegistryForWorkspaces(initialWorkspaceUris);
-    const customStatePath = process.env.ANTIGRAVITY_CONTEXT_MONITOR_STATE_PATH?.trim() || undefined;
+    const envCustomStatePath = process.env.ANTIGRAVITY_CONTEXT_MONITOR_STATE_PATH?.trim() || undefined;
+    activeStorageEnvOverride = Boolean(envCustomStatePath);
+    const startupStoragePrefs = envCustomStatePath ? null : readStoragePrefs();
+    activeStorageMode = startupStoragePrefs?.mode === 'shared' ? 'shared' : 'isolated';
+    const customStatePath = envCustomStatePath
+        ?? (activeStorageMode === 'shared' ? resolveLegacyAntigravityStatePath() : resolveAnticlaudexStatePath());
+    if (!envCustomStatePath) {
+        setPollSupportDirectoryOverride(path.dirname(customStatePath));
+    } else {
+        setPollSupportDirectoryOverride(null);
+    }
+    log(`Data storage mode: ${envCustomStatePath ? 'env-override' : activeStorageMode} (${customStatePath})`);
     durableState = new DurableState(customStatePath);
     durableGlobalState = durableState.globalBucket(context.globalState);
     durableFileGlobalState = durableState.globalBucket();
@@ -4908,10 +5069,14 @@ export function activate(context: vscode.ExtensionContext): void {
     const savedActivity = durableGlobalState.get<ActivityTrackerState | undefined>('activityTrackerState', undefined);
     activityTracker = savedActivity ? ActivityTracker.restore(savedActivity, activityCfg) : new ActivityTracker(activityCfg);
     if (savedActivity) {
-        const normalizedActivityState = activityTracker.serialize();
-        if (JSON.stringify(savedActivity) !== JSON.stringify(normalizedActivityState)) {
-            durableGlobalState.update('activityTrackerState', normalizedActivityState);
-            log('Activity tracker state normalized during startup repair');
+        try {
+            const normalizedActivityState = activityTracker.serialize();
+            if (JSON.stringify(savedActivity) !== JSON.stringify(normalizedActivityState)) {
+                durableGlobalState.update('activityTrackerState', normalizedActivityState);
+                log('Activity tracker state normalized during startup repair');
+            }
+        } catch (actNormErr) {
+            log(`Activity tracker state normalization skipped: ${actNormErr instanceof Error ? actNormErr.message : 'Error'}`);
         }
     }
     const savedGM = durableGlobalState.get<GMTrackerState | undefined>('gmTrackerState', undefined);
@@ -4922,6 +5087,7 @@ export function activate(context: vscode.ExtensionContext): void {
     );
     // Restore multi-account snapshots from file-backed state
     restoreAccountSnapshots();
+    externalQuotaResetTracker.restore(durableFileGlobalState.get('externalQuotaResetState', null));
     restoreBillingDays();
     // Restore current account email from GMTracker persisted state
     currentAccountEmail = gmTracker.getCurrentAccount();
@@ -5123,13 +5289,28 @@ export function activate(context: vscode.ExtensionContext): void {
         }
     }
 
+    const openDeferredPanel = (initialTab?: PanelPayload['initialTab']) => {
+        showMonitorPanel(makePanelPayload({ context, initialTab }, { deferExternalScan: true }));
+        if (!lastExternalProviders) {
+            const timer = setTimeout(() => {
+                try {
+                    refreshExternalProviders(getWorkspaceUris(), false);
+                    if (isMonitorPanelVisible()) {
+                        updateMonitorPanel(makePanelPayload());
+                    }
+                } catch { /* ignore deferred external scan errors */ }
+            }, 10);
+            if (typeof timer.unref === 'function') { timer.unref(); }
+        }
+    };
+
     // Register commands
     context.subscriptions.push(
         vscode.commands.registerCommand(MONITOR_COMMAND, (destination: unknown) => {
             const initialTab = resolveMonitorCommandDestination(destination) as PanelPayload['initialTab'];
-            showMonitorPanel(makePanelPayload({ context, initialTab }));
+            openDeferredPanel(initialTab);
         }),
-        vscode.commands.registerCommand('antigravity-context-monitor.refresh', () => {
+        vscode.commands.registerCommand('anticlaudex.refresh', () => {
             log('Manual refresh triggered');
             statusBar.refreshFromConfig();
             // Revalidate the live connection. An unchanged backend retains its inspected member.
@@ -5141,11 +5322,11 @@ export function activate(context: vscode.ExtensionContext): void {
             restartPolling();
             pollContextUsage(true);
         }),
-        vscode.commands.registerCommand('antigravity-context-monitor.switchLanguage', pickMonitorLanguage),
-        vscode.commands.registerCommand('antigravity-context-monitor.showActivityPanel', () => {
-            showMonitorPanel(makePanelPayload({ context, initialTab: 'gmdata' }));
+        vscode.commands.registerCommand('anticlaudex.switchLanguage', pickMonitorLanguage),
+        vscode.commands.registerCommand('anticlaudex.showActivityPanel', () => {
+            openDeferredPanel('gmdata');
         }),
-        vscode.commands.registerCommand('antigravity-context-monitor.clearToolCatalog', () => {
+        vscode.commands.registerCommand('anticlaudex.clearToolCatalog', () => {
             // Update the module-level lastGMSummary with the patched summary (empty catalog)
             // so makePanelPayload() doesn't serve stale data with the old catalog.
             lastGMSummary = persistClearedToolCatalog(gmTracker, durableGlobalState, durableFileGlobalState);
@@ -5154,12 +5335,66 @@ export function activate(context: vscode.ExtensionContext): void {
                 updateMonitorPanel(makePanelPayload());
             }
         }),
+        vscode.commands.registerCommand('anticlaudex.connectClaudeBridge', async () => {
+            await connectClaudeBridgeInteractive();
+        }),
+        vscode.commands.registerCommand('anticlaudex.configureProviders', async () => {
+            await openProviderConfigWizard();
+        }),
+        vscode.commands.registerCommand('anticlaudex.configureStorage', async () => {
+            await openStorageModeWizard();
+        }),
+        vscode.commands.registerCommand('anticlaudex.markAllAgentsRead', () => {
+            agentActivityTracker.markAllRead();
+            if (typeof statusBar !== 'undefined') {
+                statusBar.setAgentActivityState(agentActivityTracker.getState());
+            }
+        }),
+        vscode.commands.registerCommand('anticlaudex.compactCurrentContext', async (providerArg?: unknown) => {
+            await handleCompactCurrentContext(parseTransferProviderArg(providerArg));
+        }),
+        vscode.commands.registerCommand('anticlaudex.transferContext', async (providerArg?: unknown) => {
+            await handleTransferContext(parseTransferProviderArg(providerArg));
+        }),
         statusBar,
         outputChannel
     );
 
+    if (typeof vscode.window.onDidChangeWindowState === 'function') {
+        context.subscriptions.push(
+            vscode.window.onDidChangeWindowState(state => {
+                if (state.focused) {
+                    const focusedExt = getFocusedExternalProviderTab();
+                    if (focusedExt) { agentActivityTracker.markViewedExternal(focusedExt); }
+                    if (trackedCascadeId) { agentActivityTracker.markViewedAntigravity(trackedCascadeId); }
+                    syncAgentActivityToStatusBar();
+                }
+            }),
+        );
+    }
+    const tabGroupsApi = (vscode.window as unknown as {
+        tabGroups?: {
+            onDidChangeTabs?: (listener: () => void) => vscode.Disposable;
+            onDidChangeTabGroups?: (listener: () => void) => vscode.Disposable;
+        };
+    }).tabGroups;
+    const onTabFocusChanged = () => {
+        if (vscode.window.state?.focused === false) { return; }
+        const focusedExt = getFocusedExternalProviderTab();
+        if (focusedExt) {
+            agentActivityTracker.markViewedExternal(focusedExt);
+            syncAgentActivityToStatusBar();
+        }
+    };
+    if (typeof tabGroupsApi?.onDidChangeTabs === 'function') {
+        context.subscriptions.push(tabGroupsApi.onDidChangeTabs(onTabFocusChanged));
+    }
+    if (typeof tabGroupsApi?.onDidChangeTabGroups === 'function') {
+        context.subscriptions.push(tabGroupsApi.onDidChangeTabGroups(onTabFocusChanged));
+    }
+
     // Start polling
-    const config = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const config = vscode.workspace.getConfiguration('anticlaudex');
     const intervalSec = Math.max(1, config.get<number>('pollingInterval', 5));
     baseIntervalMs = intervalSec * 1000;
     currentIntervalMs = baseIntervalMs;
@@ -5172,7 +5407,28 @@ export function activate(context: vscode.ExtensionContext): void {
     // Apply model internal ID display setting
     setShowModelShortId(config.get<boolean>('showModelInternalId', false));
 
+    // Pre-scan local Claude Code & Codex providers so status bar shows them immediately
+    try {
+        refreshExternalProviders(initialWorkspaceUris, false);
+    } catch { /* non-fatal startup scan */ }
+
     schedulePoll();
+
+    if (!envCustomStatePath && !startupStoragePrefs?.promptHandled && !process.env.VITEST) {
+        const legacyInfo = detectLegacyAntigravityState();
+        if (legacyInfo.exists) {
+            const promptTimer = setTimeout(() => {
+                if (!disposed) {
+                    void promptLegacyStorageChoice(legacyInfo);
+                }
+            }, 1500);
+            context.subscriptions.push({ dispose: () => clearTimeout(promptTimer) });
+        } else {
+            try {
+                writeStoragePrefs({ mode: activeStorageMode, promptHandled: true });
+            } catch { /* non-fatal */ }
+        }
+    }
 
     // Ensure timer and abort controller are cleaned up when extension is disposed
     context.subscriptions.push({
@@ -5195,8 +5451,8 @@ export function activate(context: vscode.ExtensionContext): void {
             if (e.affectsConfiguration('workbench.colorCustomizations')) {
                 statusBar.setStatusBarSurface(undefined, true);
             }
-            if (e.affectsConfiguration('antigravityContextMonitor.pollingInterval')) {
-                const newConfig = vscode.workspace.getConfiguration('antigravityContextMonitor');
+            if (e.affectsConfiguration('anticlaudex.pollingInterval')) {
+                const newConfig = vscode.workspace.getConfiguration('anticlaudex');
                 const newIntervalSec = Math.max(1, newConfig.get<number>('pollingInterval', 5));
                 baseIntervalMs = newIntervalSec * 1000;
                 currentIntervalMs = baseIntervalMs;
@@ -5204,7 +5460,13 @@ export function activate(context: vscode.ExtensionContext): void {
                 restartPolling();
             }
 
-            if (e.affectsConfiguration('antigravityContextMonitor.statusBar') || e.affectsConfiguration('antigravityContextMonitor.showQuotaValue')) {
+            if (e.affectsConfiguration('anticlaudex.providers')) {
+                refreshExternalProviders(getWorkspaceUris(), true);
+                if (isMonitorPanelVisible()) {
+                    updateMonitorPanel(makePanelPayload());
+                }
+            }
+            if (e.affectsConfiguration('anticlaudex.statusBar') || e.affectsConfiguration('anticlaudex.showQuotaValue')) {
                 applyDisplayPrefs();
                 statusBar.refreshFromConfig();
                 if (isMonitorPanelVisible()) {
@@ -5217,8 +5479,8 @@ export function activate(context: vscode.ExtensionContext): void {
                 statusBar.refreshFromConfig();
                 log('Window zoom updated — status bar tooltip re-rendered');
             }
-            if (e.affectsConfiguration('antigravityContextMonitor.showModelInternalId')) {
-                const newConfig = vscode.workspace.getConfiguration('antigravityContextMonitor');
+            if (e.affectsConfiguration('anticlaudex.showModelInternalId')) {
+                const newConfig = vscode.workspace.getConfiguration('anticlaudex');
                 setShowModelShortId(newConfig.get<boolean>('showModelInternalId', false));
                 log('Model internal ID display setting updated');
             }
@@ -5227,9 +5489,9 @@ export function activate(context: vscode.ExtensionContext): void {
             // A mirrored value already equals sharedAppSettings and is ignored below.
             const mirroring = pendingConfigSyncCount > 0;
             const affectsShared = (key: string) => (!mirroring || key === 'showPanelHoverTooltips' || isPanelAppearanceKey(key))
-                && e.affectsConfiguration(`antigravityContextMonitor.${key}`);
-            if (e.affectsConfiguration('antigravityContextMonitor')) {
-                const cfgNow = vscode.workspace.getConfiguration('antigravityContextMonitor', null);
+                && e.affectsConfiguration(`anticlaudex.${key}`);
+            if (e.affectsConfiguration('anticlaudex')) {
+                const cfgNow = vscode.workspace.getConfiguration('anticlaudex', null);
                 const patch: Partial<AppSettings> = {};
                 let anyChanged = false;
                 let orchModeChanged = false;
@@ -5329,8 +5591,16 @@ export function activate(context: vscode.ExtensionContext): void {
                         });
                     }
                     sharedAppSettings = { ...sharedAppSettings, ...patch };
-                    if (durableState) {
-                        void durableState.patchAppSettingsWithReceipt(patch).then(async ({ receipt }) => {
+                    const { sharedPatch: cfgSharedPatch, providerPatch: cfgProviderPatch } = splitAnticlaudexProviderPatch(patch as Record<string, unknown>);
+                    if (!activeStorageEnvOverride && Object.keys(cfgProviderPatch).length > 0) {
+                        try { updateStoredProviderPrefs(cfgProviderPatch); } catch { /* non-fatal */ }
+                    }
+                    const cfgPatchForDurable = activeStorageMode === 'shared' ? (cfgSharedPatch as Partial<AppSettings>) : patch;
+                    if (durableState && (Object.keys(cfgPatchForDurable).length > 0 || planChanged)) {
+                        const writeCfg = Object.keys(cfgPatchForDurable).length > 0
+                            ? durableState.patchAppSettingsWithReceipt(cfgPatchForDurable)
+                            : Promise.resolve({ receipt: { committed: true } as DurableStateCommitReceipt });
+                        void writeCfg.then(async ({ receipt }) => {
                             if (planChanged && durableFileGlobalState) {
                                 await durableFileGlobalState.update('subscriptionPlan', sharedSubscriptionPlan);
                             }
@@ -5431,21 +5701,17 @@ export async function deactivate(): Promise<void> {
         pendingUpdates.push(durableGlobalState.update('gmTrackerState', gmTracker.serialize()));
     }
     persistIdeQuotaRunwaysIfDue(Date.now(), true);
-    if (durableState) {
-        const coordWithShutdown = quotaCapCoordinator as QuotaCapStateCoordinator & {
-            checkpointForShutdown?: (ds: DurableState) => void;
-        };
-        if (typeof coordWithShutdown.checkpointForShutdown === 'function') {
-            coordWithShutdown.checkpointForShutdown(durableState);
-        } else {
-            durableState.updateQuotaCapState(quotaCapCoordinator.estimator.serialize());
+    // Attach rejection handlers before flushing. A failed flush can leave these
+    // promises waiting on a retry timer beyond the host's lifetime.
+    const updates = Promise.allSettled(pendingUpdates);
+    try {
+        if (durableState) { await quotaCapCoordinator.flushForShutdown(durableState); }
+        if ((await updates).some(result => result.status === 'rejected')) {
+            console.error('[IDE] A shutdown telemetry update failed.');
         }
-        await durableState.flush();
-    } else {
-        quotaCapCoordinator.persistIfDirty(durableState);
-    }
-    if (pendingUpdates.length > 0) {
-        await Promise.allSettled(pendingUpdates);
+    } catch {
+        // Never print a storage error containing account data or skip the cleanup below.
+        console.error('[IDE] Shutdown writes not confirmed. Local state may be incomplete.');
     }
     cachedUserInfo = null;
     cachedModelConfigs = [];
@@ -5472,6 +5738,11 @@ export async function deactivate(): Promise<void> {
     lockedMainCascadeId = null;
     lastPublishedObservation = null;
     lastSwarmTopology = null;
+    lastExternalProviders = null;
+    lastAntigravityPoolContexts = null;
+    agentActivityTracker = new AgentActivityTracker();
+    providerAggregator.clearCache();
+    cacheSizeScanner.clearCache();
     windowSelectionState = createWindowSelectionState({ backendEpoch, windowId: 'ide-default' });
     swarmPollScheduler.resetForBackendEpoch();
     swarmMemberInventory.reset();
@@ -5479,6 +5750,7 @@ export async function deactivate(): Promise<void> {
     confirmedDeletedCascadeIds.clear();
     cascadeCompactionBoundaries.clear();
     branchStepPeaks.clear();
+    gmEnhancedCascadeIds.clear();
     knownSubagentCascadeIds.clear();
     previousStepCounts.clear();
     previousTrajectoryIds.clear();
@@ -5493,7 +5765,7 @@ export async function deactivate(): Promise<void> {
 // ─── Display Preferences ──────────────────────────────────────────────────────
 
 function applyDisplayPrefs(): void {
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
     const { statusBarShowQuotaValue } = resolveIdeEffectiveShowQuotaValue();
     syncIdeAppearance();
     statusBar.setCopyRegister(sharedAppSettings.copyRegister);
@@ -5506,6 +5778,8 @@ function applyDisplayPrefs(): void {
         showCacheHit: cfg.get<boolean>('statusBar.showCacheHit', false),
         showSessionCost: cfg.get<boolean>('statusBar.showSessionCost', false),
         showQuotaValue: statusBarShowQuotaValue,
+        showCacheSize: cfg.get<boolean>('statusBar.showCacheSize', true),
+        separateProviderItems: cfg.get<boolean>('statusBar.separateProviderItems', false),
     });
     statusBar.setCurrencyConfig({
         code: sharedAppSettings.displayCurrency,
@@ -5528,6 +5802,80 @@ function applyDisplayPrefs(): void {
  * Push live account-filtered GM telemetry into StatusBarManager.
  * Pass `activeCascadeOverride = null` when idle/no-conversation to fall back to session scope.
  */
+function computeAntigravityPeriodUsage(todayCostFallbackUsd: number): ProviderPeriodUsageSummary {
+    const now = new Date();
+    const fmtDateKey = (d: Date): string =>
+        `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const todayKey = fmtDateKey(now);
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    const weekCutoffKey = fmtDateKey(weekStart);
+    const monthCutoffKey = fmtDateKey(monthStart);
+
+    const today = { tokens: 0, costUsd: 0 };
+    const week = { tokens: 0, costUsd: 0 };
+    const month = { tokens: 0, costUsd: 0 };
+    const total = { tokens: 0, costUsd: 0 };
+
+    if (typeof dailyLedger !== 'undefined' && dailyLedger) {
+        const activeBuckets = dailyLedger.getTodayActive();
+        for (const b of activeBuckets) {
+            today.tokens += (b.totalInputTokens || 0)
+                + (b.totalOutputTokens || 0)
+                + (b.totalThinkingTokens || 0)
+                + (b.totalCacheRead || 0)
+                + (b.totalCacheCreation || 0);
+        }
+        const settled = dailyLedger.getSettledEntries();
+        for (const s of settled) {
+            today.tokens += (s.totalInputTokens || 0)
+                + (s.totalOutputTokens || 0)
+                + (s.totalThinkingTokens || 0)
+                + (s.totalCacheRead || 0)
+                + (s.totalCacheCreation || 0);
+        }
+        const ledgerTotals = dailyLedger.getTodayTotals();
+        today.costUsd = Math.max(todayCostFallbackUsd, ledgerTotals.totalCost || 0);
+    } else {
+        today.costUsd = todayCostFallbackUsd;
+    }
+
+    if (typeof dailyStore !== 'undefined' && dailyStore) {
+        for (const rec of dailyStore.getAllRecords()) {
+            let dayTokens = 0;
+            let dayCost = 0;
+            for (const c of rec.cycles) {
+                dayTokens += computeCycleTokenTotals(c).totalTokens;
+                dayCost += Number.isFinite(c.estimatedCost) ? (c.estimatedCost || 0) : 0;
+            }
+            if (rec.date === todayKey) {
+                if (today.tokens === 0) { today.tokens = dayTokens; }
+                if (today.costUsd === 0) { today.costUsd = dayCost; }
+                continue;
+            }
+            total.tokens += dayTokens;
+            total.costUsd += dayCost;
+            if (rec.date >= weekCutoffKey) {
+                week.tokens += dayTokens;
+                week.costUsd += dayCost;
+            }
+            if (rec.date >= monthCutoffKey) {
+                month.tokens += dayTokens;
+                month.costUsd += dayCost;
+            }
+        }
+    }
+
+    week.tokens += today.tokens;
+    week.costUsd += today.costUsd;
+    month.tokens += today.tokens;
+    month.costUsd += today.costUsd;
+    total.tokens += today.tokens;
+    total.costUsd += today.costUsd;
+
+    return { today, week, month, total };
+}
+
 function syncStatusBarTelemetry(refresh = false, activeCascadeOverride?: string | null): void {
     if (typeof statusBar === 'undefined' || typeof gmTracker === 'undefined') { return; }
     const { statusBarShowQuotaValue } = resolveIdeEffectiveShowQuotaValue();
@@ -5559,6 +5907,7 @@ function syncStatusBarTelemetry(refresh = false, activeCascadeOverride?: string 
         sessionCostUsd: costs.sessionCostUsd > 0 ? costs.sessionCostUsd : null,
         sessionHasUnpriced: costs.sessionHasUnpriced,
     });
+    statusBar.setAntigravityPeriodUsage(computeAntigravityPeriodUsage(costs.todayCostUsd > 0 ? costs.todayCostUsd : 0));
     if (refresh) {
         statusBar.refreshFromConfig();
     }
@@ -5578,6 +5927,64 @@ function updateStatusBarCredits(userInfo: UserStatusInfo | null): void {
 }
 
 /**
+ * Extract the latest measured/estimated context window from raw `GetCascadeTrajectoryGeneratorMetadata`
+ * records (matching Antigravity Panel's `latestWindow()` fallback across both `chatModel.usage`
+ * and `chatModel.chatStartMetadata.contextWindowMetadata.estimatedTokensUsed`).
+ */
+export function extractLatestGeneratorWindow(metadata: readonly unknown[] | null | undefined): {
+    usedTokens: number;
+    maxContextTokens: number;
+    model: string;
+} | null {
+    if (!Array.isArray(metadata) || metadata.length === 0) { return null; }
+    const toNum = (v: unknown): number => {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) { return Math.round(v); }
+        if (typeof v === 'string' && v.trim()) {
+            const parsed = Number(v);
+            if (Number.isFinite(parsed) && parsed > 0) { return Math.round(parsed); }
+        }
+        return 0;
+    };
+    for (let i = metadata.length - 1; i >= 0; i--) {
+        const entry = metadata[i];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) { continue; }
+        const gm = entry as Record<string, unknown>;
+        const cm = (gm.chatModel && typeof gm.chatModel === 'object' && !Array.isArray(gm.chatModel))
+            ? gm.chatModel as Record<string, unknown>
+            : null;
+        if (!cm) { continue; }
+        const csm = (cm.chatStartMetadata && typeof cm.chatStartMetadata === 'object' && !Array.isArray(cm.chatStartMetadata))
+            ? cm.chatStartMetadata as Record<string, unknown>
+            : null;
+        const cwm = (csm?.contextWindowMetadata && typeof csm.contextWindowMetadata === 'object' && !Array.isArray(csm.contextWindowMetadata))
+            ? csm.contextWindowMetadata as Record<string, unknown>
+            : null;
+        const plannerCfg = (gm.plannerConfig && typeof gm.plannerConfig === 'object' && !Array.isArray(gm.plannerConfig))
+            ? gm.plannerConfig as Record<string, unknown>
+            : null;
+        const usageRec = (cm.usage && typeof cm.usage === 'object' && !Array.isArray(cm.usage))
+            ? cm.usage as Record<string, unknown>
+            : null;
+
+        const estUsed = toNum(cwm?.estimatedTokensUsed);
+        const promptUsed = toNum(usageRec?.inputTokens)
+            + toNum(usageRec?.cacheReadTokens)
+            + toNum(usageRec?.cacheCreationTokens);
+        const outUsed = toNum(usageRec?.outputTokens)
+            || (toNum(usageRec?.thinkingOutputTokens) + toNum(usageRec?.responseOutputTokens));
+        const usedTokens = Math.max(estUsed, promptUsed + outUsed);
+        const maxContextTokens = toNum(cwm?.maxContextTokens) || toNum(plannerCfg?.truncationThresholdTokens);
+        if (usedTokens <= 0) { continue; }
+        const model = (typeof cm.model === 'string' && cm.model.trim())
+            || (typeof cm.responseModel === 'string' && cm.responseModel.trim())
+            || (typeof usageRec?.model === 'string' && usageRec.model.trim())
+            || '';
+        return { usedTokens, maxContextTokens, model };
+    }
+    return null;
+}
+
+/**
  * Extract the latest GM contextTokensUsed for a given cascade from a GMSummary via the
  * shared rewind/compaction-safe `getLatestGMContextUsedForCascade` selector.
  */
@@ -5593,7 +6000,11 @@ function getLatestGMContextUsed(summary: GMSummary, cascadeId: string): number {
 /** Fill missing provider usage with the GM pre-request context estimate. */
 export function applyGMContextToUsage(usage: ContextUsage, gmContextUsed: number): boolean {
     if (usage.postCompactionPending || usage.lastModelUsage || !Number.isSafeInteger(gmContextUsed)
-        || gmContextUsed <= 0 || gmContextUsed === usage.contextUsed) { return false; }
+        || gmContextUsed <= 0) { return false; }
+    if (usage.cascadeId) {
+        gmEnhancedCascadeIds.add(usage.cascadeId);
+    }
+    if (gmContextUsed === usage.contextUsed) { return false; }
     usage.contextUsed = gmContextUsed;
     // The source field is estimatedTokensUsed, not a measured provider token count.
     usage.isEstimated = true;
@@ -5695,6 +6106,790 @@ async function fetchAllTrajectoriesViaPollCache(
     );
 }
 
+async function connectClaudeBridgeInteractive(): Promise<void> {
+    const claudeHomeDir = sharedAppSettings.claudeHomeDir || undefined;
+    let res = setupClaudeStatuslineBridge({ claudeHomeDir });
+    if (!res.ok && res.conflict) {
+        const replaceBtn = tBi('Replace & Save Backup', '备份并替换');
+        const choice = await vscode.window.showWarningMessage(
+            tBi(
+                '~/.claude/settings.json already has a custom statusLine command. Replace it with Anticlaudex bridge (original config will be backed up)?',
+                '~/.claude/settings.json 中已有自定义 statusLine。是否备份原配置并替换为 Anticlaudex 桥接？',
+            ),
+            replaceBtn,
+            tBi('Cancel', '取消'),
+        );
+        if (choice !== replaceBtn) { return; }
+        res = setupClaudeStatuslineBridge({ claudeHomeDir, force: true });
+    }
+    if (res.ok) {
+        refreshExternalProviders(getWorkspaceUris(), true);
+        if (isMonitorPanelVisible()) {
+            updateMonitorPanel(makePanelPayload());
+        }
+        void vscode.window.showInformationMessage(tBi(res.messageEn, res.messageZh));
+    } else {
+        void vscode.window.showErrorMessage(tBi(res.messageEn, res.messageZh));
+    }
+}
+
+async function promptLegacyStorageChoice(
+    legacyInfo: ReturnType<typeof detectLegacyAntigravityState>,
+): Promise<void> {
+    if (typeof vscode.window?.showInformationMessage !== 'function') { return; }
+    const copyBtn = tBi('Copy & Reload', '复制并重载');
+    const shareBtn = tBi('Share DB', '共享库');
+    const freshBtn = tBi('Fresh', '全新');
+    const sizeMb = (legacyInfo.sizeBytes / (1024 * 1024)).toFixed(1);
+    const choice = await vscode.window.showInformationMessage(
+        tBi(
+            `Anticlaudex: Found Antigravity Context Monitor DB (${sizeMb} MB). Copy to own folder, share DB safely, or start fresh?`,
+            `Anticlaudex：发现 Antigravity Context Monitor 数据库 (${sizeMb} MB)。复制到独立目录、安全共享还是全新开始？`,
+        ),
+        copyBtn,
+        shareBtn,
+        freshBtn,
+    );
+    if (!choice) { return; }
+    if (choice === copyBtn) {
+        const res = copyLegacyStateToAnticlaudex(legacyInfo.legacyDataDir, resolveAnticlaudexDataDir());
+        if (!res.ok) {
+            void vscode.window.showErrorMessage(`Copy failed: ${res.error || 'Unknown error'}`);
+            return;
+        }
+        writeStoragePrefs({ mode: 'isolated', promptHandled: true, providerPrefs: getCurrentProviderPrefsSnapshot() });
+        void vscode.commands.executeCommand('workbench.action.reloadWindow');
+        return;
+    }
+    if (choice === shareBtn) {
+        writeStoragePrefs({ mode: 'shared', promptHandled: true, providerPrefs: getCurrentProviderPrefsSnapshot() });
+        void vscode.commands.executeCommand('workbench.action.reloadWindow');
+        return;
+    }
+    if (choice === freshBtn) {
+        writeStoragePrefs({ mode: 'isolated', promptHandled: true, providerPrefs: getCurrentProviderPrefsSnapshot() });
+    }
+}
+
+function getCurrentProviderPrefsSnapshot() {
+    return {
+        enableClaudeCode: sharedAppSettings.enableClaudeCode !== false,
+        enableCodex: sharedAppSettings.enableCodex !== false,
+        claudeHomeDir: sharedAppSettings.claudeHomeDir ?? '',
+        codexHomeDir: sharedAppSettings.codexHomeDir ?? '',
+        dashboardProviderFilter: sharedAppSettings.dashboardProviderFilter ?? 'all',
+    };
+}
+
+async function openStorageModeWizard(): Promise<void> {
+    if (typeof vscode.window?.showQuickPick !== 'function') { return; }
+    if (activeStorageEnvOverride) {
+        void vscode.window.showInformationMessage('Storage path is overridden by ANTIGRAVITY_CONTEXT_MONITOR_STATE_PATH.');
+        return;
+    }
+    const legacy = detectLegacyAntigravityState();
+    const ownDir = resolveAnticlaudexDataDir();
+    type StorageAction = 'copy_isolated' | 'isolated_fresh' | 'shared';
+    const items: Array<vscode.QuickPickItem & { actionId: StorageAction }> = [];
+    if (legacy.exists) {
+        items.push({
+            actionId: 'copy_isolated',
+            label: `$(copy) ${tBi('Isolated Own Folder — Copy Existing Antigravity Context Monitor History', '独立目录 — 复制现有 Antigravity Context Monitor 历史')}`,
+            description: activeStorageMode === 'isolated' ? `${ownDir} (Current)` : ownDir,
+            detail: tBi('Copies state-v1.json & shards into Anticlaudex folder. Original extension remains untouched.', '复制历史到 Anticlaudex 专属目录，不影响原扩展数据。'),
+        });
+    }
+    items.push({
+        actionId: 'isolated_fresh',
+        label: `$(folder) ${tBi('Isolated Own Folder (Anticlaudex Only)', '独立专属目录（仅 Anticlaudex）')}`,
+        description: activeStorageMode === 'isolated' ? `${ownDir} (Active)` : ownDir,
+        detail: tBi('Stores Anticlaudex state-v1.json separately from Antigravity Context Monitor.', '独立存储 state-v1.json，与原扩展完全隔离。'),
+    });
+    if (legacy.exists) {
+        items.push({
+            actionId: 'shared',
+            label: `$(database) ${tBi('Work Alongside — Share Antigravity Context Monitor DB', '共存模式 — 安全共享 Antigravity Context Monitor 数据库')}`,
+            description: activeStorageMode === 'shared' ? `${legacy.legacyDataDir} (Active)` : legacy.legacyDataDir,
+            detail: tBi('Reads/writes Antigravity history in shared DB; keeps Claude Code & Codex settings/telemetry strictly separate.', '共享 Antigravity 历史；Claude Code 与 Codex 数据/配置绝不写入共享库。'),
+        });
+    }
+    const picked = await vscode.window.showQuickPick(items, {
+        title: 'Anticlaudex — Data Storage Mode',
+        placeHolder: tBi(`Current: ${activeStorageMode === 'shared' ? legacy.legacyDataDir : ownDir}`, `当前：${activeStorageMode === 'shared' ? legacy.legacyDataDir : ownDir}`),
+    });
+    if (!picked) { return; }
+
+    if (picked.actionId === 'copy_isolated') {
+        const res = copyLegacyStateToAnticlaudex(legacy.legacyDataDir, ownDir);
+        if (!res.ok) {
+            void vscode.window.showErrorMessage(`Copy failed: ${res.error || 'Unknown error'}`);
+            return;
+        }
+        writeStoragePrefs({ mode: 'isolated', promptHandled: true, providerPrefs: getCurrentProviderPrefsSnapshot() });
+        const reload = tBi('Reload Window', '立即重载窗口');
+        const btn = await vscode.window.showInformationMessage(
+            tBi(`Copied ${(res.copiedBytes / (1024 * 1024)).toFixed(1)} MB to ${ownDir}. Reload window to activate.`, `已复制 ${(res.copiedBytes / (1024 * 1024)).toFixed(1)} MB 至独立目录，请重载窗口生效。`),
+            reload,
+        );
+        if (btn === reload) {
+            void vscode.commands.executeCommand('workbench.action.reloadWindow');
+        }
+        return;
+    }
+
+    const nextMode: StateStorageMode = picked.actionId === 'shared' ? 'shared' : 'isolated';
+    writeStoragePrefs({ mode: nextMode, promptHandled: true, providerPrefs: getCurrentProviderPrefsSnapshot() });
+    if (nextMode !== activeStorageMode) {
+        const reload = tBi('Reload Window', '立即重载窗口');
+        const btn = await vscode.window.showInformationMessage(
+            tBi(`Storage mode switched to ${nextMode}. Reload window to switch database cleanly.`, `已切换至 ${nextMode} 模式，请重载窗口以切换数据库。`),
+            reload,
+        );
+        if (btn === reload) {
+            void vscode.commands.executeCommand('workbench.action.reloadWindow');
+        }
+    }
+}
+
+async function openProviderConfigWizard(): Promise<void> {
+    if (typeof vscode.window?.showQuickPick !== 'function') { return; }
+    const claudeEnabled = sharedAppSettings.enableClaudeCode !== false;
+    const codexEnabled = sharedAppSettings.enableCodex !== false;
+    const claudeHomeDir = sharedAppSettings.claudeHomeDir || '';
+    const codexHomeDir = sharedAppSettings.codexHomeDir || '';
+    const bridgeStatus = inspectClaudeBridgeStatus({ claudeHomeDir: claudeHomeDir || undefined });
+
+    const compactWindowTokens = vscode.workspace.getConfiguration('anticlaudex').get<number>('providers.claudeCompactWindow', 0);
+    const compactLabel = compactWindowTokens >= 50_000
+        ? `${Math.round(compactWindowTokens / 1000)}k`
+        : 'Auto (Claude settings)';
+    type WizardActionId = 'connectBridge' | 'removeBridge' | 'setCompactWindow' | 'toggleClaude' | 'toggleCodex' | 'browseClaude' | 'browseCodex' | 'configureStorage' | 'openSettings';
+    const items: Array<vscode.QuickPickItem & { actionId: WizardActionId }> = [
+        bridgeStatus.state === 'connected'
+            ? {
+                actionId: 'removeBridge',
+                label: `$(pass-filled) ${tBi('Claude Code statusLine Bridge Connected — Disconnect?', 'Claude Code statusLine 桥接已连接 — 点击断开')}`,
+                description: '~/.claude/settings.json',
+                detail: tBi('Removes Anticlaudex bridge and restores any backed-up statusLine.', '移除桥接并恢复原有备份的 statusLine 配置。'),
+            }
+            : {
+                actionId: 'connectBridge',
+                label: `$(plug) ${tBi('Connect Claude Code Live 5h/7d Bridge', '一键连接 Claude Code 实时 5h/7d 桥接')}`,
+                description: bridgeStatus.state === 'custom_existing' ? tBi('Replaces custom statusLine (with backup)', '将备份并替换现有 statusLine') : '~/.claude/settings.json',
+                detail: tBi('Required for live 5h & 7d Claude Code quota tracking without touching OAuth credentials.', '无需触碰 OAuth 凭据，即可在状态栏与面板实时显示 Claude 5h/7d 配额。'),
+            },
+        {
+            actionId: 'setCompactWindow',
+            label: `$(fold) ${tBi('Claude Code Auto-Compact Limit', 'Claude Code 自动压缩上下文阈值')}: ${compactLabel}`,
+            description: 'anticlaudex.providers.claudeCompactWindow',
+            detail: tBi('Set compact window denominator (Auto, 256k, 512k, 1M) for Claude Code status bar.', '设置 Claude Code 状态栏上下文百分比与分母（自动 / 256k / 512k / 1M）。'),
+        },
+        {
+            actionId: 'toggleClaude',
+            label: `${claudeEnabled ? '$(check)' : '$(circle-slash)'} ${tBi('Claude Code Monitoring', 'Claude Code 监控')}: ${claudeEnabled ? tBi('Enabled', '已启用') : tBi('Disabled', '已禁用')}`,
+            description: claudeHomeDir || '~/.claude',
+        },
+        {
+            actionId: 'toggleCodex',
+            label: `${codexEnabled ? '$(check)' : '$(circle-slash)'} ${tBi('ChatGPT / Codex Monitoring', 'ChatGPT / Codex 监控')}: ${codexEnabled ? tBi('Enabled', '已启用') : tBi('Disabled', '已禁用')}`,
+            description: codexHomeDir || '~/.codex',
+        },
+        {
+            actionId: 'browseClaude',
+            label: `$(folder-opened) ${tBi('Choose Custom ~/.claude Folder…', '选择自定义 ~/.claude 目录…')}`,
+            description: claudeHomeDir || 'Default (~/.claude)',
+        },
+        {
+            actionId: 'browseCodex',
+            label: `$(folder-opened) ${tBi('Choose Custom ~/.codex Folder…', '选择自定义 ~/.codex 目录…')}`,
+            description: codexHomeDir || 'Default (~/.codex)',
+        },
+        {
+            actionId: 'configureStorage',
+            label: `$(database) ${tBi('Data Storage Mode (Isolated / Copy / Share Legacy DB)…', '数据存储模式（独立 / 复制 / 共享旧库）…')}`,
+            description: activeStorageMode === 'shared' ? 'Shared (Antigravity Context Monitor)' : `Isolated (${resolveAnticlaudexDataDir()})`,
+        },
+        {
+            actionId: 'openSettings',
+            label: `$(settings-gear) ${tBi('Open Anticlaudex Dashboard Settings', '打开 Anticlaudex 设置面板')}`,
+        },
+    ];
+
+    const picked = await vscode.window.showQuickPick(items, {
+        title: 'Anticlaudex — Claude Code & Codex Setup',
+        placeHolder: tBi('Select an action to configure Claude Code or Codex telemetry', '选择操作以配置 Claude Code 或 Codex 监控'),
+    });
+    if (!picked) { return; }
+
+    switch (picked.actionId) {
+        case 'connectBridge':
+            await connectClaudeBridgeInteractive();
+            break;
+        case 'removeBridge': {
+            const rem = removeClaudeStatuslineBridge({ claudeHomeDir: claudeHomeDir || undefined });
+            refreshExternalProviders(getWorkspaceUris(), true);
+            if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+            void vscode.window.showInformationMessage(tBi(rem.messageEn, rem.messageZh));
+            break;
+        }
+        case 'setCompactWindow': {
+            const presetPick = await vscode.window.showQuickPick([
+                { label: 'Auto (Claude Code config / full model limit)', value: 0 },
+                { label: '256k (256,000 tokens)', value: 256_000 },
+                { label: '512k (512,000 tokens)', value: 512_000 },
+                { label: '1M (1,000,000 tokens)', value: 1_000_000 },
+            ], {
+                title: 'Claude Code Auto-Compact Limit',
+                placeHolder: 'Choose compact threshold for Claude Code status bar context counter',
+            });
+            if (presetPick) {
+                await vscode.workspace.getConfiguration('anticlaudex').update(
+                    'providers.claudeCompactWindow',
+                    presetPick.value,
+                    vscode.ConfigurationTarget.Global,
+                );
+                refreshExternalProviders(getWorkspaceUris(), true);
+                if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+            }
+            break;
+        }
+        case 'toggleClaude':
+            await updateSharedAppSetting('enableClaudeCode', !claudeEnabled);
+            if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+            break;
+        case 'toggleCodex':
+            await updateSharedAppSetting('enableCodex', !codexEnabled);
+            if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+            break;
+        case 'browseClaude':
+        case 'browseCodex': {
+            if (typeof vscode.window?.showOpenDialog === 'function') {
+                const folders = await vscode.window.showOpenDialog({
+                    canSelectFiles: false,
+                    canSelectFolders: true,
+                    canSelectMany: false,
+                    openLabel: picked.actionId === 'browseCodex' ? 'Select .codex folder' : 'Select .claude folder',
+                });
+                const chosen = folders && folders[0]?.fsPath ? folders[0].fsPath : '';
+                if (chosen) {
+                    const key = picked.actionId === 'browseCodex' ? 'codexHomeDir' : 'claudeHomeDir';
+                    await updateSharedAppSetting(key, chosen);
+                    if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+                }
+            }
+            break;
+        }
+        case 'configureStorage':
+            await openStorageModeWizard();
+            break;
+        case 'openSettings':
+            showMonitorPanel(makePanelPayload({ context: extensionContext ?? undefined, initialTab: 'settings' }));
+            break;
+    }
+}
+
+function collectOpenEditorRelPaths(workspacePath: string): string[] {
+    const out: string[] = [];
+    const normWs = workspacePath ? workspacePath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : '';
+    try {
+        for (const ed of vscode.window.visibleTextEditors ?? []) {
+            const fsPath = ed.document?.uri?.fsPath;
+            if (!fsPath || ed.document.uri.scheme !== 'file') { continue; }
+            const norm = fsPath.replace(/\\/g, '/');
+            if (normWs && norm.toLowerCase().startsWith(normWs + '/')) {
+                out.push(norm.slice(normWs.length + 1));
+            } else {
+                out.push(norm);
+            }
+        }
+    } catch {
+        // ignore in headless tests
+    }
+    return [...new Set(out)].slice(0, 8);
+}
+
+async function tryExecuteFirstAvailableCommand(commandIds: readonly string[]): Promise<string | null> {
+    try {
+        const all = new Set(await vscode.commands.getCommands(true));
+        for (const cmd of commandIds) {
+            if (all.has(cmd)) {
+                await vscode.commands.executeCommand(cmd);
+                return cmd;
+            }
+        }
+    } catch {
+        // fallback below
+    }
+    return null;
+}
+
+function parseTransferProviderArg(arg: unknown): TransferProviderId | undefined {
+    const val = Array.isArray(arg) ? arg[0] : arg;
+    if (val === 'antigravity' || val === 'codex' || val === 'claude-code') {
+        return val;
+    }
+    return undefined;
+}
+
+function buildTransferSourceForProvider(provider: TransferProviderId): TransferSourceContext {
+    const wsPath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
+    const openEditors = collectOpenEditorRelPaths(wsPath);
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
+
+    if (provider === 'claude-code') {
+        const claudeHome = cfg.get<string>('providers.claudeHomeDir', sharedAppSettings.claudeHomeDir ?? '');
+        const roots = resolveProviderBaseDirs('.claude', { overrideDir: claudeHome || undefined });
+        const sess = lastExternalProviders?.claudeCode?.activeSession ?? null;
+        const jsonlPath = sess ? findClaudeSessionJsonlPath(roots, sess.sessionId) : null;
+        return extractClaudeTransferContext({ session: sess, jsonlPath, openEditorFiles: openEditors });
+    }
+    if (provider === 'codex') {
+        const codexHome = cfg.get<string>('providers.codexHomeDir', sharedAppSettings.codexHomeDir ?? '');
+        const roots = resolveProviderBaseDirs('.codex', { overrideDir: codexHome || undefined });
+        const sess = lastExternalProviders?.codex?.activeSession ?? null;
+        const jsonlPath = sess ? findCodexSessionJsonlPath(roots, sess.sessionId) : null;
+        return extractCodexTransferContext({ session: sess, jsonlPath, openEditorFiles: openEditors });
+    }
+    return extractAntigravityTransferContext({
+        usage: currentUsage,
+        breakdown: lastContextBreakdown,
+        workspacePath: wsPath,
+        openEditorFiles: openEditors,
+        antigravityRoots: [path.join(os.homedir(), '.gemini', 'antigravity')],
+    });
+}
+
+async function handleCompactCurrentContext(explicitProvider?: TransferProviderId): Promise<void> {
+    let targetProvider: TransferProviderId | 'handoff' | undefined = explicitProvider;
+    const focusedExt = getFocusedExternalProviderTab();
+    const defaultTarget: TransferProviderId = explicitProvider ?? focusedExt ?? 'antigravity';
+
+    if (!targetProvider) {
+        const order: TransferProviderId[] = [
+            defaultTarget,
+            ...(['antigravity', 'codex', 'claude-code'] as const).filter(p => p !== defaultTarget),
+        ];
+
+        const fmtUsageHint = (p: TransferProviderId): string => {
+            if (p === 'antigravity' && currentUsage && currentUsage.contextUsed > 0 && currentUsage.contextLimit > 0) {
+                return `${Math.round(currentUsage.contextUsed / 1000)}k / ${Math.round(currentUsage.contextLimit / 1000)}k`;
+            }
+            if (p === 'codex' && lastExternalProviders?.codex?.activeSession) {
+                const s = lastExternalProviders.codex.activeSession;
+                return `${Math.round(s.usedTokens / 1000)}k / ${Math.round(s.limitTokens / 1000)}k`;
+            }
+            if (p === 'claude-code' && lastExternalProviders?.claudeCode?.activeSession) {
+                const s = lastExternalProviders.claudeCode.activeSession;
+                return `${Math.round(s.usedTokens / 1000)}k / ${Math.round(s.limitTokens / 1000)}k`;
+            }
+            return '';
+        };
+
+        const items: Array<vscode.QuickPickItem & { target: TransferProviderId | 'handoff' }> = [
+            ...order.map(p => ({
+                target: p as TransferProviderId,
+                label: `$(fold) ${tBi(`Compact ${providerDisplayName(p)}`, `压缩 ${providerDisplayName(p)} 上下文`)}`,
+                description: fmtUsageHint(p),
+                detail: p === 'antigravity'
+                    ? tBi('Copies /compact to clipboard — paste (Ctrl+V → Enter) in Antigravity chat.', '复制 /compact 到剪贴板，在 Antigravity 对话框按 Ctrl+V → Enter 即可压缩。')
+                    : (p === 'claude-code'
+                        ? tBi('Copies /compact and focuses Claude Code input — press Ctrl+V → Enter.', '复制 /compact 并聚焦 Claude Code 输入框，按 Ctrl+V → Enter 即可压缩。')
+                        : tBi('Copies /compact and opens Codex — press Ctrl+V → Enter.', '复制 /compact 并打开 Codex，按 Ctrl+V → Enter 即可压缩。')),
+            })),
+            {
+                target: 'handoff',
+                label: `$(copy) ${tBi('Copy Continuation Handoff Brief (Zero-Loss Fresh Chat)', '复制交接摘要（无损开启新对话）')}`,
+                detail: tBi('Copies recent prompts, progress, and touched files from the active AI so you can start a fresh session.', '从当前活跃 AI 提取近期请求、进展和修改文件，方便无损开启新会话。'),
+            },
+        ];
+
+        const picked = await vscode.window.showQuickPick(items, {
+            title: tBi('Anticlaudex · Compact Current Context', 'Anticlaudex · 压缩当前上下文'),
+            placeHolder: tBi('Select which AI conversation to compact', '选择要压缩的 AI 会话'),
+        });
+        if (!picked) { return; }
+        targetProvider = picked.target;
+    }
+
+    if (targetProvider === 'handoff') {
+        const source = buildTransferSourceForProvider(defaultTarget);
+        const brief = buildCrossAiTransferPrompt({ source, targetProvider: defaultTarget });
+        await vscode.env.clipboard.writeText(brief);
+        const btn = await vscode.window.showInformationMessage(
+            tBi('Continuation handoff brief copied to clipboard.', '交接摘要已复制到剪贴板。'),
+            tBi('Preview Brief', '预览摘要'),
+        );
+        if (btn) {
+            const doc = await vscode.workspace.openTextDocument({ content: brief, language: 'markdown' });
+            await vscode.window.showTextDocument(doc, { preview: true });
+        }
+        return;
+    }
+
+    await vscode.env.clipboard.writeText('/compact');
+    if (targetProvider === 'claude-code') {
+        await tryExecuteFirstAvailableCommand(['claude-vscode.focus', 'claude-vscode.editor.openLast', 'claude-vscode.editor.open']);
+    } else if (targetProvider === 'codex') {
+        await tryExecuteFirstAvailableCommand(['chatgpt.openSidebar', 'chatgpt.newCodexPanel']);
+    }
+
+    const transferBtn = tBi('Transfer to Another AI', '转移到其他 AI');
+    const handoffBtn = tBi('Copy Handoff Brief', '复制交接摘要');
+    const action = await vscode.window.showInformationMessage(
+        tBi(
+            `Copied "/compact" for ${providerDisplayName(targetProvider)} — press Ctrl+V → Enter in chat.`,
+            `已复制 "/compact"（${providerDisplayName(targetProvider)}）— 在对话框按 Ctrl+V → Enter 即可执行。`,
+        ),
+        handoffBtn,
+        transferBtn,
+    );
+    if (action === handoffBtn) {
+        const source = buildTransferSourceForProvider(targetProvider);
+        const brief = buildCrossAiTransferPrompt({ source, targetProvider });
+        await vscode.env.clipboard.writeText(brief);
+        const doc = await vscode.workspace.openTextDocument({ content: brief, language: 'markdown' });
+        await vscode.window.showTextDocument(doc, { preview: true });
+    } else if (action === transferBtn) {
+        await handleTransferContext(targetProvider);
+    }
+}
+
+async function handleTransferContext(explicitSource?: TransferProviderId): Promise<void> {
+    let sourceProvider: TransferProviderId | undefined = explicitSource;
+
+    if (!sourceProvider) {
+        const focusedExt = getFocusedExternalProviderTab();
+        const defaultSource: TransferProviderId = focusedExt ?? 'antigravity';
+        const order: TransferProviderId[] = [
+            defaultSource,
+            ...(['antigravity', 'codex', 'claude-code'] as const).filter(p => p !== defaultSource),
+        ];
+
+        const describeSource = (p: TransferProviderId): string => {
+            if (p === 'antigravity') {
+                return currentUsage?.title
+                    ? `${currentUsage.title}${currentUsage.contextUsed > 0 ? ` (${Math.round(currentUsage.contextUsed / 1000)}k)` : ''}`
+                    : tBi('Active Antigravity conversation', '当前 Antigravity 会话');
+            }
+            if (p === 'codex') {
+                const s = lastExternalProviders?.codex?.activeSession;
+                return s ? `${s.title} (${Math.round(s.usedTokens / 1000)}k)` : tBi('Latest Codex session', '最近 Codex 会话');
+            }
+            const s = lastExternalProviders?.claudeCode?.activeSession;
+            return s ? `${s.title} (${Math.round(s.usedTokens / 1000)}k)` : tBi('Latest Claude Code session', '最近 Claude Code 会话');
+        };
+
+        const sourcePick = await vscode.window.showQuickPick(
+            order.map(p => ({
+                provider: p,
+                label: `$(export) ${tBi(`From ${providerDisplayName(p)}`, `从 ${providerDisplayName(p)} 导出`)}`,
+                description: describeSource(p),
+            })),
+            {
+                title: tBi('Transfer Chat Context (Step 1/2: Source AI)', '跨 AI 转移对话（第 1/2 步：来源 AI）'),
+                placeHolder: tBi('Select which AI conversation to transfer from', '选择要导出上下文的来源 AI'),
+            },
+        );
+        if (!sourcePick) { return; }
+        sourceProvider = sourcePick.provider;
+    }
+
+    const targets = (['antigravity', 'codex', 'claude-code'] as const).filter(p => p !== sourceProvider);
+    const targetPick = await vscode.window.showQuickPick(
+        targets.map(p => ({
+            provider: p,
+            label: `$(arrow-right) ${tBi(`To ${providerDisplayName(p)}`, `转移到 ${providerDisplayName(p)}`)}`,
+            detail: p === 'codex'
+                ? tBi('Copies transfer brief to clipboard and opens a new Codex Agent panel.', '复制交接摘要到剪贴板并打开新的 Codex 面板。')
+                : (p === 'claude-code'
+                    ? tBi('Copies transfer brief to clipboard and opens a new Claude Code session.', '复制交接摘要到剪贴板并打开新的 Claude Code 会话。')
+                    : tBi('Copies transfer brief to clipboard ready to paste into a new Antigravity chat.', '复制交接摘要到剪贴板，可直接粘贴到新的 Antigravity 对话。')),
+        })),
+        {
+            title: explicitSource
+                ? tBi(`Transfer from ${providerDisplayName(sourceProvider)}`, `从 ${providerDisplayName(sourceProvider)} 转移上下文`)
+                : tBi('Transfer Chat Context (Step 2/2: Target AI)', '跨 AI 转移对话（第 2/2 步：目标 AI）'),
+            placeHolder: tBi(`Transfer from ${providerDisplayName(sourceProvider)} to…`, `将 ${providerDisplayName(sourceProvider)} 上下文转移至…`),
+        },
+    );
+    if (!targetPick) { return; }
+
+    const sourceCtx = buildTransferSourceForProvider(sourceProvider);
+    const brief = buildCrossAiTransferPrompt({
+        source: sourceCtx,
+        targetProvider: targetPick.provider,
+    });
+    await vscode.env.clipboard.writeText(brief);
+
+    if (targetPick.provider === 'claude-code') {
+        await tryExecuteFirstAvailableCommand(['claude-vscode.newConversation', 'claude-vscode.editor.open']);
+        await tryExecuteFirstAvailableCommand(['claude-vscode.focus']);
+    } else if (targetPick.provider === 'codex') {
+        await tryExecuteFirstAvailableCommand(['chatgpt.newCodexPanel', 'chatgpt.newChat', 'chatgpt.openSidebar']);
+    }
+
+    const extractedParts: string[] = [];
+    if (sourceCtx.checkpointSummary) { extractedParts.push('summary'); }
+    if (sourceCtx.recentUserPrompts.length > 0) { extractedParts.push(`${sourceCtx.recentUserPrompts.length} prompts`); }
+    if (sourceCtx.latestAssistantSummaries.length > 0) { extractedParts.push(`${sourceCtx.latestAssistantSummaries.length} replies`); }
+    if (sourceCtx.touchedFiles.length > 0) { extractedParts.push(`${sourceCtx.touchedFiles.length} files`); }
+    const detailSuffix = extractedParts.length > 0 ? ` (${extractedParts.join(', ')})` : '';
+
+    const previewBtn = await vscode.window.showInformationMessage(
+        tBi(
+            `Context brief copied (${providerDisplayName(sourceProvider)} → ${providerDisplayName(targetPick.provider)})${detailSuffix}. Press Ctrl+V in target chat to continue.`,
+            `已复制上下文交接摘要（${providerDisplayName(sourceProvider)} → ${providerDisplayName(targetPick.provider)}）${detailSuffix}。在目标对话框按 Ctrl+V 继续。`,
+        ),
+        tBi('Preview Brief', '预览摘要'),
+    );
+    if (previewBtn) {
+        const doc = await vscode.workspace.openTextDocument({ content: brief, language: 'markdown' });
+        await vscode.window.showTextDocument(doc, { preview: true });
+    }
+}
+
+function getFocusedExternalProviderTab(): 'claude-code' | 'codex' | null {
+    try {
+        const tg = (vscode.window as unknown as {
+            tabGroups?: {
+                activeTabGroup?: {
+                    activeTab?: { label?: string; input?: { viewType?: string } };
+                };
+            };
+        }).tabGroups;
+        const activeTab = tg?.activeTabGroup?.activeTab;
+        if (!activeTab) { return null; }
+        const viewType = typeof activeTab.input?.viewType === 'string' ? activeTab.input.viewType : undefined;
+        return classifyTabAsExternalProvider(activeTab.label, viewType);
+    } catch {
+        return null;
+    }
+}
+
+function computeAntigravityPoolContexts(
+    active: ContextUsage | null,
+    allUsages: readonly ContextUsage[],
+    activeObs: PublishedMonitorObservation | null,
+    previous: AntigravityPoolContexts | null = lastAntigravityPoolContexts,
+    knownTrajectoryIds?: ReadonlySet<string>,
+): AntigravityPoolContexts {
+    const toDisplay = (u: ContextUsage, useObs: boolean): PoolContextDisplay | null => {
+        const resolvedModel = u.lastModelUsage?.model || u.model;
+        const activePool = u.model ? getQuotaPoolKey(resolveModelId(u.model) || u.model) : undefined;
+        const resolvedPool = resolvedModel ? getQuotaPoolKey(resolveModelId(resolvedModel) || resolvedModel) : undefined;
+        const displayModelName = u.lastModelUsage?.model && activePool && resolvedPool && activePool !== resolvedPool
+            ? normalizeModelDisplayName(resolvedModel)
+            : (u.modelDisplayName || normalizeModelDisplayName(u.model));
+        if (useObs && activeObs && !activeObs.isIncomplete && activeObs.usedTokens !== null && activeObs.primaryLimit !== null && activeObs.primaryLimit > 0) {
+            return {
+                usedTokens: activeObs.usedTokens,
+                limitTokens: activeObs.primaryLimit,
+                usagePercent: activeObs.primaryPctRaw ?? activeObs.primaryPct ?? (activeObs.usedTokens / activeObs.primaryLimit) * 100,
+                isOverflow: activeObs.isOverflow,
+                hasGaps: false,
+                modelDisplayName: displayModelName,
+                title: u.title,
+                cascadeId: u.cascadeId,
+            };
+        }
+        let limit = u.contextLimit;
+        if (resolvedModel) {
+            const limits = resolveModelContextLimits(resolvedModel);
+            const known = sharedAppSettings.contextPctBasis === 'native'
+                ? (limits.nativeLimit ?? limits.compactionLimit ?? getContextLimit(resolvedModel))
+                : (limits.compactionLimit ?? getContextLimit(resolvedModel));
+            if (known > 0 && (limit <= 0 || (limit === DEFAULT_CONTEXT_LIMIT && known > DEFAULT_CONTEXT_LIMIT))) {
+                limit = known;
+            }
+        }
+        if (u.contextUsed <= 0 || limit <= 0) { return null; }
+        return {
+            usedTokens: u.contextUsed,
+            limitTokens: limit,
+            usagePercent: (u.contextUsed / limit) * 100,
+            isOverflow: (u.contextUsed / limit) * 100 >= 100,
+            hasGaps: Boolean(u.hasGaps && !gmEnhancedCascadeIds.has(u.cascadeId) && !u.lastModelUsage),
+            modelDisplayName: u.lastModelUsage?.model && activePool && resolvedPool && activePool !== resolvedPool
+                ? normalizeModelDisplayName(resolvedModel)
+                : (u.modelDisplayName || normalizeModelDisplayName(resolvedModel)),
+            title: u.title,
+            cascadeId: u.cascadeId,
+        };
+    };
+
+    let gemini: PoolContextDisplay | null = null;
+    let claude: PoolContextDisplay | null = null;
+
+    const consider = (u: ContextUsage | null | undefined, isPrimary: boolean) => {
+        if (!u || !u.cascadeId) { return; }
+        if (!isPrimary && (knownSubagentCascadeIds.has(u.cascadeId) || swarmRegistry.isKnownWorkerOrSubagent(u.cascadeId))) {
+            return;
+        }
+        const rawModel = u.lastModelUsage?.model || u.model;
+        if (!rawModel) { return; }
+        const pool = getQuotaPoolKey(resolveModelId(rawModel) || rawModel);
+        const disp = toDisplay(u, isPrimary);
+        if (!disp) { return; }
+        if (pool === 'premium') {
+            if (!claude) { claude = disp; }
+        } else {
+            if (!gemini) { gemini = disp; }
+        }
+    };
+
+    consider(active, true);
+    const sortedOthers = [...allUsages]
+        .filter(u => !active || u.cascadeId !== active.cascadeId)
+        .sort((a, b) => Date.parse(b.lastModifiedTime || '') - Date.parse(a.lastModifiedTime || ''));
+    for (const u of sortedOthers) {
+        consider(u, false);
+        if (gemini && claude) { break; }
+    }
+
+    // Preserve the last known valid pool context across transient incomplete/gap polls
+    // so Gemini or Claude context never blinks out and back in between RPC refreshes.
+    const canRetain = (prevCtx: PoolContextDisplay | null | undefined): boolean => {
+        if (!prevCtx || prevCtx.usedTokens <= 0 || prevCtx.limitTokens <= 0) { return false; }
+        if (!knownTrajectoryIds || knownTrajectoryIds.size === 0) { return true; }
+        return !prevCtx.cascadeId || knownTrajectoryIds.has(prevCtx.cascadeId);
+    };
+    if (!gemini && canRetain(previous?.gemini)) {
+        gemini = previous!.gemini!;
+    }
+    if (!claude && canRetain(previous?.claude)) {
+        claude = previous!.claude!;
+    }
+    return { gemini, claude };
+}
+
+function syncAgentActivityToStatusBar(
+    trajectoriesForPool?: TrajectorySummary[],
+    usageById?: ReadonlyMap<string, ContextUsage>,
+): void {
+    const windowFocused = vscode.window.state?.focused !== false;
+    const nowMs = Date.now();
+    if (trajectoriesForPool) {
+        agentActivityTracker.updateAntigravity({
+            trajectories: trajectoriesForPool.map(t => {
+                const rawModel = usageById?.get(t.cascadeId)?.model
+                    || t.requestedModel
+                    || t.generatorModel
+                    || monitorStore?.getSnapshot(t.cascadeId)?.model
+                    || lastKnownModel;
+                const pool = rawModel && getQuotaPoolKey(resolveModelId(rawModel) || rawModel) === 'premium'
+                    ? 'premium'
+                    : 'gemini';
+                const isSubagent = knownSubagentCascadeIds.has(t.cascadeId) || swarmRegistry.isKnownWorkerOrSubagent(t.cascadeId);
+                // Guard against stale/zombie RUNNING trajectories reported by LS long after activity ended
+                const lastModMs = t.lastModifiedTime ? Date.parse(t.lastModifiedTime) : NaN;
+                const isFresh = !Number.isFinite(lastModMs) || (nowMs - lastModMs) <= 2 * 60_000;
+                return {
+                    cascadeId: t.cascadeId,
+                    isRunning: t.status === CascadeStatus.RUNNING && t.killed !== true && !isSubagent && isFresh,
+                    stepCount: t.stepCount,
+                    pool,
+                    isSubagent,
+                };
+            }),
+            activeViewedCascadeId: trackedCascadeId,
+            windowFocused,
+        });
+    }
+    if (lastExternalProviders) {
+        const focusedExt = getFocusedExternalProviderTab();
+        agentActivityTracker.updateExternal({
+            snapshot: {
+                provider: 'claude-code',
+                isRunning: Boolean(lastExternalProviders.claudeCode.isRunning),
+                lastCompletedAtMs: lastExternalProviders.claudeCode.lastCompletedAtMs ?? null,
+            },
+            isTabFocused: focusedExt === 'claude-code',
+            windowFocused,
+        });
+        agentActivityTracker.updateExternal({
+            snapshot: {
+                provider: 'codex',
+                isRunning: Boolean(lastExternalProviders.codex.isRunning),
+                lastCompletedAtMs: lastExternalProviders.codex.lastCompletedAtMs ?? null,
+            },
+            isTabFocused: focusedExt === 'codex',
+            windowFocused,
+        });
+    }
+    if (typeof statusBar !== 'undefined') {
+        statusBar.setAgentActivityState(agentActivityTracker.getState());
+    }
+}
+
+function refreshExternalProviders(workspaceUris: readonly string[], force = false): MultiProviderSnapshot | null {
+    if (typeof vscode.workspace?.getConfiguration !== 'function') { return null; }
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
+    const enableClaudeCode = cfg.get<boolean>('providers.enableClaudeCode', sharedAppSettings.enableClaudeCode !== false);
+    const enableCodex = cfg.get<boolean>('providers.enableCodex', sharedAppSettings.enableCodex !== false);
+    const claudeHomeDir = cfg.get<string>('providers.claudeHomeDir', sharedAppSettings.claudeHomeDir ?? '');
+    const codexHomeDir = cfg.get<string>('providers.codexHomeDir', sharedAppSettings.codexHomeDir ?? '');
+    let claudeCompactWindowTokens = cfg.get<number>('providers.claudeCompactWindow', 0);
+    if (!claudeCompactWindowTokens || claudeCompactWindowTokens < 50_000) {
+        const claudeExtEnv = vscode.workspace.getConfiguration('claudeCode').get<unknown>('environmentVariables');
+        let envRaw: unknown;
+        if (Array.isArray(claudeExtEnv)) {
+            for (const entry of claudeExtEnv) {
+                const rec = entry as { name?: unknown; value?: unknown } | null;
+                if (rec && (rec.name === 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' || rec.name === 'CLAUDE_CODE_HOST_AUTO_COMPACT_WINDOW')) {
+                    envRaw = rec.value;
+                    break;
+                }
+            }
+        } else if (claudeExtEnv && typeof claudeExtEnv === 'object') {
+            const rec = claudeExtEnv as Record<string, unknown>;
+            envRaw = rec.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? rec.CLAUDE_CODE_HOST_AUTO_COMPACT_WINDOW;
+        }
+        if (typeof envRaw === 'string' && envRaw.trim()) {
+            const s = envRaw.trim().toLowerCase();
+            const km = s.match(/^(\d+(?:\.\d+)?)\s*k$/);
+            const mm = s.match(/^(\d+(?:\.\d+)?)\s*m$/);
+            const parsed = km ? Math.round(parseFloat(km[1]) * 1000)
+                : mm ? Math.round(parseFloat(mm[1]) * 1_000_000)
+                    : Number(s);
+            if (Number.isFinite(parsed) && parsed >= 50_000) {
+                claudeCompactWindowTokens = Math.round(parsed);
+            }
+        }
+    }
+    // Under Vitest unit tests, skip scanning the developer's real ~/.claude & ~/.codex unless explicitly overridden
+    if (process.env.VITEST && !claudeHomeDir && !codexHomeDir) {
+        return null;
+    }
+    const snap = providerAggregator.scan({
+        enableClaudeCode,
+        enableCodex,
+        claudeHomeDir: claudeHomeDir || undefined,
+        codexHomeDir: codexHomeDir || undefined,
+        workspaceUris,
+        customPricing: pricingStore?.getCustom() ?? {},
+        claudePluginInstalled: Boolean(vscode.extensions?.getExtension?.('anthropic.claude-code')),
+        codexPluginInstalled: Boolean(vscode.extensions?.getExtension?.('openai.chatgpt')),
+        claudeCompactWindowTokens: claudeCompactWindowTokens > 0 ? claudeCompactWindowTokens : undefined,
+        contextPctBasis: sharedAppSettings.contextPctBasis,
+    }, force);
+    lastExternalProviders = snap;
+    checkExternalProviderQuotaResets(snap);
+    const cacheSizes = process.env.VITEST
+        ? null
+        : cacheSizeScanner.scan({
+            claudeHomeDir: claudeHomeDir || undefined,
+            codexHomeDir: codexHomeDir || undefined,
+            force,
+        });
+    lastProviderCacheSizes = cacheSizes;
+    if (typeof statusBar !== 'undefined') {
+        if (cacheSizes) { statusBar.setProviderCacheSizes(cacheSizes); }
+        statusBar.setExternalProviderSnapshots(snap);
+        syncAgentActivityToStatusBar();
+    }
+    return snap;
+}
+
 function pollContextUsage(isManualRefresh = false): Promise<void> {
     return withTrajectoryPollBudget(DEFAULT_SWARM_POLL_BUDGET, () => runContextPoll(isManualRefresh));
 }
@@ -5731,6 +6926,7 @@ function resetConversationReadings(): void {
     previousTrajectoryIds.clear();
     previousContextObservations.clear();
     previousBreakdownUsedTokens.clear();
+    gmEnhancedCascadeIds.clear();
     compressionPersistCounters.clear();
     knownSubagentCascadeIds.clear();
     trajectoriesStaleGuard.reset();
@@ -5801,6 +6997,9 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
 
         // Hot-reload shared DurableState changes written externally (e.g. by App Sidecar)
         syncFromDurableStateIfChanged(false);
+
+        // Scan Claude Code (~/.claude) & Codex (~/.codex) independently of Antigravity LS
+        refreshExternalProviders(workspaceUris, isManualRefresh);
 
         // 午夜归档必须在本轮轮询前半段执行（异步等待 preArchivalFlush 与持久化确认）：
         // 1. 不能被“无会话 / 无活跃对话”的提前 return 跳过
@@ -5952,6 +7151,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
             currentUsage = null;
             clearActiveContextTelemetry();
             allTrajectoryUsages = monitorStore.getAll();
+            syncAgentActivityToStatusBar(trajectories);
             if (isMonitorPanelVisible()) {
                 updateMonitorPanel(makePanelPayload({ currentUsage: null }));
             }
@@ -6168,6 +7368,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
             currentUsage = null;
             clearActiveContextTelemetry();
             allTrajectoryUsages = monitorStore.getAll();
+            syncAgentActivityToStatusBar(qualifiedTrajectories);
             if (isMonitorPanelVisible()) {
                 updateMonitorPanel(makePanelPayload({ currentUsage: null, publishedObservation: null }));
             }
@@ -6177,7 +7378,32 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
 
         log(`Selected: (${diagnosticAliasMap.aliasConversation(activeTrajectory.cascadeId)}) reason=${selectionReason} status=${activeTrajectory.status}`);
 
-        // 5. Get context usage for selected trajectory
+        // 5. Fetch GeneratorMetadata FIRST (1 cheap RPC before long step pagination can exhaust budget),
+        // then compute context usage for selected trajectory.
+        const authority = getLsAuthority(lsInfo);
+        const branchRevision = `${activeTrajectory.trajectoryId}:${activeTrajectory.stepCount}:${activeTrajectory.lastModifiedTime}:${activeTrajectory.status}:${activeTrajectory.branchName || ''}`;
+        let preMetaRes: FetchTrajectoryGeneratorMetadataResult | null = null;
+        try {
+            preMetaRes = activeTrajectory.manifestMember
+                ? await fetchMemberMetadata(lsInfo, activeTrajectory.cascadeId)
+                : await pollCache.getOrFetch(
+                    {
+                        backendEpoch,
+                        authority,
+                        method: 'GetCascadeTrajectoryGeneratorMetadata',
+                        cascadeId: activeTrajectory.cascadeId,
+                        range: 'all',
+                        branchRevision,
+                    },
+                    (upstreamSignal) => fetchTrajectoryGeneratorMetadataResult(lsInfo!, activeTrajectory!.cascadeId, upstreamSignal),
+                    signal,
+                    { shouldCache: (r) => r.ok },
+                );
+        } catch {
+            preMetaRes = null;
+        }
+        if (stale()) { return; }
+
         selectedRevision = windowSelectionState.selectionRevision;
         const persistedUsage = monitorStore.getSnapshot(activeTrajectory.cascadeId);
         const activeReadAge = Date.now() - lastActiveUsageReadAt;
@@ -6189,6 +7415,40 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         if (stale()) { return; }
         currentUsage = usage;
         if (!reusable) { lastActiveUsageReadAt = Date.now(); }
+
+        const preGenWindow = preMetaRes?.ok ? extractLatestGeneratorWindow(preMetaRes.metadata) : null;
+        // Resolve model BEFORE checking contextLimit so long gap-recovery polls never
+        // bounce between DEFAULT_CONTEXT_LIMIT (159k) and the real model window (e.g. 512k).
+        const fallbackModel = preGenWindow?.model
+            || activeTrajectory.requestedModel
+            || activeTrajectory.generatorModel
+            || lastKnownModel;
+        if (!currentUsage.model && fallbackModel) {
+            currentUsage.model = fallbackModel;
+            currentUsage.modelDisplayName = normalizeModelDisplayName(fallbackModel);
+        }
+        if (currentUsage.model) {
+            const knownLimit = getContextLimit(currentUsage.model);
+            if (currentUsage.contextLimit <= 0 || (currentUsage.contextLimit === DEFAULT_CONTEXT_LIMIT && knownLimit > DEFAULT_CONTEXT_LIMIT)) {
+                currentUsage.contextLimit = knownLimit;
+            }
+        }
+        if (preGenWindow && preGenWindow.usedTokens > 0 && (currentUsage.contextUsed <= 0 || (currentUsage.hasGaps && !currentUsage.lastModelUsage))) {
+            if ((currentUsage.contextLimit <= 0 || currentUsage.contextLimit === DEFAULT_CONTEXT_LIMIT) && preGenWindow.maxContextTokens > DEFAULT_CONTEXT_LIMIT) {
+                const resolvedKnown = currentUsage.model ? getContextLimit(currentUsage.model) : 0;
+                currentUsage.contextLimit = resolvedKnown > DEFAULT_CONTEXT_LIMIT ? resolvedKnown : preGenWindow.maxContextTokens;
+            }
+            currentUsage.contextUsed = preGenWindow.usedTokens;
+            currentUsage.isEstimated = true;
+            currentUsage.usagePercent = currentUsage.contextLimit > 0
+                ? (preGenWindow.usedTokens / currentUsage.contextLimit) * 100
+                : 0;
+            if (currentUsage.cascadeId) {
+                gmEnhancedCascadeIds.add(currentUsage.cascadeId);
+            }
+        } else if (currentUsage.contextUsed > 0 && currentUsage.contextLimit > 0) {
+            currentUsage.usagePercent = (currentUsage.contextUsed / currentUsage.contextLimit) * 100;
+        }
         const linkedForActive = currentUsage.imageWorkflow?.linkedCascadeIds || [];
         if (linkedForActive.length > 0) {
             const rpcLinks: RpcTopologyLinkProjection[] = [];
@@ -6225,6 +7485,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         const isUndo = !branchChanged && prevSteps !== undefined && activeTrajectory.stepCount < prevSteps;
 
         if (branchChanged || isUndo || currentUsage.compressionDetected) {
+            gmEnhancedCascadeIds.delete(currentUsage.cascadeId);
             cascadeCompactionBoundaries.set(currentUsage.cascadeId, {
                 stepIndex: activeTrajectory.stepCount, timestampMs: activeTrajectory.lastModifiedTime || Date.now(),
             });
@@ -6283,26 +7544,41 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         const ideRole = currentUsage.tokenUsageSource === 'planner'
             ? 'planner'
             : (currentUsage.orchestratorConfig ? 'executor' : 'single');
-        const ideCpAnchor = cascadeCompactionBoundaries.get(currentUsage.cascadeId)?.stepIndex ?? activeTrajectory.stepCount;
+        const ideCpAnchor = currentUsage.checkpointCompressionStepIndex
+            ?? cascadeCompactionBoundaries.get(currentUsage.cascadeId)?.stepIndex
+            ?? activeTrajectory.stepCount;
+        const hasLiveCtxDrop = prevUsed !== undefined && prevUsed > currentUsage.contextUsed;
+        const hasRecordedPrevDrop = currentUsage.previousContextUsed !== undefined && currentUsage.previousContextUsed > currentUsage.contextUsed;
+        const hasCheckpointSpan = (currentUsage.checkpointCompressionBefore ?? 0) > (currentUsage.checkpointCompressionAfter ?? 0);
+        const briefPrevTokens = hasLiveCtxDrop
+            ? prevUsed!
+            : hasRecordedPrevDrop
+                ? currentUsage.previousContextUsed!
+                : hasCheckpointSpan
+                    ? currentUsage.checkpointCompressionBefore!
+                    : (prevUsed ?? null);
+        const briefCurTokens = hasLiveCtxDrop || hasRecordedPrevDrop || !hasCheckpointSpan
+            ? currentUsage.contextUsed
+            : currentUsage.checkpointCompressionAfter!;
+        const briefModelLabel = currentUsage.modelDisplayName || normalizeModelDisplayName(currentUsage.model) || currentUsage.model || 'unknown';
         activeRecoveryBrief = recoveryBriefTracker.evaluate({
             cascadeId: currentUsage.cascadeId,
-            model: currentUsage.model || 'unknown',
+            model: briefModelLabel,
             role: ideRole,
             branch: currentUsage.branchName || activeTrajectory.branchName || 'main',
             stepCount: activeTrajectory.stepCount,
             compactionEventAnchor: ideCpAnchor,
-            previousTokens: prevUsed ?? null,
-            currentTokens: currentUsage.contextUsed,
+            previousTokens: briefPrevTokens,
+            currentTokens: briefCurTokens,
             dropTokens: currentUsage.checkpointCompressionDrop > 0 ? currentUsage.checkpointCompressionDrop : null,
             limitTokens: currentUsage.contextLimit,
-            compressionDetected: Boolean(currentUsage.compressionDetected),
+            compressionDetected: Boolean(currentUsage.compressionDetected && (hasLiveCtxDrop || hasRecordedPrevDrop || currentUsage.checkpointCompressionDrop > 0)),
             isUndo,
             nowMs: Date.now(),
             lang: getLanguage(),
         });
 
         // The status bar also needs the post-compaction boundary when the panel is closed.
-        const branchRevision = `${activeTrajectory.trajectoryId}:${activeTrajectory.stepCount}:${activeTrajectory.lastModifiedTime}:${activeTrajectory.status}:${activeTrajectory.branchName || ''}`;
         const activeCalls = lastGMSummary?.conversations.find(c => c.cascadeId === activeTrajectory.cascadeId)?.calls;
         const latestCall = activeCalls && activeCalls[activeCalls.length - 1];
         const breakdownKey = `${backendEpoch}:${activeTrajectory.cascadeId}:${branchRevision}:${currentUsage.contextUsed}:${currentUsage.contextLimit}:${activeCalls?.length ?? 0}:${latestCall?.createdAt ?? ''}`;
@@ -6312,22 +7588,23 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
                 clearActiveContextTelemetry();
             }
             try {
-                const authority = getLsAuthority(lsInfo);
-                const metaRes: FetchTrajectoryGeneratorMetadataResult = activeTrajectory.manifestMember
-                    ? await fetchMemberMetadata(lsInfo, activeTrajectory.cascadeId)
-                    : await pollCache.getOrFetch(
-                    {
-                        backendEpoch,
-                        authority,
-                        method: 'GetCascadeTrajectoryGeneratorMetadata',
-                        cascadeId: activeTrajectory.cascadeId,
-                        range: 'all',
-                        branchRevision,
-                    },
-                    (upstreamSignal) => fetchTrajectoryGeneratorMetadataResult(lsInfo!, activeTrajectory!.cascadeId, upstreamSignal),
-                    signal,
-                    { shouldCache: (r) => r.ok },
-                );
+                const metaRes: FetchTrajectoryGeneratorMetadataResult = preMetaRes !== null
+                    ? preMetaRes
+                    : (activeTrajectory.manifestMember
+                        ? await fetchMemberMetadata(lsInfo, activeTrajectory.cascadeId)
+                        : await pollCache.getOrFetch(
+                        {
+                            backendEpoch,
+                            authority,
+                            method: 'GetCascadeTrajectoryGeneratorMetadata',
+                            cascadeId: activeTrajectory.cascadeId,
+                            range: 'all',
+                            branchRevision,
+                        },
+                        (upstreamSignal) => fetchTrajectoryGeneratorMetadataResult(lsInfo!, activeTrajectory!.cascadeId, upstreamSignal),
+                        signal,
+                        { shouldCache: (r) => r.ok },
+                    ));
                 if (stale()) { return; }
                 const embeddedSteps = currentUsage._fetchedSteps;
                 let stepsRes: FetchTrajectoryStepsResult = { ok: true, steps: [], hasGaps: false };
@@ -6363,7 +7640,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
                 );
                 const stepsComplete = stepsRes.ok && !stepsRes.hasGaps;
                 const stepsUsable = stepsComplete || stepsSuffixRecovered;
-                if (metaRes.ok && stepsUsable) {
+                if (metaRes.ok && (stepsUsable || metaRes.metadata.length > 0)) {
                     const peak = advanceBranchStepPeak(branchStepPeaks.get(activeTrajectory.cascadeId), {
                         stepCount: activeTrajectory.stepCount,
                         branchRevision: activeBranchRevision,
@@ -6371,7 +7648,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
                     const prevUsedTokens = previousBreakdownUsedTokens.get(activeTrajectory.cascadeId);
                     lastContextBreakdown = parseContextBreakdown({
                         generatorMetadata: metaRes.metadata,
-                        steps: rawSteps,
+                        steps: rawSteps ?? [],
                         ...(stepsRes.suffixStartOffset !== undefined ? { suffixStartOffset: stepsRes.suffixStartOffset } : {}),
                         currentStepCount: activeTrajectory.stepCount,
                         branchPeakStepCount: peak.effectiveBranchPeakStepCount,
@@ -6399,10 +7676,23 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
 
         if (stale()) { return; }
         syncStatusBarTelemetry(false, currentUsage.cascadeId);
+        syncAgentActivityToStatusBar(
+            qualifiedTrajectories,
+            new Map([[activeTrajectory.cascadeId, currentUsage]]),
+        );
         const initialObservation = buildIdePublishedObservation(currentUsage, {
-            gmEnhanced: gmEnhancedPre,
+            gmEnhanced: gmEnhancedPre || gmEnhancedCascadeIds.has(currentUsage.cascadeId),
             bumpRevision: true,
         });
+        const allKnownIds = new Set(trajectories.map(t => t.cascadeId));
+        lastAntigravityPoolContexts = computeAntigravityPoolContexts(
+            currentUsage,
+            allTrajectoryUsages,
+            initialObservation,
+            lastAntigravityPoolContexts,
+            allKnownIds,
+        );
+        statusBar.setAntigravityPoolContexts(lastAntigravityPoolContexts);
         statusBar.update(currentUsage, initialObservation);
 
         const sourceLabel = currentUsage.isEstimated ? 'estimated' : 'precise';
@@ -6449,6 +7739,14 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         allTrajectoryUsages = scopeTrajectories
             .map(t => usageById.get(t.cascadeId))
             .filter((u): u is ContextUsage => u !== undefined);
+        lastAntigravityPoolContexts = computeAntigravityPoolContexts(
+            currentUsage,
+            allTrajectoryUsages,
+            lastPublishedObservation,
+            lastAntigravityPoolContexts,
+            allKnownIds,
+        );
+        statusBar.setAntigravityPoolContexts(lastAntigravityPoolContexts);
         lastSwarmTopology = swarmRegistry.recordMemberMeasurements(backendEpoch, new Map(allTrajectoryUsages.map(u => {
             const limits = resolveModelContextLimits(u.lastModelUsage?.model || u.model);
             const limit = sharedAppSettings.contextPctBasis === 'native' ? limits.nativeLimit ?? u.contextLimit : u.contextLimit;
@@ -6478,6 +7776,7 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         monitorStore.record(allTrajectoryUsages.filter(item => workspaceIds.has(item.cascadeId)),
             workspaceIds.has(currentUsage.cascadeId) ? currentUsage.cascadeId : undefined, scope);
         allTrajectoryUsages = monitorStore.getAll();
+        syncAgentActivityToStatusBar(qualifiedTrajectories, usageById);
 
         // 6c. Activity processing (merged — reuses already-fetched trajectories, no duplicate RPC)
         if (activityTracker && lsInfo && !accountingPoll) {
@@ -6609,17 +7908,40 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
                     }
                 }
                 syncStatusBarTelemetry(false, currentUsage?.cascadeId || trackedCascadeId || undefined);
+                const hasMeasuredGmFallback = Boolean(
+                    gmEnhancedStatusBar
+                    || gmEnhancedPre
+                    || (currentUsage?.cascadeId && gmEnhancedCascadeIds.has(currentUsage.cascadeId))
+                    || (lastContextBreakdown?.measurementState === 'measured' && lastContextBreakdown.usedTokens > 0),
+                );
                 if (gmEnhancedStatusBar && currentUsage) {
                     const updatedObs = buildIdePublishedObservation(currentUsage, {
                         gmEnhanced: true,
                         bumpRevision: true,
                     });
+                    lastAntigravityPoolContexts = computeAntigravityPoolContexts(
+                        currentUsage,
+                        allTrajectoryUsages,
+                        updatedObs,
+                        lastAntigravityPoolContexts,
+                        allKnownIds,
+                    );
+                    statusBar.setAntigravityPoolContexts(lastAntigravityPoolContexts);
                     statusBar.update(currentUsage, updatedObs);
-                } else if (gmChanged || timelineChanged || (!hadUiSummary && gmTracker.getUiSummary() !== null)) {
+                } else if (gmChanged || timelineChanged || hasMeasuredGmFallback || (!hadUiSummary && gmTracker.getUiSummary() !== null)) {
                     if (currentUsage) {
                         const refreshedObs = buildIdePublishedObservation(currentUsage, {
+                            gmEnhanced: hasMeasuredGmFallback,
                             bumpRevision: true,
                         });
+                        lastAntigravityPoolContexts = computeAntigravityPoolContexts(
+                            currentUsage,
+                            allTrajectoryUsages,
+                            refreshedObs,
+                            lastAntigravityPoolContexts,
+                            allKnownIds,
+                        );
+                        statusBar.setAntigravityPoolContexts(lastAntigravityPoolContexts);
                         statusBar.update(currentUsage, refreshedObs);
                     } else {
                         statusBar.refreshFromConfig();
@@ -6766,7 +8088,7 @@ function restartPolling(): void {
 function checkQuotaNotification(configs: import('./models').ModelConfig[]): void {
     // Suppress Google quota pool alert popups when active session uses a custom / BYOK model
     if (isCustomModel(currentUsage?.model, currentUsage?.modelDisplayName)) { return; }
-    const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+    const cfg = vscode.workspace.getConfiguration('anticlaudex');
     const thresholdPct = cfg.get<number>('quotaNotificationThreshold', 20);
     if (thresholdPct <= 0) { return; } // disabled
 
@@ -6815,7 +8137,7 @@ function checkQuotaNotification(configs: import('./models').ModelConfig[]): void
                     openMonitorLabel,
                 ).then(choice => {
                     if (choice === openMonitorLabel) {
-                        vscode.commands.executeCommand('antigravity-context-monitor.showDetails');
+                        vscode.commands.executeCommand('anticlaudex.showDetails');
                     }
                 });
                 log(`Low quota notification (group): ${names} at ${pct}%`);
@@ -6827,11 +8149,38 @@ function checkQuotaNotification(configs: import('./models').ModelConfig[]): void
     }
 }
 
+function checkExternalProviderQuotaResets(snapshot: MultiProviderSnapshot | null, nowMs = Date.now()): void {
+    const events = externalQuotaResetTracker.check(snapshot, nowMs);
+    if (externalQuotaResetTracker.consumeDirty() && typeof durableFileGlobalState !== 'undefined') {
+        durableFileGlobalState.update('externalQuotaResetState', externalQuotaResetTracker.serialize());
+    }
+    if (events.length === 0 || typeof vscode.window?.showInformationMessage !== 'function') {
+        return;
+    }
+    const openMonitorLabel = tBi('Open Monitor', '打开监控');
+    for (const ev of events) {
+        const winText = ev.window === '7d' ? tBi('weekly (7d)', '每周 (7d)') : '5h';
+        vscode.window.showInformationMessage(
+            tBi(
+                `✅ ${ev.providerLabel}: ${winText} quota has reset.`,
+                `✅ ${ev.providerLabel}: ${winText} 配额已重置。`,
+            ),
+            openMonitorLabel,
+        ).then(choice => {
+            if (choice === openMonitorLabel) {
+                vscode.commands.executeCommand('anticlaudex.showDetails');
+            }
+        });
+        log(`[ExternalReset] Notification sent: ${ev.providerLabel} (${ev.window})`);
+    }
+}
+
 /**
  * Check if any cached (non-active) account's quota has reset.
  * Sends a one-time VS Code notification per reset event.
  */
 function checkCachedAccountResets(): void {
+    checkExternalProviderQuotaResets(lastExternalProviders);
     const nowMs = Date.now();
     for (const snap of accountSnapshots.values()) {
         if (snap.isActive) { continue; }
@@ -6903,7 +8252,7 @@ function checkCachedAccountResets(): void {
                 openMonitorLabel,
             ).then(choice => {
                 if (choice === openMonitorLabel) {
-                    vscode.commands.executeCommand('antigravity-context-monitor.showDetails');
+                    vscode.commands.executeCommand('anticlaudex.showDetails');
                 }
             });
             log(`[ResetCheck]   Notification sent: ${diagnosticAliasMap.aliasLabel(displayName)} — ${modelNames}${extra}`);

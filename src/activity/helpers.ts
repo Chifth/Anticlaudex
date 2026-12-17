@@ -308,7 +308,7 @@ export function validatedNativeFingerprint(event: StepEvent): string | undefined
     const id = identifier(event.cascadeId);
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(event.timestamp) || !Number.isFinite(Date.parse(event.timestamp))) { return projectionFailure(); }
     const matches = Object.entries(STEP_CATEGORIES).some(([type, classification]) =>
-        (classification.category !== 'system' || type === 'CORTEX_STEP_TYPE_NOTIFY_USER') && classification.icon === event.icon
+        (classification.category !== 'system' || type === 'CORTEX_STEP_TYPE_NOTIFY_USER' || type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') && classification.icon === event.icon
         && (type === 'CORTEX_STEP_TYPE_NOTIFY_USER' ? 'reasoning' : classification.category) === event.category
         && buildRawStepFingerprint({ type, metadata: { createdAt: event.timestamp } }, id) === event.stepFingerprint
     );
@@ -351,7 +351,27 @@ export function projectStepEvent(event: StepEvent, key?: Buffer): StepEvent {
             safe[name] = raw[name];
         }
     }
-    const native = validatedNativeFingerprint(event);
+    let native = validatedNativeFingerprint(event);
+    if (event.source === 'step' && !native && !event.stepFingerprint) {
+        if (
+            event.cascadeId
+            && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(event.timestamp)
+            && Number.isFinite(Date.parse(event.timestamp))
+        ) {
+            const id = identifier(event.cascadeId);
+            const inferred = Object.entries(STEP_CATEGORIES).find(([type, classification]) =>
+                (classification.category !== 'system' || type === 'CORTEX_STEP_TYPE_NOTIFY_USER' || type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE')
+                && classification.icon === event.icon
+                && (type === 'CORTEX_STEP_TYPE_NOTIFY_USER' ? 'reasoning' : classification.category) === event.category
+            );
+            if (inferred && (
+                inferred[0] === 'CORTEX_STEP_TYPE_ERROR_MESSAGE'
+                || (!event.userInput && !event.fullUserInput && !event.aiResponse && !event.fullAiResponse && (!event.detail || event.detail === 'error'))
+            )) {
+                native = buildRawStepFingerprint({ type: inferred[0], metadata: { createdAt: event.timestamp } }, id);
+            }
+        }
+    }
     if (event.source === 'step' && !native) { return projectionFailure(); }
     if (native) { safe.stepFingerprint = native; }
     if ((!event.source || event.source === 'estimated' || event.stepIndex === undefined && !native)

@@ -3,6 +3,8 @@
 
 import { getCopyRegister, getLanguage, tBi } from './i18n';
 import type { GMSummary } from './gm-tracker';
+import { buildSummaryFromConversations } from './gm/summary';
+import { toLocalDateKey } from './daily-archival';
 import {
     PricingStore,
     PRICING_LAST_UPDATED,
@@ -437,20 +439,77 @@ export function buildPricingTabContent(
         return subtotal;
     }
 
+    const mergeSummaryRows = (srcSummary: GMSummary | null | undefined) => {
+        if (!srcSummary) { return; }
+        const costResult = options?.orchestratorPricingMode !== undefined
+            ? calculateCosts(srcSummary, custom, mode)
+            : store.calculateCosts(srcSummary);
+        activeGrandTotal += costResult.grandTotal;
+        for (const r of costResult.rows) {
+            const baseKey = getModelBaseName(r.responseModel || r.name) || r.name;
+            const prev = mergedRowsMap.get(baseKey);
+            if (prev) {
+                prev.inputCost += r.inputCost;
+                prev.outputCost += r.outputCost;
+                prev.cacheCost += r.cacheCost;
+                prev.thinkingCost += r.thinkingCost;
+                prev.totalCost += r.totalCost;
+                prev.inputTokens += r.inputTokens;
+                prev.outputTokens += r.outputTokens;
+                prev.cacheTokens += r.cacheTokens;
+                prev.thinkingTokens += r.thinkingTokens;
+                prev.costBreakdownUnavailable ||= r.costBreakdownUnavailable;
+                prev.usesHistoricalRates ||= r.usesHistoricalRates;
+                if (!r.pricing) {
+                    prev.pricing = null;
+                    prev.provenance = 'unpriced';
+                }
+            } else {
+                mergedRowsMap.set(baseKey, { ...r });
+            }
+        }
+    };
+
+    const todayDateKey = /^\d{4}-\d{2}-\d{2}$/.test(options?.ledgerDateKey ?? '')
+        ? options!.ledgerDateKey!
+        : toLocalDateKey(now);
+    const buildExtTodaySummary = (): GMSummary | null => {
+        const extTodayConvs = (summary?.conversations ?? [])
+            .filter(conv => conv.cascadeId.startsWith('claude:') || conv.cascadeId.startsWith('codex:'))
+            .map(conv => ({
+                ...conv,
+                calls: (conv.calls ?? []).filter(call => {
+                    if (!call.createdAt) { return false; }
+                    const ms = Date.parse(call.createdAt);
+                    return Number.isFinite(ms) && toLocalDateKey(new Date(ms)) === todayDateKey;
+                }),
+            }))
+            .filter(conv => conv.calls.length > 0);
+        return extTodayConvs.length > 0
+            ? buildSummaryFromConversations(extTodayConvs, summary?.fetchedAt || now.toISOString())
+            : null;
+    };
+
     if (todayLedgerActive && todayLedgerActive.length > 0) {
         for (const bucket of todayLedgerActive) {
             activeGrandTotal += addLedgerModelRows(bucket.modelStats, bucket.recordedCalls);
         }
-    } else {
+        // DailyLedger only records Antigravity calls; merge today's external Codex & Claude Code
+        // calls from `summary` so Today's Cost Panel displays all active providers together.
+        mergeSummaryRows(buildExtTodaySummary());
+    } else if (summary) {
         // 没有任何今日活跃账本（极罕见），降级使用活跃 Summary 的统计
-        const costResult = summary
-            ? (options?.orchestratorPricingMode !== undefined
-                ? calculateCosts(summary, custom, mode)
-                : store.calculateCosts(summary))
-            : { rows: [] as ModelCostRow[], grandTotal: 0 };
-        activeGrandTotal = costResult.grandTotal;
-        for (const r of costResult.rows) {
-            mergedRowsMap.set(r.name, { ...r });
+        const nativeConvs = (summary.conversations ?? []).filter(
+            conv => !conv.cascadeId.startsWith('claude:') && !conv.cascadeId.startsWith('codex:'),
+        );
+        const hasExtConvs = nativeConvs.length < (summary.conversations?.length ?? 0);
+        if (hasExtConvs) {
+            if (nativeConvs.length > 0) {
+                mergeSummaryRows(buildSummaryFromConversations(nativeConvs, summary.fetchedAt));
+            }
+            mergeSummaryRows(buildExtTodaySummary());
+        } else {
+            mergeSummaryRows(summary);
         }
     }
 

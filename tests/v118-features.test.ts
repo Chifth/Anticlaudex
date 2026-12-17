@@ -282,19 +282,19 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
 
         const keybindings: Array<{ command: string; key: string; mac?: string; when?: string }> = pkg.contributes.keybindings;
         expect(Array.isArray(keybindings)).toBe(true);
-        const showKb = keybindings.find(k => k.command === 'antigravity-context-monitor.showDetails');
-        const refreshKb = keybindings.find(k => k.command === 'antigravity-context-monitor.refresh');
+        const showKb = keybindings.find(k => k.command === 'anticlaudex.showDetails');
+        const refreshKb = keybindings.find(k => k.command === 'anticlaudex.refresh');
         expect(showKb).toEqual({
-            command: 'antigravity-context-monitor.showDetails',
+            command: 'anticlaudex.showDetails',
             key: 'ctrl+alt+m',
             mac: 'cmd+alt+m',
             when: '!terminalFocus',
         });
         expect(refreshKb).toEqual({
-            command: 'antigravity-context-monitor.refresh',
+            command: 'anticlaudex.refresh',
             key: 'ctrl+alt+shift+r',
             mac: 'cmd+alt+shift+r',
-            when: 'antigravityContextMonitor.panelFocused || !inputFocus',
+            when: 'anticlaudex.panelFocused || !inputFocus',
         });
         // Strictly NEVER bind macOS system Log Out shortcut Cmd+Shift+Q
         for (const kb of keybindings) {
@@ -303,16 +303,16 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         }
 
         const props = pkg.contributes.configuration.properties;
-        expect(props['antigravityContextMonitor.languagePreference'].default).toBe('auto');
-        expect(props['antigravityContextMonitor.languagePreference'].enum).toEqual(['auto', 'en', 'zh', 'both']);
-        expect(props['antigravityContextMonitor.contextPctBasis'].default).toBe('compaction');
-        expect(props['antigravityContextMonitor.speedMetricMode'].default).toBe('decode');
-        expect(props['antigravityContextMonitor.quotaWindowMode'].default).toBe('5h');
-        expect(props['antigravityContextMonitor.quotaDirectionMode'].default).toBe('remaining');
-        expect(props['antigravityContextMonitor.nativeHudAutoHideOnOverview'].default).toBe(true);
-        expect(props['antigravityContextMonitor.cdpOverlayFontSize'].default).toBe('normal');
-        expect(props['antigravityContextMonitor.cdpOverlayHighContrast'].default).toBe(false);
-        expect(props['antigravityContextMonitor.customFxCurrency'].default).toBeNull();
+        expect(props['anticlaudex.languagePreference'].default).toBe('auto');
+        expect(props['anticlaudex.languagePreference'].enum).toEqual(['auto', 'en', 'zh', 'both']);
+        expect(props['anticlaudex.contextPctBasis'].default).toBe('compaction');
+        expect(props['anticlaudex.speedMetricMode'].default).toBe('decode');
+        expect(props['anticlaudex.quotaWindowMode'].default).toBe('5h');
+        expect(props['anticlaudex.quotaDirectionMode'].default).toBe('remaining');
+        expect(props['anticlaudex.nativeHudAutoHideOnOverview'].default).toBe(true);
+        expect(props['anticlaudex.cdpOverlayFontSize'].default).toBe('normal');
+        expect(props['anticlaudex.cdpOverlayHighContrast'].default).toBe(false);
+        expect(props['anticlaudex.customFxCurrency'].default).toBeNull();
     });
 
     it('2. Ingestion-time workspace attribution attributes each chat once without smearing unrelated chats', () => {
@@ -1142,7 +1142,7 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         });
 
         expect(vscodeState.executedCommands.some(c =>
-            c.cmd === 'setContext' && c.args[0] === 'antigravityContextMonitor.panelFocused' && c.args[1] === true,
+            c.cmd === 'setContext' && c.args[0] === 'anticlaudex.panelFocused' && c.args[1] === true,
         )).toBe(true);
 
         const onMsg = vscodeState.getOnMessage();
@@ -1209,7 +1209,7 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         // Panel dispose clears panelFocused context key
         vscodeState.getOnDispose()?.();
         expect(vscodeState.executedCommands.some(c =>
-            c.cmd === 'setContext' && c.args[0] === 'antigravityContextMonitor.panelFocused' && c.args[1] === false,
+            c.cmd === 'setContext' && c.args[0] === 'anticlaudex.panelFocused' && c.args[1] === false,
         )).toBe(true);
     });
 });

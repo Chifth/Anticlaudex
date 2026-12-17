@@ -472,9 +472,30 @@ export function withDisplayMetadata<T extends MonitorDocumentBuildParams>(params
             speedCallId: null,
         } : null,
     } : {};
+    const poolContexts = anonymous && params.antigravityPoolContexts ? {
+        gemini: params.antigravityPoolContexts.gemini ? {
+            ...params.antigravityPoolContexts.gemini,
+            ...(params.antigravityPoolContexts.gemini.cascadeId
+                ? { cascadeId: route(params.antigravityPoolContexts.gemini.cascadeId) }
+                : {}),
+            ...(params.antigravityPoolContexts.gemini.title
+                ? { title: params.antigravityPoolContexts.gemini.cascadeId ? identity(params.antigravityPoolContexts.gemini.cascadeId)?.sessionLabel ?? '' : '' }
+                : {}),
+        } : null,
+        claude: params.antigravityPoolContexts.claude ? {
+            ...params.antigravityPoolContexts.claude,
+            ...(params.antigravityPoolContexts.claude.cascadeId
+                ? { cascadeId: route(params.antigravityPoolContexts.claude.cascadeId) }
+                : {}),
+            ...(params.antigravityPoolContexts.claude.title
+                ? { title: params.antigravityPoolContexts.claude.cascadeId ? identity(params.antigravityPoolContexts.claude.cascadeId)?.sessionLabel ?? '' : '' }
+                : {}),
+        } : null,
+    } : undefined;
     return {
         ...params, ...output, ...binding,
-        ...(anonymous && params.extras ? { extras: { ...params.extras, ...output, ...binding, conversationOptions: options } } : {}),
+        ...(poolContexts ? { antigravityPoolContexts: poolContexts } : {}),
+        ...(anonymous && params.extras ? { extras: { ...params.extras, ...output, ...binding, ...(poolContexts ? { antigravityPoolContexts: poolContexts } : {}), conversationOptions: options } } : {}),
         ...(params.currentUsage ? { currentUsage: named(params.currentUsage) } : {}),
         ...(params.data ? { data: named(params.data) } : {}),
         ...(params.allTrajectoryUsages ? { allTrajectoryUsages: params.allTrajectoryUsages.map(named) } : {}),

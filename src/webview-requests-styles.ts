@@ -52,37 +52,39 @@ export function getRequestsTabStyles(): string {
 .req-tab-root .rq-seg button {min-height:26px; padding:3px 7px; border:1px solid transparent; border-radius:var(--ed-radius-xs); color:var(--ed-ink-secondary); background:transparent}
 .req-tab-root .rq-seg button[aria-pressed="true"] {color:var(--ed-accent-text);background:var(--ed-soft);text-decoration:underline;text-underline-offset:3px}
 .req-kpi-grid {
-    display:grid; grid-template-columns:1fr 1fr 1.08fr; grid-template-areas:"count wait cost" "result median cost" "metrics metrics metrics";
-    align-items:center; column-gap:2.5%; padding-top:8px
+    display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) minmax(0,1.15fr);
+    grid-template-areas:"count wait cost" "result median cost" "metrics metrics metrics";
+    align-items:center; gap:3px 12px; padding:7px 10px;
+    border:1px solid var(--ed-border); border-radius:var(--ed-radius); background:var(--ed-surface-well)
 }
 #reqTotal,#slotActivityKpis,#reqExtraMetrics,#reqExtraMetrics[open]::details-content {display:contents}
 #reqMetricsLabel {display:none}
-.req-history {grid-column:1/-1}
+.req-history {grid-column:1/-1; display:flex; align-items:center; gap:4px 8px; flex-wrap:wrap; padding-top:4px; border-top:1px dashed var(--ed-border)}
 #slot-activity button:not(#reqToList,[data-req-cta]) {
     border:0; background:transparent; text-align:left; white-space:normal;
-    padding:4px; line-height:1.4; overflow-wrap:anywhere
+    padding:1px 3px; min-height:22px; line-height:1.25; overflow-wrap:anywhere
 }
-.req-kpi-grid [data-req-m][aria-pressed=true] span {text-decoration:underline;text-underline-offset:4px;text-decoration-color:var(--ed-accent)}
+.req-kpi-grid [data-req-m][aria-pressed=true] span {text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--ed-accent)}
 #slot-activity button[data-req-f][aria-pressed=true] {background:var(--ed-soft); text-decoration:underline}
-.req-kpi-grid :is(strong,b) {font-family:var(--ed-numbers); font-size:16px; letter-spacing:-.02em; color:var(--ed-ink)}
-.req-kpi-grid small,.req-history,#reqChartScope,#reqReadout,#reqFilterMore>span {font-size:12px; color:var(--ed-ink-secondary)}
+.req-kpi-grid :is(strong,b) {font-family:var(--ed-numbers); font-size:13.5px; letter-spacing:-.02em; color:var(--ed-ink)}
+.req-kpi-grid small,.req-history,#reqChartScope,#reqReadout,#reqFilterMore>span {font-size:11px; color:var(--ed-ink-secondary)}
 .req-kpi-grid [data-req-m=requests] {grid-area:count}
-.req-kpi-grid [data-req-m=requests] :is(span,small) {color:inherit; font-size:15px}
-.req-kpi-grid [data-req-m=requests] strong {font-size:clamp(29px,4cqw,39px);line-height:1.15;color:var(--ed-highlight)}
-#reqSummaryStatus {grid-area:result}
+.req-kpi-grid [data-req-m=requests] :is(span,small) {color:inherit; font-size:12.5px}
+.req-kpi-grid [data-req-m=requests] strong {font-size:clamp(18px,2.2cqw,22px);line-height:1.1;color:var(--ed-highlight)}
+#reqSummaryStatus {grid-area:result; display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:12px}
 .req-kpi-grid b {white-space:nowrap}
 #reqSummaryStatus [data-req-f=failed],.req-state[data-state=failed] {color:var(--ed-fail)}
 #reqSummaryStatus [data-req-f=retried],.req-state[data-state=retried] {color:var(--ed-retry)}
-.req-kpi-grid [data-req-f=slow] {grid-area:wait;font-size:14px}
-.req-kpi-grid [data-req-m=ttft] {grid-area:median}
-.req-price {grid-area:cost}
-.req-kpi-grid [data-req-m=cost] {font-size:14px}
-.req-kpi-grid [data-req-m=cost] small {display:block;margin-top:5px}
-.req-kpi-grid :is([data-req-f=slow] b,[data-req-m=cost] strong) {font-size:22px}
-.req-metrics {grid-area:metrics;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:10px; border-top:1px solid var(--ed-border);padding-top:6px}
-.req-metrics small {display:block}
-.req-history {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-#reqToList {margin-left:auto; border:0;color:var(--ed-accent-text);background:none}
+.req-kpi-grid [data-req-f=slow] {grid-area:wait;font-size:12px}
+.req-kpi-grid [data-req-m=ttft] {grid-area:median;font-size:12px}
+.req-price {grid-area:cost; display:flex; flex-wrap:wrap; align-items:center; gap:3px 8px}
+.req-price [data-req-cta="set_price"] {padding:2px 7px; min-height:22px; font-size:11.5px}
+.req-kpi-grid [data-req-m=cost] {font-size:12px}
+.req-kpi-grid [data-req-m=cost] small {display:block;margin-top:1px}
+.req-kpi-grid :is([data-req-f=slow] b,[data-req-m=cost] strong) {font-size:15px}
+.req-metrics {grid-area:metrics;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px 10px;margin-top:2px;border-top:1px solid var(--ed-border);padding-top:5px;font-size:12px}
+.req-metrics small {display:block;margin-top:0;line-height:1.2}
+#reqToList {margin-left:auto; border:0; min-height:20px; padding:1px 4px; font-size:11.5px; color:var(--ed-accent-text);background:none;font-weight:500}
 .req-tab-root:has(#slotActivityKpis:empty) :is(#reqToList,#reqExtraMetrics,.req-chart-split,.req-ledger-card),
 .req-chart-split:has(#reqChartScope:empty),#reqChartStage:has(#reqChartSvgHost:empty),
 .req-ledger-card:has(.req-empty-cell) :is(#reqThead,.req-more,.req-order) {display:none}
@@ -136,7 +138,7 @@ export function getRequestsTabStyles(): string {
 #reqDrawerFeedback:has(textarea) {width:100%;min-width:0}
 :is(#reqDrawerFeedback,#reqFeedback) textarea {display:block; width:100%; margin-top:5px; resize:vertical; font:11px var(--ed-mono); background:var(--ed-surface); color:var(--ed-ink); border:1px solid var(--ed-control-border)}
 #reqFeedback:not(:empty) {padding:5px 12px 8px; color:var(--ed-ink-secondary); text-align:right}
-#requestsVirtualScroller {overflow:auto;max-height:clamp(270px,52vh,590px);min-width:0;overflow-anchor:none;scroll-padding-top:36px}
+#requestsVirtualScroller {overflow:auto;max-height:clamp(420px,68vh,860px);min-width:0;overflow-anchor:none;scroll-padding-top:36px}
 #requestsVirtualScroller :is(table,thead,tbody,tr,td,th) {
     display:block; margin:0; padding:0; min-width:0; border:0; line-height:1.35; color:inherit;
 }

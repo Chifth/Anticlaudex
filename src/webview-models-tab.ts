@@ -3,6 +3,9 @@
 // and official model configurations and limit parameters without GM data contamination.
 
 import type { CurrencyCode, CurrencyInput } from './core/currency';
+import { formatCurrencyAmount } from './core/currency';
+import type { ClaudeBridgeInstallStatus, DashboardProviderFilter, MultiProviderSnapshot, ProviderAggregateSnapshot, ProviderQuotaWindow } from './providers/types';
+import { formatResetCountdownFromMs } from './reset-time';
 import type { QuotaCapEstimator, QuotaCapPersistedState } from './core/quota-cap-estimator';
 import { formatNumber, getLanguage, tBi, tHtml } from './i18n-core';
 import type { AgyUsageCliUiStatus, QuotaCapUiSummary } from './monitor-overview';
@@ -45,13 +48,14 @@ import {
 import {
     buildDefaultModelCard,
     buildModelQuotaGrid,
+    resolveQuotaUsedBarVisual,
     sortModels,
     type QuotaAlignedTableSortCol,
     type QuotaAlignedTableSortDir,
     type QuotaBurnPoolInput,
     type QuotaValuationBasis,
 } from './webview-profile-tab';
-import { esc, richTipBiAttrs as richTipAttrs, slugKey, tBiHtml } from './webview-helpers';
+import { esc, richTipBiAttrs as richTipAttrs, skeletonCard, slugKey, tBiHtml } from './webview-helpers';
 
 export interface ModelsTabOptions {
     orchestratorSettings?: OrchestratorSettings | null;
@@ -101,6 +105,12 @@ export interface ModelsTabOptions {
     showEmpiricalDisclaimer?: boolean;
     /** v2.0: Reference timestamp (ms) for deterministic elapsed ticks & OLS forecasts. */
     nowMs?: number;
+    /** Multi-provider external telemetry (Claude Code & Codex). */
+    externalProviders?: MultiProviderSnapshot | null;
+    externalProvidersLoading?: boolean;
+    providerFilter?: DashboardProviderFilter;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
+    surface?: 'ide' | 'app-sidecar';
 }
 
 const ORCH_ICON_SVG = '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/><path d="M8.5 7.5 11 15.5"/><path d="M15.5 7.5 13 15.5"/></svg>';
@@ -885,6 +895,113 @@ function buildWeeklyQuotaPaceCard(
     </section>`;
 }
 
+function formatProviderCompactTokens(n: number): string {
+    if (!Number.isFinite(n) || n <= 0) { return '0'; }
+    if (n >= 1_000_000) { return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`; }
+    if (n >= 1_000) { return `${Math.round(n / 1_000)}K`; }
+    return String(Math.round(n));
+}
+
+function buildExternalProvidersQuotaHtml(
+    externalProviders: MultiProviderSnapshot | null | undefined,
+    options: ModelsTabOptions,
+): string {
+    if (!externalProviders) { return ''; }
+    const items: ProviderAggregateSnapshot[] = [externalProviders.claudeCode, externalProviders.codex]
+        .filter(p => p.enabled && (p.available || p.activeSession || p.quota || p.todayTotals.calls > 0));
+    if (items.length === 0) { return ''; }
+
+    const nowMs = options.nowMs ?? Date.now();
+    const isUsed = options.quotaDirectionMode === 'used';
+    const currency = options.displayCurrency ?? { code: 'USD' as const };
+
+    const renderWinCell = (win: ProviderQuotaWindow | null | undefined): string => {
+        if (!win || win.remainingPercent === null) {
+            return `<span class="dim">N/A</span>`;
+        }
+        const pct = Math.round(isUsed ? 100 - win.remainingPercent : win.remainingPercent);
+        const reset = win.resetAtMs && win.resetAtMs > nowMs
+            ? ` <span class="dim">· ${esc(formatResetCountdownFromMs(win.resetAtMs - nowMs))}</span>`
+            : '';
+        const visual = resolveQuotaUsedBarVisual(win.remainingPercent, win.windowMinutes > 400 ? '7d' : '5h');
+        return `<div><strong>${pct}%</strong>${reset}<div style="height:4px;background:var(--ed-track,#e5e7eb);border-radius:2px;margin-top:4px;overflow:hidden;"><div style="height:100%;width:${Math.max(2, Math.min(100, pct))}%;background:${esc(visual.barColor || 'var(--ed-short)')};"></div></div></div>`;
+    };
+
+    const rowsHtml = items.map((p) => {
+        const title = p.provider === 'claude-code' ? 'Claude Code' : 'Codex (ChatGPT)';
+        const plan = p.quota?.planType ? ` <span class="badge">${esc(p.quota.planType)}</span>` : '';
+        const ctx = p.activeSession;
+        const ctxHtml = ctx
+            ? `<div><strong>${esc(formatProviderCompactTokens(ctx.usedTokens))} / ${esc(formatProviderCompactTokens(ctx.limitTokens))}</strong> <span class="dim">(${ctx.usagePercent.toFixed(1)}%)</span><div style="font-size:11px;" class="dim">${esc(ctx.modelDisplay)}</div></div>`
+            : `<span class="dim">${tBiHtml('No active session', '暂无活跃会话')}</span>`;
+        const todayCost = p.todayTotals.estimatedCostUsd > 0
+            ? esc(formatCurrencyAmount(p.todayTotals.estimatedCostUsd, currency, { mode: 'standard' }))
+            : '—';
+        return `<tr>
+            <td><strong>${esc(title)}</strong>${plan}<div style="font-size:11px;" class="dim">${formatNumber(p.todayTotals.calls)} ${tBiHtml('calls today', '今日调用')} · ${todayCost}</div></td>
+            <td>${renderWinCell(p.quota?.fiveHour)}</td>
+            <td>${renderWinCell(p.quota?.weekly)}</td>
+            <td>${ctxHtml}</td>
+        </tr>`;
+    }).join('');
+
+    const sectionHeadingHtml = options.providerFilter === 'claude-code'
+        ? esc('Claude Code')
+        : (options.providerFilter === 'codex'
+            ? esc('Codex (ChatGPT)')
+            : tBiHtml('External Providers (Claude Code & Codex)', '外部提供商（Claude Code 与 Codex）'));
+    return `<section id="external-provider-quotas" class="card" style="margin-bottom:14px;">
+        <div class="card-header"><h3>${sectionHeadingHtml}</h3></div>
+        <div class="table-wrap"><table>
+            <thead><tr>
+                <th>${tBiHtml('Provider', '提供商')}</th>
+                <th>5h ${isUsed ? tBiHtml('Used', '已用') : tBiHtml('Left', '剩余')}</th>
+                <th>7d ${isUsed ? tBiHtml('Used', '已用') : tBiHtml('Left', '剩余')}</th>
+                <th>${tBiHtml('Context Window', '上下文窗口')}</th>
+            </tr></thead>
+            <tbody>${rowsHtml}</tbody>
+        </table></div>
+    </section>`;
+}
+
+export function buildProviderQuickSetupBannerHtml(options: {
+    externalProviders?: MultiProviderSnapshot | null;
+    externalProvidersLoading?: boolean;
+    claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
+    surface?: 'ide' | 'app-sidecar';
+}): string {
+    if (options.externalProvidersLoading && !options.externalProviders) { return ''; }
+    const ext = options.externalProviders;
+    const bridge = options.claudeBridgeStatus;
+    if (!ext && !bridge) { return ''; }
+    const claudeEnabled = ext?.claudeCode?.enabled !== false;
+    const bridgeConnected = bridge?.state === 'connected';
+    const hasLiveClaudeQuota = Boolean(ext?.claudeCode?.quota?.fiveHour || ext?.claudeCode?.quota?.weekly);
+    if (!claudeEnabled || bridgeConnected || hasLiveClaudeQuota) { return ''; }
+
+    const isConflict = bridge?.state === 'custom_existing';
+    const isIde = options.surface !== 'app-sidecar';
+    return `<section class="card app-onboarding-banner" id="providerQuickSetupBanner" style="margin-bottom:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+                <strong>${tBiHtml('Connect Claude Code & Codex Telemetry', '一键连接 Claude Code 与 Codex 配额')}</strong>
+                <p class="app-onboarding-body" style="margin-top:4px;">${tBiHtml(
+                    'Codex (~/.codex) 5h/7d limits are auto-detected. Connect the lightweight statusLine bridge in ~/.claude/settings.json to unlock live 5h/7d quotas for Claude Code.',
+                    'Codex (~/.codex) 的 5h/7d 配额会自动识别。点击下方按钮写入轻量 statusLine 桥接即可启用 Claude Code 的实时 5h/7d 配额。',
+                )}</p>
+            </div>
+            <div class="app-onboarding-actions">
+                <button type="button" class="action-btn stg-btn-primary" data-action="setupClaudeBridge" data-feedback-id="providerBannerFeedback">
+                    ${ICON.bolt} <span>${isConflict ? tBiHtml('Replace statusLine with Bridge', '替换为本插件桥接') : tBiHtml('Connect Claude 5h/7d Bridge', '一键连接 Claude 5h/7d 桥接')}</span>
+                </button>
+                ${isIde ? `<button type="button" class="action-btn" data-action="openProviderWizard">${ICON.settings} <span>${tBiHtml('Setup Wizard…', '配置向导…')}</span></button>` : ''}
+                <button type="button" class="action-btn" data-action="openProviderSettings">${tBiHtml('Provider Settings', '目录与开关')}</button>
+                <span id="providerBannerFeedback" class="threshold-feedback" role="status"></span>
+            </div>
+        </div>
+    </section>`;
+}
+
 export function buildModelsTabContent(
     userInfo: UserStatusInfo | null,
     configs: ModelConfig[],
@@ -893,7 +1010,39 @@ export function buildModelsTabContent(
     const parts: string[] = [];
     const sortedConfigs = userInfo ? sortModels(configs, userInfo.modelSortOrder) : configs;
 
-    // 0. Stale-Safe Cached Banner (when RPC hiccup occurred)
+    // 0. External Providers (Claude Code & Codex)
+    const quickSetupHtml = buildProviderQuickSetupBannerHtml({
+        externalProviders: options.externalProviders,
+        externalProvidersLoading: options.externalProvidersLoading,
+        claudeBridgeStatus: options.claudeBridgeStatus,
+        surface: options.surface,
+    });
+    if (quickSetupHtml) {
+        parts.push(quickSetupHtml);
+    }
+    const externalQuotaHtml = buildExternalProvidersQuotaHtml(options.externalProviders, options);
+    if (externalQuotaHtml) {
+        parts.push(externalQuotaHtml);
+    } else if (options.externalProvidersLoading && !options.externalProviders) {
+        parts.push(`<section class="card acm-skel-grid">${skeletonCard(3, tBi('Loading Codex quotas…', '正在加载 Codex 配额…'))}${skeletonCard(3, tBi('Loading Claude Code quotas…', '正在加载 Claude Code 配额…'))}</section>`);
+    }
+
+    if (options.providerFilter === 'claude-code' || options.providerFilter === 'codex') {
+        if (parts.length === 0) {
+            const label = options.providerFilter === 'claude-code' ? 'Claude Code (~/.claude)' : 'Codex (~/.codex)';
+            return `
+                <section class="card empty">
+                    <h2>${ICON.bolt} <span>${esc(label)}</span></h2>
+                    <p class="empty-desc">${tBiHtml(
+                'No quota or usage data recorded yet for this provider.',
+                '该提供商暂无配额或用量记录。',
+            )}</p>
+                </section>`;
+        }
+        return parts.join('');
+    }
+
+    // 0b. Stale-Safe Cached Banner (when RPC hiccup occurred)
     const staleHtml = buildStaleBannerHtml(options.staleState);
     if (staleHtml) {
         parts.push(staleHtml);
@@ -988,6 +1137,7 @@ export function buildModelsTabContent(
             'Waiting for model-related data from the local service...',
             '正在等待本地服务返回模型相关数据...',
         )}</p>
+                <div class="acm-skel-grid" style="margin-top:10px">${skeletonCard(3, tBi('Loading models…', '正在加载模型…'))}${skeletonCard(3)}</div>
             </section>`;
     }
 

@@ -750,7 +750,7 @@ describe('[ide-bidirectional-hot-sync]', () => {
             expect(clearSpy).not.toHaveBeenCalled();
 
             // Trigger IDE manual refresh command -> pollContextUsage(true)
-            const refreshCmd = registeredCommands.get('antigravity-context-monitor.refresh');
+            const refreshCmd = registeredCommands.get('anticlaudex.refresh');
             expect(refreshCmd).toBeDefined();
             refreshCmd!();
             await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1), { timeout: 5_000 });
@@ -1625,7 +1625,7 @@ describe('[p2b-ide-shared-wiring]', () => {
 
             // Oversized SVG (>2400 B64) atomically falls back to compactLines without slicing footer command links
             const hugeB64 = 'A'.repeat(2500);
-            const footerLink = '[1.Overview](command:antigravity-context-monitor.showDetails?%5B%22overview%22%5D) · [Refresh](command:antigravity-context-monitor.refresh)';
+            const footerLink = '[1.Overview](command:anticlaudex.showDetails?%5B%22overview%22%5D) · [Refresh](command:anticlaudex.refresh)';
             const budgeted = budgetTooltipSections([
                 {
                     id: 'ctx',

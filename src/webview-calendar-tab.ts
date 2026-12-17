@@ -66,7 +66,7 @@ import {
 import { buildQuotaCapUiSummary, type QuotaCapUiSummary } from './monitor-overview';
 import type { ModelPricing } from './pricing-store';
 import { ICON } from './webview-icons';
-import { esc, escapeCsvCell, formatShortTime, richTipAttrs, slugKey } from './webview-helpers';
+import { esc, escapeCsvCell, formatShortTime, richTipAttrs, skeletonCard, slugKey } from './webview-helpers';
 import { normalizeModelDisplayName } from './models';
 import { formatCachePercent, formatLatency, formatSpeed } from './telemetry-metrics';
 import { maskAccountText, maskedOutputKeys, maskQuotaCapOutput } from './core/privacy-mask';
@@ -153,6 +153,8 @@ interface CalendarSharedOptions {
     account?: string | null;
     /** v2.0: Orthogonal `+CB` colorblind-safe SVG pattern overlay on heatmap squares. */
     a11yPatternOverlay?: boolean;
+    /** v2.0: Scanned Codex & Claude Code daily usage records merged into calendar totals. */
+    externalRecords?: DailyRecord[];
 }
 
 interface Rolling371Options {
@@ -663,6 +665,14 @@ function buildUnifiedDayMap(
         customPricing: options.customPricing,
         now: nowDate,
     });
+    if (options.externalRecords?.length) {
+        for (const ext of options.externalRecords) {
+            const prev = mergedRaw.get(ext.date);
+            mergedRaw.set(ext.date, prev
+                ? { ...prev, cycles: [...prev.cycles, ...ext.cycles] }
+                : ext);
+        }
+    }
 
     const sourceFilter: CalendarSourceFilter = options.sourceFilter ?? 'all';
     const filteredDays = new Map<string, AggregatedCalendarDay>();
@@ -1482,7 +1492,8 @@ function renderCalendar(
     const hasExternalSources = Boolean(
         options.liveLedger
         || (options.swarmGroupCosts && Object.keys(options.swarmGroupCosts).length > 0)
-        || (options.cliDays && options.cliDays.length > 0),
+        || (options.cliDays && options.cliDays.length > 0)
+        || (options.externalRecords && options.externalRecords.length > 0),
     );
     if (!store && !hasExternalSources && !options.archiveState) {
         return `
@@ -1492,6 +1503,7 @@ function renderCalendar(
             'Daily records are still loading.',
             '正在准备每日记录。',
         )}</p><button type="button" class="cal-export-btn" data-cal-retry>${biHtml('Refresh', '刷新')}</button>
+                <div class="acm-skel-grid" style="margin-top:12px">${skeletonCard(3, bi('Loading daily usage…', '正在加载每日统计…'))}${skeletonCard(3)}</div>
             </section>`;
     }
 
@@ -1525,6 +1537,9 @@ function renderCalendar(
         const note = cliOnly ? bi('CLI logs only.', '仅显示 CLI 日志。')
             : (filteredDays.size ? bi('Partial totals. ', '仅显示已知小计。') : '') + bi('Export paused.', '暂不可导出。');
         parts.push(`<div class="req-history"><span id="calArchiveNotice" role="status">${esc(message + ' ' + note)}</span><button type="button" class="cal-export-btn" id="calArchiveRetry" data-cal-retry>${biHtml('Refresh', '刷新')}</button></div>`);
+        if (options.archiveState === 'checking' && !filteredDays.size) {
+            parts.push(`<div class="acm-skel-grid" style="margin-bottom:12px">${skeletonCard(3, message)}${skeletonCard(3)}</div>`);
+        }
     }
     const technical = (options.copyRegister ?? getCopyRegister()) === 'technical';
     const sourceName = sourceLabel(sourceFilter, bi);

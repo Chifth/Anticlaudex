@@ -147,6 +147,53 @@ import {
     type WeeklyQuotaRunwayEstimate,
 } from './quota-runway';
 
+import { formatCacheSizeMb } from './providers/cache-size-scanner';
+import { ProviderStatusBarController } from './providers/provider-statusbar';
+import type {
+    AgentActivityIndicator,
+    AgentActivityStateMap,
+    AntigravityPoolContexts,
+    MultiProviderSnapshot,
+    PoolContextDisplay,
+    ProviderCacheSizes,
+    ProviderPeriodUsageSummary,
+    UsagePeriodMetric,
+} from './providers/types';
+
+export interface StatusBarDisplayPrefs {
+    showContext: boolean;
+    showQuota: boolean;
+    showResetCountdown: boolean;
+    showAiCredits: boolean;
+    showSpeed: boolean;
+    showCacheHit: boolean;
+    showSessionCost: boolean;
+    showQuotaValue: boolean;
+    showCacheSize?: boolean;
+    separateProviderItems?: boolean;
+}
+
+export function quotaHealthDot(remainingPct: number | null): string {
+    if (remainingPct === null || !Number.isFinite(remainingPct)) { return '⚪'; }
+    if (remainingPct >= 50) { return '🟢'; }
+    if (remainingPct >= 20) { return '🟡'; }
+    return '🔴';
+}
+
+function minRemainingFractionPercent(
+    fiveHourFrac: number | null | undefined,
+    weeklyFrac: number | null | undefined,
+): number | null {
+    const vals: number[] = [];
+    if (typeof fiveHourFrac === 'number' && Number.isFinite(fiveHourFrac)) {
+        vals.push(Math.max(0, Math.min(100, fiveHourFrac * 100)));
+    }
+    if (typeof weeklyFrac === 'number' && Number.isFinite(weeklyFrac)) {
+        vals.push(Math.max(0, Math.min(100, weeklyFrac * 100)));
+    }
+    return vals.length > 0 ? Math.min(...vals) : null;
+}
+
 export { calculateCompressionStats, computeOrchestratorSplit };
 export type { CompressionStats, OrchestratorSplitSummary };
 
@@ -206,7 +253,12 @@ export type {
     StatusBarThemeOptions,
 } from './core/statusbar-svg';
 
-const REFRESH_COMMAND = 'antigravity-context-monitor.refresh';
+const REFRESH_COMMAND = 'anticlaudex.refresh';
+const CONFIGURE_PROVIDERS_COMMAND = 'anticlaudex.configureProviders';
+const CONNECT_BRIDGE_COMMAND = 'anticlaudex.connectClaudeBridge';
+const MARK_ALL_READ_COMMAND = 'anticlaudex.markAllAgentsRead';
+const COMPACT_CONTEXT_COMMAND = 'anticlaudex.compactCurrentContext';
+const TRANSFER_CONTEXT_COMMAND = 'anticlaudex.transferContext';
 type HoverDestination = OverviewDestination | CanonicalTabId | 'gmdata' | 'pricing';
 
 // ─── Snapshot Types ───────────────────────────────────────────────────────────
@@ -256,6 +308,23 @@ export interface HoverCostSnapshot {
     todayHasUnpriced?: boolean;
     sessionCostUsd?: number | null;
     sessionHasUnpriced?: boolean;
+}
+
+export type ProviderIconBrand = 'gemini' | 'claude' | 'codex';
+
+export function providerBrandGlyph(
+    brand: ProviderIconBrand,
+    agentState: AgentActivityIndicator | undefined,
+    animFrame: number = 0,
+): string {
+    if (agentState?.isRunning) {
+        const frame = ((Math.floor(animFrame) % 8) + 8) % 8;
+        return `$(anticlaudex-${brand}-run-${frame})`;
+    }
+    if ((agentState?.unreadCompleted ?? 0) > 0) {
+        return `$(anticlaudex-${brand}-done)`;
+    }
+    return `$(anticlaudex-${brand})`;
 }
 
 interface ComputedHoverExtras {
@@ -367,9 +436,11 @@ function statusBarWindows(group: ModelQuotaGroup | undefined, nowMs: number, pic
     const legacy = !group?.fiveHourQuota && !group?.weeklyQuota;
     const reading = (fraction: number | null | undefined, reset?: string | null) => {
         const resetTimeMs = validResetTimestamp(reset);
+        const expired = resetTimeMs !== null && resetTimeMs <= nowMs;
         return {
-            remainingFraction: resetTimeMs !== null && resetTimeMs <= nowMs ? null : validQuotaFraction(fraction),
+            remainingFraction: expired ? null : validQuotaFraction(fraction),
             resetTimeMs,
+            expired,
         };
     };
     const window = group && resolveShortQuotaWindow(group);
@@ -674,7 +745,7 @@ function logDensityDiagOnce(
     if (densityDiagLogger) {
         densityDiagLogger(line);
     } else {
-        console.log(`[Antigravity Context Monitor] ${line}`);
+        console.log(`[Anticlaudex] ${line}`);
     }
 }
 
@@ -695,7 +766,7 @@ type LastRender =
 /** The quota value is the only folder-scoped monitor preference. */
 export function quotaStatusBarConfiguration(): vscode.WorkspaceConfiguration {
     const resource = vscode.window.activeTextEditor?.document?.uri ?? vscode.workspace.workspaceFolders?.[0]?.uri ?? null;
-    return vscode.workspace.getConfiguration('antigravityContextMonitor', resource);
+    return vscode.workspace.getConfiguration('anticlaudex', resource);
 }
 
 export class StatusBarManager {
@@ -707,7 +778,7 @@ export class StatusBarManager {
     private cachedPlanName: string = '';
     private cachedTierName: string = '';
     private resetCountdownTimer: NodeJS.Timeout | undefined;
-    private displayPrefs = {
+    private displayPrefs: StatusBarDisplayPrefs = {
         showContext: true,
         showQuota: true,
         showResetCountdown: true,
@@ -716,7 +787,31 @@ export class StatusBarManager {
         showCacheHit: false,
         showSessionCost: false,
         showQuotaValue: false,
+        showCacheSize: true,
+        separateProviderItems: false,
     };
+    private externalProviders: MultiProviderSnapshot | null = null;
+    private agentActivityState: AgentActivityStateMap = {};
+    private providerCacheSizes: ProviderCacheSizes | null = null;
+    private antigravityPoolContexts: AntigravityPoolContexts | null = null;
+    private antigravityPeriodUsage: ProviderPeriodUsageSummary | null = null;
+    private providerBars: ProviderStatusBarController | null = null;
+    private alertSplitItems: Array<{
+        item: vscode.StatusBarItem;
+        committedText: string;
+        committedBgId: string | undefined;
+        committedName: string | undefined;
+        committedTooltipValue: string | undefined;
+        visible: boolean;
+    }> = [];
+    private namedSplitItems = new Map<string, {
+        item: vscode.StatusBarItem;
+        committedText: string;
+        committedBgId: string | undefined;
+        committedName: string | undefined;
+        committedTooltipValue: string | undefined;
+        visible: boolean;
+    }>();
     private explicitShowQuotaValue: boolean | undefined;
     private pinnedQuotaPool: string | null = null;
     private cachedQuotaCapProjections: Record<string, StatusBarPoolQuotaCapInput> = {};
@@ -763,7 +858,7 @@ export class StatusBarManager {
     constructor() {
         this.statusBarItem = vscode.window.createStatusBarItem(
             vscode.StatusBarAlignment.Right,
-            100
+            110
         );
         this.statusBarItem.command = MONITOR_COMMAND;
         this.themeChangeDisposable = (
@@ -848,7 +943,7 @@ export class StatusBarManager {
 
     /** Resolve live VS Code `activeColorTheme.kind` (`HighContrast` -> `'hc-dark'`, `HighContrastLight` -> `'hc-light'`, `Dark` -> `'dark'`, `Light` -> `'light'`) merged with user `paper`/`ink`/`auto` + `a11yPatternOverlay`. */
     getResolvedTheme(): ResolvedStatusBarTheme {
-        const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+        const cfg = vscode.workspace.getConfiguration('anticlaudex');
         const liveActiveKind = (vscode.window as unknown as { activeColorTheme?: { kind?: number } }).activeColorTheme?.kind;
         const hostKind = this.explicitThemePrefs.hostThemeKind !== undefined
             ? this.explicitThemePrefs.hostThemeKind
@@ -883,7 +978,7 @@ export class StatusBarManager {
             }
             return resolvePerViewEffectiveLanguage('auto', getIdeLocaleSources());
         }
-        const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+        const cfg = vscode.workspace.getConfiguration('anticlaudex');
         const cfgPref = cfg.get<string | undefined>('languagePreference', undefined);
         if (cfgPref && isLanguage(cfgPref)) {
             return cfgPref;
@@ -898,7 +993,7 @@ export class StatusBarManager {
         if (this.explicitCopyRegister) {
             return this.explicitCopyRegister;
         }
-        const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+        const cfg = vscode.workspace.getConfiguration('anticlaudex');
         const cfgReg = cfg.get<string | undefined>('copyRegister', undefined);
         if (cfgReg && isCopyRegister(cfgReg)) {
             return cfgReg;
@@ -907,7 +1002,7 @@ export class StatusBarManager {
     }
 
     private resolveContextThresholds(): { warnPct: number; criticalPct: number } {
-        const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+        const cfg = vscode.workspace.getConfiguration('anticlaudex');
         const warnRaw = this.explicitContextWarnPct ?? cfg.get<number | undefined>('contextWarnPct', undefined);
         const critRaw = this.explicitContextCriticalPct ?? cfg.get<number | undefined>('contextCriticalPct', undefined);
         return normalizeContextThresholds(warnRaw, critRaw);
@@ -1159,6 +1254,8 @@ export class StatusBarManager {
         showCacheHit?: boolean;
         showSessionCost?: boolean;
         showQuotaValue?: boolean;
+        showCacheSize?: boolean;
+        separateProviderItems?: boolean;
         pinnedQuotaPool?: string | null;
     }): void {
         if (prefs.showContext !== undefined) { this.displayPrefs.showContext = prefs.showContext; }
@@ -1168,9 +1265,17 @@ export class StatusBarManager {
         if (prefs.showSpeed !== undefined) { this.displayPrefs.showSpeed = prefs.showSpeed; }
         if (prefs.showCacheHit !== undefined) { this.displayPrefs.showCacheHit = prefs.showCacheHit; }
         if (prefs.showSessionCost !== undefined) { this.displayPrefs.showSessionCost = prefs.showSessionCost; }
+        if (prefs.showCacheSize !== undefined) { this.displayPrefs.showCacheSize = prefs.showCacheSize; }
         if (prefs.showQuotaValue !== undefined) {
             this.explicitShowQuotaValue = prefs.showQuotaValue;
             this.displayPrefs.showQuotaValue = prefs.showQuotaValue;
+        }
+        if (prefs.separateProviderItems !== undefined) {
+            this.displayPrefs.separateProviderItems = prefs.separateProviderItems;
+            if (!prefs.separateProviderItems && this.providerBars) {
+                this.providerBars.dispose();
+                this.providerBars = null;
+            }
         }
         if (prefs.pinnedQuotaPool !== undefined) {
             this.pinnedQuotaPool = prefs.pinnedQuotaPool ? prefs.pinnedQuotaPool.trim() || null : null;
@@ -1185,7 +1290,7 @@ export class StatusBarManager {
         if (typeof barSetting === 'boolean') {
             return barSetting;
         }
-        const rootSetting = vscode.workspace.getConfiguration('antigravityContextMonitor').get<boolean | undefined>('showQuotaValue', undefined);
+        const rootSetting = vscode.workspace.getConfiguration('anticlaudex').get<boolean | undefined>('showQuotaValue', undefined);
         if (typeof rootSetting === 'boolean') {
             return rootSetting;
         }
@@ -1311,7 +1416,128 @@ export class StatusBarManager {
         this.cachedTierName = tierName || '';
     }
 
-    refreshFromConfig(): void {
+    setAgentActivityState(state: AgentActivityStateMap | null, nowMs = Date.now()): void {
+        const next: AgentActivityStateMap = state ?? {};
+        if (JSON.stringify(this.agentActivityState) === JSON.stringify(next)) {
+            return;
+        }
+        this.agentActivityState = next;
+        if (this.displayPrefs.separateProviderItems && this.providerBars && this.externalProviders) {
+            this.providerBars.update(this.externalProviders, {
+                prefs: this.displayPrefs,
+                quotaWindowMode: this.quotaWindowMode,
+                quotaDirectionMode: this.quotaDirectionMode,
+                currency: this.cachedCurrency,
+                theme: this.getResolvedTheme(),
+                agentActivityState: this.agentActivityState,
+                providerCacheSizes: this.providerCacheSizes,
+                nowMs,
+            });
+        }
+        if (this.lastRender.kind !== 'initializing') {
+            this.refreshCurrentRender(nowMs);
+        }
+    }
+
+    setAntigravityPoolContexts(contexts: AntigravityPoolContexts | null, nowMs = Date.now()): void {
+        const next = contexts ?? null;
+        if (JSON.stringify(this.antigravityPoolContexts) === JSON.stringify(next)) {
+            return;
+        }
+        this.antigravityPoolContexts = next;
+        if (this.lastRender.kind !== 'initializing') {
+            this.refreshCurrentRender(nowMs);
+        }
+    }
+
+    setAntigravityPeriodUsage(usage: ProviderPeriodUsageSummary | null): void {
+        this.antigravityPeriodUsage = usage ?? null;
+    }
+
+    setProviderCacheSizes(sizes: ProviderCacheSizes | null, nowMs = Date.now()): void {
+        const prev = this.providerCacheSizes;
+        if (
+            prev?.antigravityBytes === sizes?.antigravityBytes
+            && prev?.antigravityBrainBytes === sizes?.antigravityBrainBytes
+            && prev?.antigravityChatsBytes === sizes?.antigravityChatsBytes
+            && prev?.claudeCodeBytes === sizes?.claudeCodeBytes
+            && prev?.codexBytes === sizes?.codexBytes
+        ) {
+            return;
+        }
+        this.providerCacheSizes = sizes;
+        if (this.displayPrefs.separateProviderItems && this.providerBars && this.externalProviders) {
+            this.providerBars.update(this.externalProviders, {
+                prefs: this.displayPrefs,
+                quotaWindowMode: this.quotaWindowMode,
+                quotaDirectionMode: this.quotaDirectionMode,
+                currency: this.cachedCurrency,
+                theme: this.getResolvedTheme(),
+                agentActivityState: this.agentActivityState,
+                providerCacheSizes: this.providerCacheSizes,
+                nowMs,
+            });
+        }
+        if (this.lastRender.kind !== 'initializing') {
+            this.refreshCurrentRender(nowMs);
+        }
+    }
+
+    setExternalProviderSnapshots(snapshot: MultiProviderSnapshot | null, nowMs = Date.now()): void {
+        this.externalProviders = snapshot;
+        if (!this.displayPrefs.separateProviderItems) {
+            if (this.providerBars) {
+                this.providerBars.dispose();
+                this.providerBars = null;
+            }
+            if (this.lastRender.kind !== 'initializing') {
+                this.refreshCurrentRender(nowMs);
+            }
+            return;
+        }
+        const hasExternal = Boolean(
+            snapshot && (
+                (snapshot.claudeCode.enabled && (snapshot.claudeCode.available || snapshot.claudeCode.activeSession || snapshot.claudeCode.quota))
+                || (snapshot.codex.enabled && (snapshot.codex.available || snapshot.codex.activeSession || snapshot.codex.quota))
+            ),
+        );
+        if (!hasExternal) {
+            this.providerBars?.update(null, {
+                prefs: this.displayPrefs,
+                quotaWindowMode: this.quotaWindowMode,
+                quotaDirectionMode: this.quotaDirectionMode,
+                currency: this.cachedCurrency,
+                theme: this.getResolvedTheme(),
+                nowMs,
+            });
+            return;
+        }
+        if (!this.providerBars) {
+            this.providerBars = new ProviderStatusBarController();
+        }
+        this.providerBars.update(snapshot, {
+            prefs: this.displayPrefs,
+            quotaWindowMode: this.quotaWindowMode,
+            quotaDirectionMode: this.quotaDirectionMode,
+            currency: this.cachedCurrency,
+            theme: this.getResolvedTheme(),
+            agentActivityState: this.agentActivityState,
+            providerCacheSizes: this.providerCacheSizes,
+            nowMs,
+        });
+    }
+
+    private isExternalProviderVisible(agg: import('./providers/types').ProviderAggregateSnapshot | undefined): boolean {
+        return Boolean(agg && agg.enabled && (agg.available || agg.activeSession || agg.quota || agg.todayTotals.calls > 0));
+    }
+
+    private hasActiveExternalProviders(): boolean {
+        const s = this.externalProviders;
+        if (!s) { return false; }
+        return this.isExternalProviderVisible(s.claudeCode) || this.isExternalProviderVisible(s.codex);
+    }
+
+    private refreshCurrentRender(_nowMs = Date.now()): void {
         switch (this.lastRender.kind) {
             case 'update':
                 this.update(this.lastRender.usage);
@@ -1331,6 +1557,13 @@ export class StatusBarManager {
             default:
                 break;
         }
+    }
+
+    refreshFromConfig(): void {
+        if (this.displayPrefs.separateProviderItems && this.providerBars && this.externalProviders) {
+            this.setExternalProviderSnapshots(this.externalProviders);
+        }
+        this.refreshCurrentRender();
     }
 
     get monitorStatus(): MonitorStatus {
@@ -1356,12 +1589,31 @@ export class StatusBarManager {
     showDisconnected(message: string): void {
         this.lastRender = { kind: 'disconnected', message };
         this.clearStabilizedResetKeys('bar:');
-        this.renderStatus('$(debug-disconnect)', [t('statusBar.disconnectedLabel')], undefined, Date.now());
+        const nowMs = Date.now();
+        if (this.hasActiveExternalProviders()) {
+            if (!this.displayPrefs.separateProviderItems) {
+                const extTokens = this.buildExternalStatusTokens(nowMs);
+                if (extTokens.length > 0) {
+                    this.renderUnifiedTokens(
+                        [{ text: '⚪ AGY —', severity: 'ok', sepBefore: '', slotKey: 'bar:agy:disconnected', itemName: 'Antigravity' }, ...extTokens],
+                        nowMs,
+                    );
+                    return;
+                }
+            }
+            this.renderStatus('$(sparkle)', ['AGY —'], undefined, nowMs);
+            return;
+        }
+        this.renderStatus('$(debug-disconnect)', [t('statusBar.disconnectedLabel')], undefined, nowMs);
     }
 
     showNoConversation(limitStr: string = '1M', modelId?: string): void {
         this.lastRender = { kind: 'noConversation', limitStr, modelId };
         const nowMs = Date.now();
+        if (this.shouldUseUnifiedMultiProviderBar(modelId, nowMs)) {
+            this.renderUnifiedTokens(this.buildUnifiedBarTokens(modelId, nowMs, null, null), nowMs);
+            return;
+        }
         this.renderStatus('$(comment-discussion)', [
             this.displayPrefs.showContext ? t('statusBar.noConversationTooltip') : '',
             ...this.indicators(modelId, nowMs),
@@ -1371,6 +1623,10 @@ export class StatusBarManager {
     showIdle(limitStr: string = '1M', modelId?: string): void {
         this.lastRender = { kind: 'idle', limitStr, modelId };
         const nowMs = Date.now();
+        if (this.shouldUseUnifiedMultiProviderBar(modelId, nowMs)) {
+            this.renderUnifiedTokens(this.buildUnifiedBarTokens(modelId, nowMs, null, null), nowMs);
+            return;
+        }
         this.renderStatus('$(clock)', [
             this.displayPrefs.showContext ? t('statusBar.idle') : '',
             ...this.indicators(modelId, nowMs),
@@ -1423,7 +1679,27 @@ export class StatusBarManager {
 
         const backgroundColor = this.displayPrefs.showContext ? getSeverityColor(severity) : undefined;
         const context = used !== null && limit !== null ? `${formatTokenCount(used)}/${formatContextLimit(limit)}` : '—';
-        const flags = usage.hasGaps ? ' $(warning)' : isOverflow ? ' $(fold)' : '';
+        const showGapWarning = Boolean(usage.hasGaps && (used === null || limit === null));
+        const flags = showGapWarning ? ' $(warning)' : isOverflow ? ' $(fold)' : '';
+        if (this.shouldUseUnifiedMultiProviderBar(usage.model, nowMs)) {
+            const activeCtxDisplay: PoolContextDisplay | null = this.displayPrefs.showContext && used !== null && limit !== null && limit > 0
+                ? {
+                    usedTokens: used,
+                    limitTokens: limit,
+                    usagePercent: (used / limit) * 100,
+                    isOverflow,
+                    hasGaps: false,
+                    modelDisplayName: usage.modelDisplayName,
+                    title: usage.title,
+                    cascadeId: usage.cascadeId,
+                }
+                : null;
+            this.renderUnifiedTokens(
+                this.buildUnifiedBarTokens(usage.model, nowMs, projection, activeCtxDisplay),
+                nowMs,
+            );
+            return;
+        }
         this.renderStatus(this.displayPrefs.showContext ? getSeverityIcon(severity) : '$(pulse)', [
             this.displayPrefs.showContext ? `${context}${flags}` : '',
             ...this.indicators(usage.model, nowMs, projection),
@@ -1520,13 +1796,451 @@ export class StatusBarManager {
         return [quota, reset, credits, speedSegment, cacheSegment, costSegment];
     }
 
+    private shouldUseUnifiedMultiProviderBar(modelId: string | undefined, nowMs: number): boolean {
+        if (!this.displayPrefs.separateProviderItems && this.hasActiveExternalProviders()) {
+            return true;
+        }
+        const id = modelId ? resolveModelId(modelId) || modelId : undefined;
+        const groups = this.selectQuotaGroupsWithWindows(id, nowMs);
+        const hasGemini = groups.some(g => g.pool === 'gemini');
+        const hasClaude = groups.some(g => g.pool === 'premium');
+        return hasGemini && hasClaude;
+    }
+
+    private classifyQuotaSeverity(
+        window5h: { remainingFraction: number | null } | null,
+        window7d: { remainingFraction: number | null } | null,
+    ): StatusBarSeverity {
+        const minPct = minRemainingFractionPercent(
+            window5h?.remainingFraction ?? null,
+            window7d?.remainingFraction ?? null,
+        );
+        if (minPct === null) { return 'ok'; }
+        if (minPct <= 10) { return 'critical'; }
+        if (minPct <= 20) { return 'warning'; }
+        return 'ok';
+    }
+
+    private formatUnifiedPoolQuotaPart(opts: {
+        label: string;
+        window5h: { remainingFraction: number | null; resetTimeMs: number | null; expired?: boolean } | null;
+        window7d: { remainingFraction: number | null; resetTimeMs: number | null; expired?: boolean } | null;
+        resetKey: string;
+        activeBarKeys: Set<string>;
+        nowMs: number;
+        showClockIcon?: boolean;
+        groupForValue?: ModelQuotaGroup;
+        modelKeyForValue?: string;
+        agentState?: AgentActivityIndicator;
+    }): { text: string; severity: StatusBarSeverity } {
+        const frac5h = opts.window5h?.remainingFraction ?? null;
+        const frac7d = opts.window7d?.remainingFraction ?? null;
+        const hasExpired5h = Boolean(opts.window5h?.expired);
+        // Show 5h limit & reset countdown by default; switch to weekly (7d) when
+        // weekly remaining reaches <= 10%, when 5h is unavailable (unless 5h just expired and awaits refresh), or when user forced '7d'.
+        const weeklyCritical = frac7d !== null && frac7d <= 0.10;
+        const useWeekly = weeklyCritical
+            || (this.quotaWindowMode === '7d' && frac7d !== null)
+            || (frac5h === null && frac7d !== null && !(this.quotaWindowMode === '5h' && hasExpired5h));
+        const displayWindowKey: '5h' | '7d' = useWeekly ? '7d' : '5h';
+        const displayWin = useWeekly ? opts.window7d : opts.window5h;
+        const displayFrac = displayWin?.remainingFraction ?? null;
+
+        const healthPct = displayFrac !== null
+            ? Math.round(Math.max(0, Math.min(1, displayFrac)) * 100)
+            : minRemainingFractionPercent(frac5h, frac7d);
+        const dot = quotaHealthDot(healthPct);
+        const statusGlyph = opts.agentState?.isRunning
+            ? '$(loading~spin)'
+            : ((opts.agentState?.unreadCompleted ?? 0) > 0 ? `${dot}$(bell-dot)` : dot);
+
+        if (!this.displayPrefs.showQuota) {
+            return { text: `${statusGlyph} ${opts.label}`, severity: 'ok' };
+        }
+
+        const isUsedDir = this.quotaDirectionMode === 'used';
+        let pctText = displayWindowKey === '5h' && hasExpired5h
+            ? tBi('Reset…', '重置中…')
+            : 'N/A';
+        if (displayFrac !== null) {
+            const pctStr = quotaLabel(displayFrac, isUsedDir);
+            const compactVal = opts.groupForValue && opts.modelKeyForValue && this.isShowQuotaValueEnabled()
+                ? this.resolveCompactBarQuotaValue(opts.groupForValue, opts.modelKeyForValue, displayWindowKey, displayFrac)
+                : '';
+            const valPart = compactVal ? `${pctStr}·${compactVal}` : pctStr;
+            pctText = displayWindowKey === '7d' ? `7d ${valPart}` : valPart;
+        }
+
+        let resetPart = '';
+        if (this.displayPrefs.showResetCountdown) {
+            const resetMs = displayWin?.resetTimeMs;
+            if (typeof resetMs === 'number' && Number.isFinite(resetMs) && resetMs > opts.nowMs) {
+                const key = `${opts.resetKey}:${displayWindowKey}`;
+                const formatted = this.formatResetCountdown(new Date(resetMs).toISOString(), opts.nowMs, key);
+                if (formatted) {
+                    opts.activeBarKeys.add(key);
+                    resetPart = opts.showClockIcon ? formatted : formatted.replace(/^\$\(clock\)\s*/, '');
+                }
+            }
+        }
+
+        const parts = [`${statusGlyph} ${opts.label} ${pctText}`];
+        if (resetPart) { parts.push(resetPart); }
+        const severity: StatusBarSeverity = weeklyCritical
+            ? 'critical'
+            : (displayFrac === null
+                ? 'ok'
+                : (displayFrac <= 0.10 ? 'critical' : (displayFrac <= 0.20 ? 'warning' : 'ok')));
+        return {
+            text: parts.join(' '),
+            severity,
+        };
+    }
+
+    private formatContextSeverityToken(
+        ctx: { usedTokens: number; limitTokens: number; isOverflow?: boolean } | null | undefined,
+        sepBefore: string,
+    ): { text: string; severity: StatusBarSeverity; sepBefore: string } | null {
+        if (!this.displayPrefs.showContext || !ctx || ctx.usedTokens <= 0 || ctx.limitTokens <= 0) {
+            return null;
+        }
+        const { warnPct, criticalPct } = this.resolveContextThresholds();
+        const pct = (ctx.usedTokens / ctx.limitTokens) * 100;
+        const isOver = Boolean(ctx.isOverflow || pct >= DEFAULT_CONTEXT_OVERFLOW_PCT);
+        const sev: StatusBarSeverity = isOver
+            ? 'critical'
+            : classifyStatusBarContextSeverity(pct, warnPct, criticalPct);
+        const foldSuffix = isOver ? ' $(fold)' : '';
+        return {
+            text: `${formatTokenCount(ctx.usedTokens)}/${formatContextLimit(ctx.limitTokens)}${foldSuffix}`,
+            severity: sev,
+            sepBefore,
+        };
+    }
+
+    private buildExternalStatusTokens(
+        nowMs: number,
+        activeBarKeys = new Set<string>(),
+    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> {
+        if (this.displayPrefs.separateProviderItems || !this.externalProviders) { return []; }
+        const out: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> = [];
+        const addExternal = (agg: import('./providers/types').ProviderAggregateSnapshot, label: string, keyPrefix: string, agentKey: 'claude-code' | 'codex') => {
+            if (!this.isExternalProviderVisible(agg)) { return; }
+            const toWin = (w: import('./providers/types').ProviderQuotaWindow | null | undefined) => w
+                ? {
+                    remainingFraction: w.remainingPercent !== null ? Math.max(0, Math.min(1, w.remainingPercent / 100)) : null,
+                    resetTimeMs: w.resetAtMs ?? null,
+                }
+                : null;
+            const win5h = toWin(agg.quota?.fiveHour);
+            const win7d = toWin(agg.quota?.weekly);
+            const trackedState = this.agentActivityState[agentKey];
+            const agentState: AgentActivityIndicator | undefined = (trackedState || agg.isRunning)
+                ? {
+                    isRunning: Boolean(trackedState?.isRunning ?? agg.isRunning),
+                    unreadCompleted: trackedState?.unreadCompleted ?? 0,
+                }
+                : undefined;
+            const quotaPart = this.formatUnifiedPoolQuotaPart({
+                label,
+                window5h: win5h,
+                window7d: win7d,
+                resetKey: keyPrefix,
+                activeBarKeys,
+                nowMs,
+                agentState,
+            });
+            const displayName = agentKey === 'codex' ? 'Codex' : 'Claude Code';
+            out.push({
+                text: quotaPart.text,
+                severity: quotaPart.severity,
+                sepBefore: ' | ',
+                slotKey: `${keyPrefix}:quota`,
+                itemName: displayName,
+            });
+            if (agg.activeSession) {
+                const ctxTok = this.formatContextSeverityToken(
+                    { usedTokens: agg.activeSession.usedTokens, limitTokens: agg.activeSession.limitTokens },
+                    ' ',
+                );
+                if (ctxTok) {
+                    out.push({
+                        ...ctxTok,
+                        slotKey: `${keyPrefix}:ctx`,
+                        itemName: `${displayName} Context`,
+                    });
+                }
+            }
+        };
+        // Codex appears before Claude Code in the unified status bar
+        addExternal(this.externalProviders.codex, 'Codex', 'bar:ext-codex', 'codex');
+        addExternal(this.externalProviders.claudeCode, 'Claude', 'bar:ext-claude', 'claude-code');
+        return out;
+    }
+
+    private buildUnifiedBarTokens(
+        modelId: string | undefined,
+        nowMs: number,
+        projection: SurfaceObservationProjection | null | undefined,
+        activeCtxDisplay: PoolContextDisplay | null,
+    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> {
+        const id = modelId ? resolveModelId(modelId) || modelId : undefined;
+        const config = id ? this.cachedConfigs.find(c => (resolveModelId(c.model) || c.model) === id) : undefined;
+        const activeBarKeys = new Set<string>();
+        const allGroups = this.selectQuotaGroupsWithWindows(id, nowMs);
+        const geminiGroup = allGroups.find(g => g.pool === 'gemini');
+        const claudeGroup = allGroups.find(g => g.pool === 'premium');
+
+        const activePool = id ? getQuotaPoolKey(id) : 'gemini';
+        const geminiCtx = this.antigravityPoolContexts?.gemini
+            ?? (activePool !== 'premium' ? activeCtxDisplay : null);
+        const claudeCtx = this.antigravityPoolContexts?.claude
+            ?? (activePool === 'premium' ? activeCtxDisplay : null);
+
+        const tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> = [];
+        let hasAgyPool = false;
+
+        if (geminiGroup) {
+            const { short, week } = statusBarWindows(geminiGroup, nowMs);
+            const qp = this.formatUnifiedPoolQuotaPart({
+                label: 'Gemini',
+                window5h: short,
+                window7d: week,
+                resetKey: 'bar:gemini',
+                activeBarKeys,
+                nowMs,
+                groupForValue: geminiGroup,
+                modelKeyForValue: 'gemini',
+                agentState: this.agentActivityState['antigravity-gemini'],
+            });
+            tokens.push({ text: qp.text, severity: qp.severity, sepBefore: '', slotKey: 'bar:gemini:quota', itemName: 'Gemini' });
+            const ctxTok = this.formatContextSeverityToken(geminiCtx, ' ');
+            if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:gemini:ctx', itemName: 'Gemini Context' }); }
+            hasAgyPool = true;
+        }
+        if (claudeGroup) {
+            const { short, week } = statusBarWindows(claudeGroup, nowMs);
+            const qp = this.formatUnifiedPoolQuotaPart({
+                label: 'Claude',
+                window5h: short,
+                window7d: week,
+                resetKey: 'bar:premium',
+                activeBarKeys,
+                nowMs,
+                groupForValue: claudeGroup,
+                modelKeyForValue: 'premium',
+                agentState: this.agentActivityState['antigravity-claude'],
+            });
+            tokens.push({ text: qp.text, severity: qp.severity, sepBefore: hasAgyPool ? '  ' : '', slotKey: 'bar:agy-claude:quota', itemName: 'Claude (AGY)' });
+            const ctxTok = this.formatContextSeverityToken(claudeCtx, ' ');
+            if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:agy-claude:ctx', itemName: 'Claude (AGY) Context' }); }
+            hasAgyPool = true;
+        }
+        if (!hasAgyPool && id) {
+            const canonicalPool = getQuotaPoolKey(id);
+            const matched = allGroups.find(g => g.pool === canonicalPool || g.readings.some(r => r.model === id)) ?? allGroups[0];
+            const { short, week } = statusBarWindows(matched, nowMs, config);
+            if (short.remainingFraction !== null || week.remainingFraction !== null) {
+                const isClaudePool = canonicalPool === 'premium' || matched?.label === 'Claude / GPT';
+                const poolName = isClaudePool ? 'Claude (AGY)' : (matched?.label || 'Gemini');
+                const qp = this.formatUnifiedPoolQuotaPart({
+                    label: isClaudePool ? 'Claude' : (matched?.label || 'Gemini'),
+                    window5h: short,
+                    window7d: week,
+                    resetKey: `bar:${matched?.key ?? id}`,
+                    activeBarKeys,
+                    nowMs,
+                    groupForValue: matched,
+                    modelKeyForValue: canonicalPool ?? id,
+                    agentState: this.agentActivityState[isClaudePool ? 'antigravity-claude' : 'antigravity-gemini'],
+                });
+                tokens.push({
+                    text: qp.text,
+                    severity: qp.severity,
+                    sepBefore: '',
+                    slotKey: isClaudePool ? 'bar:agy-claude:quota' : 'bar:gemini:quota',
+                    itemName: poolName,
+                });
+                const ctxTok = this.formatContextSeverityToken(isClaudePool ? claudeCtx : geminiCtx, ' ');
+                if (ctxTok) {
+                    tokens.push({
+                        ...ctxTok,
+                        slotKey: isClaudePool ? 'bar:agy-claude:ctx' : 'bar:gemini:ctx',
+                        itemName: `${poolName} Context`,
+                    });
+                }
+                hasAgyPool = true;
+            }
+        }
+        if (!hasAgyPool && activeCtxDisplay) {
+            const ctxTok = this.formatContextSeverityToken(activeCtxDisplay, '');
+            if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:agy:ctx', itemName: 'Context' }); }
+        }
+
+        const extTokens = this.buildExternalStatusTokens(nowMs, activeBarKeys);
+        if (tokens.length === 0 && extTokens.length > 0) {
+            extTokens[0] = { ...extTokens[0], sepBefore: '' };
+        }
+        tokens.push(...extTokens);
+        this.pruneStabilizedResetKeys('bar:', activeBarKeys);
+
+        if (this.displayPrefs.showAiCredits && this.cachedCreditsTotal !== null) {
+            tokens.push({ text: `$(zap) ${formatNumber(this.cachedCreditsTotal)}`, severity: 'ok', sepBefore: ' | ' });
+        }
+        const primary = suppressSessionTelemetry(projection) ? undefined : this.cachedTelemetry?.primary;
+        const aggSpeed = primary ? selectAggregateSpeedMetric(primary, this.speedMetricMode) : null;
+        const fallbackSpeed = aggSpeed ? (aggSpeed.latestTokPerSec ?? aggSpeed.weightedTokPerSec) : null;
+        const publishedSpeed = projection?.speedMode === this.speedMetricMode ? projection.displaySpeedTps : null;
+        const speed = publishedSpeed ?? fallbackSpeed;
+        const activeLang = this.resolveActiveLanguage();
+        const activeRegister = this.resolveActiveCopyRegister();
+        const speedModeSuffix = this.speedMetricMode === 'e2e' ? ' E2E' : '';
+        if (this.displayPrefs.showSpeed && speed !== null && speed > 0) {
+            tokens.push({ text: `$(pulse) ${formatSpeedForRegister(speed, activeLang, activeRegister)}${speedModeSuffix}`, severity: 'ok', sepBefore: ' | ' });
+        }
+        const cacheLabel = activeLang === 'zh' ? '缓存' : 'Cache';
+        if (this.displayPrefs.showCacheHit && primary && primary.totalPromptTokens > 0 && primary.tokenCacheHitRate !== null) {
+            tokens.push({ text: `${cacheLabel} ${formatCachePercent(primary.tokenCacheHitRate)}`, severity: 'ok', sepBefore: ' | ' });
+        }
+        const sessionCost = this.effectiveSessionCost(projection);
+        if (this.displayPrefs.showSessionCost && sessionCost !== null) {
+            tokens.push({ text: `$(credit-card) ${this.formatDisplayCost(sessionCost, 'standard')}`, severity: 'ok', sepBefore: ' | ' });
+        }
+        return tokens;
+    }
+
+    private hideAlertSplitItems(fromIndex = 0, activeNamedKeys?: ReadonlySet<string>): void {
+        for (let i = fromIndex; i < this.alertSplitItems.length; i++) {
+            const slot = this.alertSplitItems[i];
+            if (slot.visible) {
+                slot.item.hide();
+                slot.visible = false;
+            }
+        }
+        for (const [key, slot] of this.namedSplitItems) {
+            if (!activeNamedKeys?.has(key) && slot.visible) {
+                slot.item.hide();
+                slot.visible = false;
+            }
+        }
+    }
+
+    private renderUnifiedTokens(
+        tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }>,
+        nowMs: number,
+    ): void {
+        const clean = tokens.filter(t => t.text.length > 0);
+        if (clean.length === 0) {
+            this.hideAlertSplitItems(0);
+            this.renderStatus('', [], undefined, nowMs);
+            return;
+        }
+
+        // Isolate each AI provider's quota and context token into its own StatusBarItem
+        // so users can hover, highlight, and toggle each AI + context independently, while
+        // still isolating any warning/critical metric alerts.
+        const chunks: Array<{ text: string; severity: StatusBarSeverity; slotKey?: string; itemName?: string }> = [];
+        for (const tok of clean) {
+            const prev = chunks[chunks.length - 1];
+            if (!tok.slotKey && !prev?.slotKey && tok.severity === 'ok' && prev && prev.severity === 'ok') {
+                prev.text += `${tok.sepBefore}${tok.text}`;
+            } else {
+                const leadingSep = (!tok.slotKey && tok.severity === 'ok' && prev && !prev.slotKey && prev.severity !== 'ok' && tok.sepBefore === ' | ')
+                    ? '| '
+                    : '';
+                if (!tok.slotKey && tok.severity !== 'ok' && tok.sepBefore === ' | ' && prev && !prev.slotKey && prev.severity === 'ok') {
+                    prev.text = `${prev.text} |`;
+                }
+                chunks.push({
+                    text: `${leadingSep}${tok.text}`,
+                    severity: tok.severity,
+                    slotKey: tok.slotKey,
+                    itemName: tok.itemName,
+                });
+            }
+        }
+
+        const primary = chunks[0];
+        const baseName = t('statusBar.name');
+        const primaryName = primary.itemName ? `${baseName} · ${primary.itemName}` : baseName;
+        this.renderStatus('', [primary.text], getSeverityColor(primary.severity), nowMs, '  ·  ', chunks.length > 1, primaryName);
+
+        if (chunks.length <= 1) {
+            this.hideAlertSplitItems(0);
+            return;
+        }
+
+        const UNIFIED_SLOT_PRIORITY: Record<string, number> = {
+            'bar:gemini:quota': 110,
+            'bar:gemini:ctx': 109,
+            'bar:agy-claude:quota': 108,
+            'bar:agy-claude:ctx': 107,
+            'bar:agy:ctx': 107,
+            'bar:agy:disconnected': 110,
+            'bar:ext-codex:quota': 106,
+            'bar:ext-codex:ctx': 105,
+            'bar:ext-claude:quota': 104,
+            'bar:ext-claude:ctx': 103,
+        };
+        const sharedTooltipValue = this.committedTooltipValue ?? '';
+        const sharedTooltip = this.statusBarItem.tooltip;
+        const activeNamedKeys = new Set<string>();
+        let metricsSeq = 0;
+
+        for (let i = 1; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            const slotKey = chunk.slotKey ?? `metrics:${metricsSeq++}`;
+            activeNamedKeys.add(slotKey);
+            let slot = this.namedSplitItems.get(slotKey);
+            if (!slot) {
+                const priority = UNIFIED_SLOT_PRIORITY[slotKey] ?? (102 - metricsSeq);
+                const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, priority);
+                const label = chunk.itemName || (chunk.slotKey ? chunk.slotKey : `Metrics ${metricsSeq}`);
+                item.name = `${baseName} · ${label}`;
+                item.command = MONITOR_COMMAND;
+                slot = { item, committedText: '', committedBgId: undefined, committedName: item.name, committedTooltipValue: undefined, visible: false };
+                this.namedSplitItems.set(slotKey, slot);
+            }
+            const nextSlotName = `${baseName} · ${chunk.itemName || (chunk.slotKey ? chunk.slotKey : 'Metrics')}`;
+            if (slot.committedName !== nextSlotName) {
+                slot.committedName = nextSlotName;
+                slot.item.name = nextSlotName;
+            }
+            const bg = getSeverityColor(chunk.severity);
+            const bgId = bg?.id;
+            if (slot.committedBgId !== bgId) {
+                slot.committedBgId = bgId;
+                slot.item.backgroundColor = bg;
+            }
+            if (slot.committedText !== chunk.text) {
+                slot.committedText = chunk.text;
+                slot.item.text = chunk.text;
+            }
+            if (slot.committedTooltipValue !== sharedTooltipValue) {
+                slot.committedTooltipValue = sharedTooltipValue;
+                slot.item.tooltip = sharedTooltip;
+            }
+            if (!slot.visible) {
+                slot.item.show();
+                slot.visible = true;
+            }
+        }
+        this.hideAlertSplitItems(this.alertSplitItems.length, activeNamedKeys);
+    }
+
     private renderStatus(
         icon: string,
         segments: string[],
         backgroundColor?: vscode.ThemeColor,
         nowMs: number = Date.now(),
+        separator: string = '  ·  ',
+        keepAlertSplits = false,
+        itemNameOverride?: string,
     ): void {
-        this.commitName(t('statusBar.name'));
+        if (!keepAlertSplits) {
+            this.hideAlertSplitItems(0);
+        }
+        this.commitName(itemNameOverride ?? t('statusBar.name'));
 
         const nextBgId = backgroundColor?.id;
         const theme = this.getResolvedTheme();
@@ -1542,7 +2256,7 @@ export class StatusBarManager {
         }
 
         const text = segments.filter(Boolean);
-        const nextText = text.length ? `${icon} ${text.join('  ·  ')}` : icon;
+        const nextText = text.length ? (icon ? `${icon} ${text.join(separator)}` : text.join(separator)) : icon;
         if (this.committedText !== nextText) {
             this.committedText = nextText;
             this.statusBarItem.text = nextText;
@@ -1551,6 +2265,9 @@ export class StatusBarManager {
         const state = monitorStatusLabel(this.monitorStatus.state);
         const spoken = text.filter(part => part !== state)
             .map(part => part
+                .replace(/\$\(anticlaudex-gemini[^)]*\)/g, 'Gemini')
+                .replace(/\$\(anticlaudex-claude[^)]*\)/g, 'Claude')
+                .replace(/\$\(anticlaudex-codex[^)]*\)/g, 'Codex')
                 .replace('$(layers)', () => this.quotaWindowMode === '5h' && this.quotaDirectionMode === 'remaining'
                     ? tBi('5-hour quota', '5 小时配额') : '')
                 .replace('$(clock)', () => tBi('Reset in', '距离重置还有'))
@@ -1574,7 +2291,17 @@ export class StatusBarManager {
             this.committedTooltipValue = nextTooltipValue;
             const tooltip = new vscode.MarkdownString(nextTooltipValue);
             tooltip.supportThemeIcons = true;
-            tooltip.isTrusted = { enabledCommands: [MONITOR_COMMAND, REFRESH_COMMAND] };
+            tooltip.isTrusted = {
+                enabledCommands: [
+                    MONITOR_COMMAND,
+                    REFRESH_COMMAND,
+                    CONFIGURE_PROVIDERS_COMMAND,
+                    CONNECT_BRIDGE_COMMAND,
+                    MARK_ALL_READ_COMMAND,
+                    COMPACT_CONTEXT_COMMAND,
+                    TRANSFER_CONTEXT_COMMAND,
+                ],
+            };
             this.statusBarItem.tooltip = tooltip;
         }
     }
@@ -1597,12 +2324,18 @@ export class StatusBarManager {
         const currentModel = this.lastRender.kind === 'idle' || this.lastRender.kind === 'noConversation'
             ? this.lastRender.modelId : usage?.model;
         const groups = connected ? this.selectQuotaGroupsWithWindows(currentModel, nowMs) : [];
+        const lang = this.resolveActiveLanguage();
 
-        const cfg = vscode.workspace.getConfiguration('antigravityContextMonitor');
+        // In multi-AI mode (Antigravity + Codex / Claude Code), render the clean, structured
+        // executive tooltip instead of the legacy single-provider SVG table.
+        if (this.hasActiveExternalProviders()) {
+            return this.buildMultiAiHoverMarkdown(nowMs, groups, usage, lang);
+        }
+
+        const cfg = vscode.workspace.getConfiguration('anticlaudex');
         const density = resolveConfiguredDensity(cfg.get<string>('statusBar.tooltipDensity', 'auto'));
         const rawZoom = vscode.workspace.getConfiguration('window').get<number>('zoomLevel', 0);
         const zoom = Number.isFinite(rawZoom) ? rawZoom : 0;
-        const lang = this.resolveActiveLanguage();
         const copyRegister = this.resolveActiveCopyRegister();
         const mode = resolveEffectiveMode(density, zoom, groups.length, lang);
         const full = density === 'full';
@@ -1685,6 +2418,16 @@ export class StatusBarManager {
             this.clearStabilizedResetKeys('5h:');
             this.clearStabilizedResetKeys('fb:');
             this.clearStabilizedResetKeys('wk:');
+        }
+
+        const hasAntigravityCache = this.displayPrefs.showCacheSize !== false
+            && typeof this.providerCacheSizes?.antigravityBytes === 'number'
+            && this.providerCacheSizes.antigravityBytes > 0;
+        if ((!this.displayPrefs.separateProviderItems && this.hasActiveExternalProviders()) || hasAntigravityCache) {
+            const extSection = this.buildExternalProvidersHoverSection(nowMs, lang);
+            if (extSection) {
+                sections.push(extSection);
+            }
         }
 
         // P0: Pinned 1-Click 7-Tab + Refresh Footer Action Bar
@@ -2393,7 +3136,12 @@ export class StatusBarManager {
                 w?.remainingFraction != null && validQuotaFraction(w.remainingFraction) === null);
             const picker = malformed && fiveHourFraction === null && weeklyValid === null && group.minimum !== null
                 ? ` · ${tBi('Model list (window unknown)', '模型列表（时段未知）')} **${quotaLabel(group.minimum, isUsedDir)}**` : '';
-            const poolCell = `${isHighlighted ? `**${label}**` : label}${role}${provSuffix}${baseSuffix}${picker}`;
+            const actKey = group.pool === 'premium' ? 'antigravity-claude' : 'antigravity-gemini';
+            const actState = this.agentActivityState[actKey];
+            const actBadge = actState?.isRunning
+                ? ' · $(loading~spin) Running'
+                : ((actState?.unreadCompleted ?? 0) > 0 ? ` · $(bell-dot) Unread (${actState!.unreadCompleted})` : '');
+            const poolCell = `${isHighlighted ? `**${label}**` : label}${role}${actBadge}${provSuffix}${baseSuffix}${picker}`;
             const fiveHourDisplayNum = fiveHourFraction === null ? null
                 : isUsedDir ? 100 - fiveHourFraction * 100 : fiveHourFraction * 100;
             let fiveHourPct = quotaLabel(fiveHourFraction, isUsedDir);
@@ -2644,15 +3392,456 @@ export class StatusBarManager {
             return `[${label}](command:${MONITOR_COMMAND}?${query})`;
         };
         const refreshLink = `[${isZh ? '刷新' : 'Refresh'}](command:${REFRESH_COMMAND})`;
+        const setupLink = `[$(plug) ${isZh ? '连接 Claude/Codex' : 'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND})`;
+        const totalUnread = Object.values(this.agentActivityState).reduce((s, v) => s + (v?.unreadCompleted ?? 0), 0);
+        const clearUnreadLink = totalUnread > 0
+            ? `[$(bell-dot) ${isZh ? '已读' : 'Mark Read'}](command:${MARK_ALL_READ_COMMAND})`
+            : '';
         const links = [
             ...navItems.map(([dest, label]) => link(dest, label)),
+            setupLink,
+            clearUnreadLink,
             refreshLink,
-        ];
+        ].filter(Boolean);
         return {
             id: 'footer',
             priority: 0,
             pinBottom: true,
             lines: [links.join(' · ')],
+        };
+    }
+
+    private formatAbbrevTokens(tokens: number): string {
+        if (!Number.isFinite(tokens) || tokens <= 0) { return '0'; }
+        if (tokens >= 1_000_000_000) {
+            const b = tokens / 1_000_000_000;
+            return `${(b >= 10 ? b.toFixed(1) : b.toFixed(2)).replace(/\.?0+$/, '')}B`;
+        }
+        if (tokens >= 1_000_000) {
+            const m = tokens / 1_000_000;
+            return `${(m >= 100 ? m.toFixed(0) : m.toFixed(1)).replace(/\.0$/, '')}M`;
+        }
+        if (tokens >= 1_000) {
+            const k = tokens / 1_000;
+            return `${(k >= 100 ? k.toFixed(0) : k.toFixed(1)).replace(/\.0$/, '')}k`;
+        }
+        return `${Math.round(tokens)}`;
+    }
+
+    private formatHoverMoney(usd: number): string {
+        if (!Number.isFinite(usd) || usd <= 0) { return '$0'; }
+        if (this.cachedCurrency.code === 'USD') {
+            if (usd >= 1000) { return `$${(usd / 1000).toFixed(2).replace(/\.?0+$/, '')}k`; }
+            if (usd >= 100) { return `$${Math.round(usd)}`; }
+            if (usd >= 10) { return `$${usd.toFixed(1).replace(/\.0$/, '')}`; }
+            return `$${usd.toFixed(2)}`;
+        }
+        return this.formatDisplayCost(usd, 'standard');
+    }
+
+    private formatPeriodCell(m: UsagePeriodMetric | null | undefined): string {
+        if (!m || (m.tokens <= 0 && m.costUsd <= 0)) { return '—'; }
+        const tokPart = m.tokens > 0 ? this.formatAbbrevTokens(m.tokens) : '';
+        const costPart = m.costUsd > 0 ? this.formatHoverMoney(m.costUsd) : '';
+        if (tokPart && costPart) { return `${tokPart}\u00A0·\u00A0${costPart}`; }
+        return tokPart || costPart || '—';
+    }
+
+    private buildMultiAiHoverMarkdown(
+        nowMs: number,
+        groups: readonly ModelQuotaGroup[],
+        usage: ContextUsage | null,
+        lang: Language,
+    ): string {
+        const s = this.externalProviders;
+        const isUsedDir = this.quotaDirectionMode === 'used';
+        const nb = (text: string): string => text.replace(/ /g, '\u00A0');
+
+        // Remaining days in current billing cycle (or calendar month fallback) for monthly remaining estimate
+        const nowDate = new Date(nowMs);
+        const daysInMonth = new Date(nowDate.getFullYear(), nowDate.getMonth() + 1, 0).getDate();
+        const daysLeftInMonth = Math.max(
+            1,
+            this.getDaysUntilRefresh(nowMs) ?? (daysInMonth - nowDate.getDate() + 1),
+        );
+
+        const aiActions = (provider: 'antigravity' | 'codex' | 'claude-code', titleName: string): string => {
+            const q = encodeURIComponent(JSON.stringify([provider]));
+            return `[$(fold)](command:${COMPACT_CONTEXT_COMMAND}?${q} "Compact ${titleName}")\u2060\u00A0\u2060[$(arrow-swap)](command:${TRANSFER_CONTEXT_COMMAND}?${q} "Transfer ${titleName} chat")`;
+        };
+
+        const fmtQuotaCell = (remFrac: number | null, resetMs: number | null): string => {
+            if (remFrac === null || !Number.isFinite(remFrac)) { return '—'; }
+            const pct = quotaLabel(remFrac, isUsedDir);
+            const reset = typeof resetMs === 'number' && Number.isFinite(resetMs) && resetMs > nowMs
+                ? `·${nb(formatResetCountdownFromMs(resetMs - nowMs))}`
+                : '';
+            return `**${pct}**${reset}`;
+        };
+
+        const fmtEstMoney = (usd: number): string => {
+            if (this.cachedCurrency.code === 'USD' && usd >= 10 && usd < 1000) {
+                return `$${Math.round(usd)}`;
+            }
+            return this.formatHoverMoney(usd);
+        };
+
+        const fmtEstPiece = (tokens: number | null, usd: number | null): string => {
+            const hasT = typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0;
+            const hasU = typeof usd === 'number' && Number.isFinite(usd) && usd > 0;
+            if (hasT && hasU) { return nb(`~${this.formatAbbrevTokens(tokens!)}·${fmtEstMoney(usd!)}`); }
+            if (hasU) { return nb(`~${fmtEstMoney(usd!)}`); }
+            if (hasT) { return nb(`~${this.formatAbbrevTokens(tokens!)}`); }
+            return '—';
+        };
+
+        // Blended tokens-per-USD for Antigravity from historical rollups
+        const agyRollup = this.antigravityPeriodUsage;
+        const pickRatio = (u: ProviderPeriodUsageSummary | null | undefined): number | null => {
+            if (!u) { return null; }
+            for (const p of [u.week, u.month, u.total, u.today]) {
+                if (p.tokens > 0 && p.costUsd >= 0.05) {
+                    return p.tokens / p.costUsd;
+                }
+            }
+            return null;
+        };
+        const agyTokPerUsd = pickRatio(agyRollup);
+
+        // ── 1. Quotas & Estimated Remaining Grid (left-aligned, no wrapping) ──
+        const quotaRows: string[] = [
+            `| AI | \u00A0 | 5h | 7d | Left\u00A05h | Left\u00A07d | Left\u00A0Mo |`,
+            '|:---|:---|:---|:---|:---|:---|:---|',
+        ];
+
+        const pushAgyPoolRow = (poolKey: 'gemini' | 'premium', labelMd: string, titleName: string, agentKey: 'antigravity-gemini' | 'antigravity-claude') => {
+            const grp = groups.find(g => g.pool === poolKey);
+            if (!grp) { return; }
+            const { short, week } = statusBarWindows(grp, nowMs);
+            const f5 = short.remainingFraction;
+            const f7 = week.remainingFraction;
+            const dot = quotaHealthDot(minRemainingFractionPercent(f5, f7));
+            const st = this.agentActivityState[agentKey];
+            const tag = st?.isRunning ? '\u00A0$(loading~spin)' : ((st?.unreadCompleted ?? 0) > 0 ? '\u00A0$(bell-dot)' : '');
+
+            const capInput = this.cachedQuotaCapProjections[poolKey] ?? this.cachedQuotaCapProjections[grp.key];
+            const cap5Usd = capInput?.fiveHour?.isEstimated && capInput.fiveHour.impliedCapUsd && capInput.fiveHour.impliedCapUsd > 0
+                ? capInput.fiveHour.impliedCapUsd
+                : null;
+            const cap7Usd = capInput?.weekly?.isEstimated && capInput.weekly.impliedCapUsd && capInput.weekly.impliedCapUsd > 0
+                ? capInput.weekly.impliedCapUsd
+                : null;
+            const left5Usd = cap5Usd !== null && f5 !== null ? cap5Usd * Math.max(0, Math.min(1, f5)) : null;
+            const left7Usd = cap7Usd !== null && f7 !== null ? cap7Usd * Math.max(0, Math.min(1, f7)) : null;
+            const leftMoUsd = left7Usd !== null && cap7Usd !== null
+                ? left7Usd + Math.max(0, (daysLeftInMonth - 7) / 7) * cap7Usd
+                : (left5Usd !== null && cap5Usd !== null ? left5Usd + Math.max(0, daysLeftInMonth * 3 - 1) * cap5Usd : null);
+
+            const left5Tok = left5Usd !== null && agyTokPerUsd ? left5Usd * agyTokPerUsd : null;
+            const left7Tok = left7Usd !== null && agyTokPerUsd ? left7Usd * agyTokPerUsd : null;
+            const leftMoTok = leftMoUsd !== null && agyTokPerUsd ? leftMoUsd * agyTokPerUsd : null;
+
+            const actions = aiActions('antigravity', titleName);
+            quotaRows.push(
+                `| ${dot}\u00A0${labelMd}${tag} | ${actions} | ${fmtQuotaCell(f5, short.resetTimeMs)} | ${fmtQuotaCell(f7, week.resetTimeMs)} | ${fmtEstPiece(left5Tok, left5Usd)} | ${fmtEstPiece(left7Tok, left7Usd)} | ${fmtEstPiece(leftMoTok, leftMoUsd)} |`,
+            );
+        };
+
+        pushAgyPoolRow('gemini', '**Gemini**', 'Antigravity Gemini', 'antigravity-gemini');
+        pushAgyPoolRow('premium', '**Claude**\u00A0*(AGY)*', 'Antigravity Claude', 'antigravity-claude');
+
+        const pushExtQuotaRow = (
+            agg: import('./providers/types').ProviderAggregateSnapshot | undefined,
+            label: string,
+            agentKey: 'codex' | 'claude-code',
+        ) => {
+            if (!agg || !this.isExternalProviderVisible(agg)) { return; }
+            const q5 = agg.quota?.fiveHour;
+            const q7 = agg.quota?.weekly;
+            const f5 = q5 && q5.remainingPercent !== null ? Math.max(0, Math.min(1, q5.remainingPercent / 100)) : null;
+            const f7 = q7 && q7.remainingPercent !== null ? Math.max(0, Math.min(1, q7.remainingPercent / 100)) : null;
+            const dot = quotaHealthDot(minRemainingFractionPercent(f5, f7));
+            const st = this.agentActivityState[agentKey];
+            const running = Boolean(st?.isRunning ?? agg.isRunning);
+            const unread = st?.unreadCompleted ?? 0;
+            const tag = running ? '\u00A0$(loading~spin)' : (unread > 0 ? '\u00A0$(bell-dot)' : '');
+
+            const pu = agg.periodUsage;
+            let left5Tok: number | null = null;
+            let left5Usd: number | null = null;
+            if (f5 !== null && f5 > 0 && f5 <= 0.97 && pu?.active5h && (pu.active5h.tokens > 0 || pu.active5h.costUsd > 0)) {
+                const used5 = 1 - f5;
+                left5Tok = pu.active5h.tokens > 0 ? (pu.active5h.tokens / used5) * f5 : null;
+                left5Usd = pu.active5h.costUsd > 0 ? (pu.active5h.costUsd / used5) * f5 : null;
+            }
+            let left7Tok: number | null = null;
+            let left7Usd: number | null = null;
+            let cap7Tok: number | null = null;
+            let cap7Usd: number | null = null;
+            if (f7 !== null && f7 > 0 && f7 <= 0.97 && pu?.week && (pu.week.tokens > 0 || pu.week.costUsd > 0)) {
+                const used7 = 1 - f7;
+                cap7Tok = pu.week.tokens > 0 ? pu.week.tokens / used7 : null;
+                cap7Usd = pu.week.costUsd > 0 ? pu.week.costUsd / used7 : null;
+                left7Tok = cap7Tok !== null ? cap7Tok * f7 : null;
+                left7Usd = cap7Usd !== null ? cap7Usd * f7 : null;
+            }
+            const extraWeeks = Math.max(0, (daysLeftInMonth - 7) / 7);
+            const leftMoTok = left7Tok !== null && cap7Tok !== null ? left7Tok + extraWeeks * cap7Tok : null;
+            const leftMoUsd = left7Usd !== null && cap7Usd !== null ? left7Usd + extraWeeks * cap7Usd : null;
+
+            const c5 = agentKey === 'claude-code' && f5 === null && f7 === null
+                ? `[$(plug)\u00A0Connect](command:${CONNECT_BRIDGE_COMMAND})`
+                : fmtEstPiece(left5Tok, left5Usd);
+            const c7 = fmtEstPiece(left7Tok, left7Usd);
+            const cMo = fmtEstPiece(leftMoTok, leftMoUsd);
+            const actions = aiActions(agentKey, label);
+            quotaRows.push(
+                `| ${dot}\u00A0**${nb(label)}**${tag} | ${actions} | ${fmtQuotaCell(f5, q5?.resetAtMs ?? null)} | ${fmtQuotaCell(f7, q7?.resetAtMs ?? null)} | ${c5} | ${c7} | ${cMo} |`,
+            );
+        };
+
+        pushExtQuotaRow(s?.codex, 'Codex', 'codex');
+        pushExtQuotaRow(s?.claudeCode, 'Claude Code', 'claude-code');
+
+        // ── 2. Usage (Tokens · Cost) & File Caches Grid (all left-aligned) ────
+        const pcs = this.displayPrefs.showCacheSize !== false ? this.providerCacheSizes : null;
+        const agyCacheBytes = pcs && typeof pcs.antigravityBytes === 'number' && pcs.antigravityBytes > 0 ? pcs.antigravityBytes : 0;
+        const codexCacheBytes = pcs && typeof pcs.codexBytes === 'number' && pcs.codexBytes > 0 ? pcs.codexBytes : 0;
+        const claudeCacheBytes = pcs && typeof pcs.claudeCodeBytes === 'number' && pcs.claudeCodeBytes > 0 ? pcs.claudeCodeBytes : 0;
+        const showCacheCol = agyCacheBytes > 0 || codexCacheBytes > 0 || claudeCacheBytes > 0;
+
+        const fmtAgyCacheCell = (): string => {
+            if (agyCacheBytes <= 0) { return '—'; }
+            const total = formatCacheSizeMb(agyCacheBytes, 'compact');
+            const brain = pcs?.antigravityBrainBytes ?? 0;
+            const chats = pcs?.antigravityChatsBytes ?? 0;
+            if (brain > 0 && chats > 0) {
+                const bMb = Math.round(brain / (1024 * 1024));
+                const cMb = Math.round(chats / (1024 * 1024));
+                return nb(`${total} (${bMb}+${cMb})`);
+            }
+            return nb(total);
+        };
+
+        const usageTableRows: string[] = showCacheCol
+            ? [
+                '| Usage | Today | 7d | 30d | Total | Cache |',
+                '|:---|:---|:---|:---|:---|:---|',
+            ]
+            : [
+                '| Usage | Today | 7d | 30d | Total |',
+                '|:---|:---|:---|:---|:---|',
+            ];
+        const sumToday: UsagePeriodMetric = { tokens: 0, costUsd: 0 };
+        const sumWeek: UsagePeriodMetric = { tokens: 0, costUsd: 0 };
+        const sumMonth: UsagePeriodMetric = { tokens: 0, costUsd: 0 };
+        const sumTotal: UsagePeriodMetric = { tokens: 0, costUsd: 0 };
+        let sumCacheBytes = 0;
+        let usageRowCount = 0;
+
+        const addUsageRow = (label: string, pu: ProviderPeriodUsageSummary | null | undefined, cacheBytes: number, cacheText?: string) => {
+            const hasUsage = Boolean(pu && (pu.today.tokens > 0 || pu.today.costUsd > 0 || pu.total.tokens > 0 || pu.total.costUsd > 0));
+            if (!hasUsage && cacheBytes <= 0) { return; }
+            usageRowCount++;
+            if (pu) {
+                sumToday.tokens += pu.today.tokens; sumToday.costUsd += pu.today.costUsd;
+                sumWeek.tokens += pu.week.tokens; sumWeek.costUsd += pu.week.costUsd;
+                sumMonth.tokens += pu.month.tokens; sumMonth.costUsd += pu.month.costUsd;
+                sumTotal.tokens += pu.total.tokens; sumTotal.costUsd += pu.total.costUsd;
+            }
+            sumCacheBytes += cacheBytes;
+            const baseCells = `| **${nb(label)}** | ${this.formatPeriodCell(pu?.today)} | ${this.formatPeriodCell(pu?.week)} | ${this.formatPeriodCell(pu?.month)} | ${this.formatPeriodCell(pu?.total)} |`;
+            if (showCacheCol) {
+                const cCell = cacheText ?? (cacheBytes > 0 ? nb(formatCacheSizeMb(cacheBytes, 'compact')) : '—');
+                usageTableRows.push(`${baseCells} ${cCell} |`);
+            } else {
+                usageTableRows.push(baseCells);
+            }
+        };
+
+        const agyEffectiveRollup: ProviderPeriodUsageSummary | null = agyRollup ?? (
+            this.cachedCostSnapshot.todayCostUsd && this.cachedCostSnapshot.todayCostUsd > 0
+                ? {
+                    today: { tokens: 0, costUsd: this.cachedCostSnapshot.todayCostUsd },
+                    week: { tokens: 0, costUsd: this.cachedCostSnapshot.todayCostUsd },
+                    month: { tokens: 0, costUsd: this.cachedCostSnapshot.todayCostUsd },
+                    total: { tokens: 0, costUsd: this.cachedCostSnapshot.todayCostUsd },
+                }
+                : null
+        );
+        addUsageRow('Antigravity', agyEffectiveRollup, agyCacheBytes, fmtAgyCacheCell());
+
+        const extToRollup = (agg: import('./providers/types').ProviderAggregateSnapshot | undefined): ProviderPeriodUsageSummary | null => {
+            if (!agg || !this.isExternalProviderVisible(agg)) { return null; }
+            if (agg.periodUsage) { return agg.periodUsage; }
+            const tTok = (agg.todayTotals.inputTokens || 0)
+                + (agg.todayTotals.outputTokens || 0)
+                + (agg.todayTotals.thinkingTokens || 0)
+                + (agg.todayTotals.cacheReadTokens || 0)
+                + (agg.todayTotals.cacheCreationTokens || 0);
+            const tCost = agg.todayTotals.estimatedCostUsd || 0;
+            if (tTok <= 0 && tCost <= 0) { return null; }
+            const m = { tokens: tTok, costUsd: tCost };
+            return { today: m, week: m, month: m, total: m };
+        };
+        addUsageRow('Codex', extToRollup(s?.codex), codexCacheBytes);
+        addUsageRow('Claude Code', extToRollup(s?.claudeCode), claudeCacheBytes);
+
+        if (usageRowCount >= 2) {
+            const totalBase = `| **Total** | **${this.formatPeriodCell(sumToday)}** | **${this.formatPeriodCell(sumWeek)}** | **${this.formatPeriodCell(sumMonth)}** | **${this.formatPeriodCell(sumTotal)}** |`;
+            usageTableRows.push(
+                showCacheCol
+                    ? `${totalBase} **${sumCacheBytes > 0 ? nb(formatCacheSizeMb(sumCacheBytes, 'compact')) : '—'}** |`
+                    : totalBase,
+            );
+        }
+
+        // ── 3. Session Avg Speed, Avg TTFT & Active Context (locked to same grid) ─
+        const primary = this.cachedTelemetry?.primary;
+        const speedMetric = primary ? selectAggregateSpeedMetric(primary, this.speedMetricMode) : null;
+        const avgSpeed = speedMetric?.weightedTokPerSec ?? speedMetric?.latestTokPerSec ?? null;
+        const avgTtft = primary && primary.avgTtftSeconds !== null && Number.isFinite(primary.avgTtftSeconds) && primary.avgTtftSeconds > 0
+            ? primary.avgTtftSeconds
+            : null;
+        const speedStr = avgSpeed !== null && avgSpeed > 0 ? `**${nb(formatSpeed(avgSpeed))}**` : '—';
+        const ttftStr = avgTtft !== null ? `**${nb(formatLatency(avgTtft))}**` : '—';
+
+        const activeCtx = this.antigravityPoolContexts?.gemini ?? this.antigravityPoolContexts?.claude;
+        const ctxStr = activeCtx && activeCtx.usedTokens > 0 && activeCtx.limitTokens > 0
+            ? `**${formatTokenCount(activeCtx.usedTokens)}/${formatContextLimit(activeCtx.limitTokens)}**`
+            : (usage && usage.contextUsed > 0 && usage.contextLimit > 0
+                ? `**${formatTokenCount(usage.contextUsed)}/${formatContextLimit(usage.contextLimit)}**`
+                : '—');
+
+        // Append Session rows into the same Usage invisible grid so every column aligns pixel-perfectly
+        const sessionFallbackTable = [
+            `| $(pulse)\u00A0Session | Avg\u00A0Speed | Avg\u00A0TTFT | Context |`,
+            '|:---|:---|:---|:---|',
+            `| **Active** | ${speedStr} | ${ttftStr} | ${ctxStr} |`,
+        ].join('\n');
+        if (usageRowCount > 0) {
+            const padTail = showCacheCol ? ' | \u00A0 | \u00A0 |' : ' | \u00A0 |';
+            usageTableRows.push(`| **$(pulse)\u00A0Session** | *Avg\u00A0Speed* | *Avg\u00A0TTFT* | *Context*${padTail}`);
+            usageTableRows.push(`| **Active** | ${speedStr} | ${ttftStr} | ${ctxStr}${padTail}`);
+        }
+
+        const isZh = lang === 'zh';
+        const compactNav: ReadonlyArray<readonly [CanonicalTabId, string]> = isZh
+            ? [
+                ['overview', '概览'],
+                ['requests', '请求'],
+                ['sessions', '会话'],
+                ['context', '上下文'],
+                ['usage', '用量'],
+                ['quotas', '配额'],
+                ['settings', '设置'],
+            ]
+            : [
+                ['overview', 'Overview'],
+                ['requests', 'Requests'],
+                ['sessions', 'Sessions'],
+                ['context', 'Context'],
+                ['usage', 'Usage'],
+                ['quotas', 'Quotas'],
+                ['settings', 'Settings'],
+            ];
+        const totalUnread = Object.values(this.agentActivityState).reduce((acc, v) => acc + (v?.unreadCompleted ?? 0), 0);
+        const navLinks = [
+            ...compactNav.map(([dest, label]) => `[${label}](command:${MONITOR_COMMAND}?${encodeURIComponent(JSON.stringify([dest]))})`),
+            `[$(plug)\u2060${isZh ? '设置连接' : 'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND} "${isZh ? '配置 Claude / Codex' : 'Configure Claude / Codex'}")`,
+            ...(totalUnread > 0 ? [`[$(bell-dot)](command:${MARK_ALL_READ_COMMAND} "${isZh ? '全部标为已读' : 'Mark all read'}")`] : []),
+            `[$(refresh)](command:${REFRESH_COMMAND} "${isZh ? '刷新' : 'Refresh'}")`,
+        ];
+        const singleLineFooter = navLinks.join('\u2060\u00A0·\u00A0\u2060');
+
+        const blocks: string[] = [];
+        if (quotaRows.length > 2) {
+            blocks.push(quotaRows.join('\n'));
+        }
+        if (usageRowCount > 0) {
+            blocks.push(usageTableRows.join('\n'));
+        } else {
+            blocks.push(sessionFallbackTable);
+        }
+        blocks.push(singleLineFooter);
+
+        return blocks.join('\n\n---\n\n');
+    }
+
+    private buildExternalProvidersHoverSection(nowMs: number, _lang: Language): HoverSection | null {
+        const s = this.externalProviders;
+        const lines: string[] = [];
+        if (this.displayPrefs.showCacheSize !== false && this.providerCacheSizes) {
+            const cacheParts: string[] = [];
+            if (typeof this.providerCacheSizes.antigravityBytes === 'number' && this.providerCacheSizes.antigravityBytes > 0) {
+                const brainStr = formatCacheSizeMb(this.providerCacheSizes.antigravityBrainBytes ?? 0, 'detailed');
+                const chatsStr = formatCacheSizeMb(this.providerCacheSizes.antigravityChatsBytes ?? 0, 'detailed');
+                const totalStr = formatCacheSizeMb(this.providerCacheSizes.antigravityBytes, 'detailed');
+                cacheParts.push(`Antigravity **${totalStr}** *(Brain: ${brainStr} · Chats: ${chatsStr})*`);
+            }
+            if (typeof this.providerCacheSizes.codexBytes === 'number' && this.providerCacheSizes.codexBytes > 0) {
+                cacheParts.push(`Codex **${formatCacheSizeMb(this.providerCacheSizes.codexBytes, 'detailed')}**`);
+            }
+            if (typeof this.providerCacheSizes.claudeCodeBytes === 'number' && this.providerCacheSizes.claudeCodeBytes > 0) {
+                cacheParts.push(`Claude Code **${formatCacheSizeMb(this.providerCacheSizes.claudeCodeBytes, 'detailed')}**`);
+            }
+            if (cacheParts.length > 0) {
+                lines.push(`- $(database) **Cache** · ${cacheParts.join(' · ')}`);
+            }
+        }
+        if (!s) {
+            return lines.length > 0 ? { id: 'external-providers', priority: 2, lines, compactLines: [lines[0]] } : null;
+        }
+        const formatExtRow = (agg: import('./providers/types').ProviderAggregateSnapshot, title: string, isClaude: boolean) => {
+            if (!this.isExternalProviderVisible(agg)) { return; }
+            const q5 = agg.quota?.fiveHour;
+            const q7 = agg.quota?.weekly;
+            const healthPct = minRemainingFractionPercent(
+                q5?.remainingPercent !== null && q5?.remainingPercent !== undefined ? q5.remainingPercent / 100 : null,
+                q7?.remainingPercent !== null && q7?.remainingPercent !== undefined ? q7.remainingPercent / 100 : null,
+            );
+            const dot = quotaHealthDot(healthPct);
+            const extState = this.agentActivityState[isClaude ? 'claude-code' : 'codex'];
+            const runningFlag = Boolean(extState?.isRunning ?? agg.isRunning);
+            const unreadCount = extState?.unreadCompleted ?? 0;
+            const stateBadge = runningFlag
+                ? '$(loading~spin) Running'
+                : (unreadCount > 0 ? `$(bell-dot) Unread (${unreadCount})` : '');
+            const fmtWin = (w: import('./providers/types').ProviderQuotaWindow | null | undefined, label: string) => {
+                if (!w || w.remainingPercent === null) { return ''; }
+                const pct = this.quotaDirectionMode === 'used'
+                    ? `${Math.round(Math.max(0, Math.min(100, 100 - w.remainingPercent)))}% used`
+                    : `${Math.round(Math.max(0, Math.min(100, w.remainingPercent)))}%`;
+                const resetStr = w.resetAtMs && w.resetAtMs > nowMs
+                    ? ` (${formatResetCountdownFromMs(w.resetAtMs - nowMs)})`
+                    : '';
+                return `${label}: **${pct}**${resetStr}`;
+            };
+            const winParts = [fmtWin(q5, '5h'), fmtWin(q7, '7d')].filter(Boolean);
+            const compactNote = agg.activeSession?.compactLimitTokens && agg.activeSession?.nativeLimitTokens
+                && agg.activeSession.compactLimitTokens < agg.activeSession.nativeLimitTokens
+                ? ` *(compact · ${formatContextLimit(agg.activeSession.nativeLimitTokens)} native)*`
+                : '';
+            const ctxPart = agg.activeSession
+                ? `Ctx **${formatTokenCount(agg.activeSession.usedTokens)}/${formatContextLimit(agg.activeSession.limitTokens)}**${compactNote}`
+                : '';
+            const todayCost = agg.todayTotals.estimatedCostUsd > 0
+                ? `${t('telemetry.todayCost')}: **${this.formatDisplayCost(agg.todayTotals.estimatedCostUsd, 'standard')}**`
+                : '';
+            const bridgeCta = isClaude && winParts.length === 0
+                ? `[$(plug) ${tBi('Connect 5h/7d Bridge', '连接 5h/7d 桥接')}](command:${CONNECT_BRIDGE_COMMAND})`
+                : '';
+            const metaParts = [stateBadge, winParts.join(' · '), ctxPart, todayCost, bridgeCta].filter(Boolean);
+            lines.push(`- ${dot} **${title}**${metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : ' · N/A'}`);
+        };
+        formatExtRow(s.codex, 'Codex (ChatGPT)', false);
+        formatExtRow(s.claudeCode, 'Claude Code', true);
+        if (lines.length === 0) { return null; }
+        return {
+            id: 'external-providers',
+            priority: 2,
+            lines,
+            compactLines: [lines[0]],
         };
     }
 
@@ -2675,6 +3864,16 @@ export class StatusBarManager {
         this.themeChangeDisposable?.dispose();
         this.themeChangeDisposable = undefined;
         this.stabilizedResetMinutes.clear();
+        this.providerBars?.dispose();
+        this.providerBars = null;
+        for (const slot of this.alertSplitItems) {
+            slot.item.dispose();
+        }
+        this.alertSplitItems = [];
+        for (const slot of this.namedSplitItems.values()) {
+            slot.item.dispose();
+        }
+        this.namedSplitItems.clear();
         this.statusBarItem.dispose();
     }
 }
