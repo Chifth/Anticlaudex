@@ -43,6 +43,10 @@ export interface PoolContextDisplay {
     compactionCount?: number;
     latestTtftSeconds?: number | null;
     cacheHitPct?: number | null;
+    /** Epoch ms of the latest message/activity for this pool context (used for warm/cold indicator). */
+    lastUpdatedMs?: number;
+    /** Prompt cache TTL in seconds before this context is considered cold/stale. */
+    cacheTtlSeconds?: number;
 }
 
 export interface AntigravityPoolContexts {
@@ -102,6 +106,10 @@ export interface ProviderContextSnapshot {
     latestTtftSeconds?: number | null;
     /** Latest turn prompt cache hit percentage (0..100). */
     cacheHitPct?: number | null;
+    /** Prompt cache TTL in seconds (e.g. 300 for 5m ephemeral, 3600 for 1h ephemeral). */
+    cacheTtlSeconds?: number;
+    /** Estimated 1x API USD cost to re-cache `usedTokens` on a cold resume (null when unpriced). */
+    coldResumeCostUsd?: number | null;
 }
 
 export interface ProviderDailyTotals {
@@ -158,6 +166,28 @@ export interface MultiProviderSnapshot {
     extraQuotaGroups: ModelQuotaGroup[];
     /** Per-provider ContextUsage compatible projections (for active workspace). */
     contextUsagesByProvider: Partial<Record<ExternalProviderId, ContextUsage>>;
+}
+
+export const DEFAULT_PROMPT_CACHE_TTL_SECONDS = 300;
+export const DEFAULT_ANTIGRAVITY_STALE_SECONDS = 3600;
+
+export function isContextCacheCold(
+    lastUpdatedMs: number | undefined,
+    ttlSeconds: number,
+    nowMs: number,
+): boolean {
+    if (typeof lastUpdatedMs !== 'number' || !Number.isFinite(lastUpdatedMs) || lastUpdatedMs <= 0) {
+        return false;
+    }
+    return nowMs - lastUpdatedMs > ttlSeconds * 1000;
+}
+
+export function formatCompactAge(ageMs: number): string {
+    const mins = Math.max(1, Math.floor(ageMs / 60_000));
+    if (mins < 60) { return `${mins}m`; }
+    const hours = Math.floor(mins / 60);
+    if (hours < 48) { return `${hours}h`; }
+    return `${Math.floor(hours / 24)}d`;
 }
 
 export function clampPercent(value: unknown): number | null {

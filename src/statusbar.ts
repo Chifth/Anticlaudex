@@ -149,15 +149,19 @@ import {
 
 import { formatCacheSizeMb } from './providers/cache-size-scanner';
 import { ProviderStatusBarController } from './providers/provider-statusbar';
-import type {
-    AgentActivityIndicator,
-    AgentActivityStateMap,
-    AntigravityPoolContexts,
-    MultiProviderSnapshot,
-    PoolContextDisplay,
-    ProviderCacheSizes,
-    ProviderPeriodUsageSummary,
-    UsagePeriodMetric,
+import {
+    DEFAULT_ANTIGRAVITY_STALE_SECONDS,
+    DEFAULT_PROMPT_CACHE_TTL_SECONDS,
+    formatCompactAge,
+    isContextCacheCold,
+    type AgentActivityIndicator,
+    type AgentActivityStateMap,
+    type AntigravityPoolContexts,
+    type MultiProviderSnapshot,
+    type PoolContextDisplay,
+    type ProviderCacheSizes,
+    type ProviderPeriodUsageSummary,
+    type UsagePeriodMetric,
 } from './providers/types';
 
 export interface StatusBarDisplayPrefs {
@@ -808,6 +812,7 @@ export class StatusBarManager {
         item: vscode.StatusBarItem;
         committedText: string;
         committedBgId: string | undefined;
+        committedColorId: string | undefined;
         committedName: string | undefined;
         committedTooltipValue: string | undefined;
         visible: boolean;
@@ -1692,6 +1697,11 @@ export class StatusBarManager {
                     modelDisplayName: usage.modelDisplayName,
                     title: usage.title,
                     cascadeId: usage.cascadeId,
+                    lastUpdatedMs: (() => {
+                        const parsed = usage.lastModifiedTime ? Date.parse(usage.lastModifiedTime) : NaN;
+                        return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+                    })(),
+                    cacheTtlSeconds: DEFAULT_ANTIGRAVITY_STALE_SECONDS,
                 }
                 : null;
             this.renderUnifiedTokens(
@@ -1898,11 +1908,19 @@ export class StatusBarManager {
     }
 
     private formatContextSeverityToken(
-        ctx: { usedTokens: number; limitTokens: number; isOverflow?: boolean } | null | undefined,
+        ctx: { usedTokens: number; limitTokens: number; isOverflow?: boolean; isCold?: boolean } | null | undefined,
         sepBefore: string,
-    ): { text: string; severity: StatusBarSeverity; sepBefore: string } | null {
+    ): { text: string; severity: StatusBarSeverity; sepBefore: string; muted?: boolean } | null {
         if (!this.displayPrefs.showContext || !ctx || ctx.usedTokens <= 0 || ctx.limitTokens <= 0) {
             return null;
+        }
+        if (ctx.isCold) {
+            return {
+                text: `↺ ${formatTokenCount(ctx.usedTokens)}`,
+                severity: 'ok',
+                sepBefore,
+                muted: true,
+            };
         }
         const { warnPct, criticalPct } = this.resolveContextThresholds();
         const pct = (ctx.usedTokens / ctx.limitTokens) * 100;
@@ -1918,10 +1936,25 @@ export class StatusBarManager {
         };
     }
 
+    private formatColdResumeNote(
+        sess: { usedTokens: number; lastUpdatedMs?: number; cacheTtlSeconds?: number; coldResumeCostUsd?: number | null },
+        isRunning: boolean,
+        nowMs: number,
+    ): string {
+        if (isRunning) { return ''; }
+        const ttl = sess.cacheTtlSeconds ?? DEFAULT_PROMPT_CACHE_TTL_SECONDS;
+        if (!isContextCacheCold(sess.lastUpdatedMs, ttl, nowMs)) { return ''; }
+        const age = formatCompactAge(nowMs - (sess.lastUpdatedMs ?? nowMs));
+        const costPart = typeof sess.coldResumeCostUsd === 'number' && Number.isFinite(sess.coldResumeCostUsd) && sess.coldResumeCostUsd > 0
+            ? ` · ${tBi('resume', '续聊重缓存')} ~${this.formatDisplayCost(sess.coldResumeCostUsd, 'standard')} · ${tBi('new', '新对话')} ${this.formatDisplayCost(0, 'standard')}`
+            : '';
+        return ` *(↺ ${tBi('cold', '已过期')} ${age}${costPart})*`;
+    }
+
     private buildExternalStatusTokens(
         nowMs: number,
         activeBarKeys = new Set<string>(),
-    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> {
+    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }> {
         if (this.displayPrefs.separateProviderItems || !this.externalProviders) { return []; }
         const out: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> = [];
         const addExternal = (agg: import('./providers/types').ProviderAggregateSnapshot, label: string, keyPrefix: string, agentKey: 'claude-code' | 'codex') => {
@@ -1959,8 +1992,13 @@ export class StatusBarManager {
                 itemName: displayName,
             });
             if (agg.activeSession) {
+                const isCold = !agentState?.isRunning && isContextCacheCold(
+                    agg.activeSession.lastUpdatedMs,
+                    agg.activeSession.cacheTtlSeconds ?? DEFAULT_PROMPT_CACHE_TTL_SECONDS,
+                    nowMs,
+                );
                 const ctxTok = this.formatContextSeverityToken(
-                    { usedTokens: agg.activeSession.usedTokens, limitTokens: agg.activeSession.limitTokens },
+                    { usedTokens: agg.activeSession.usedTokens, limitTokens: agg.activeSession.limitTokens, isCold },
                     ' ',
                 );
                 if (ctxTok) {
@@ -1983,7 +2021,7 @@ export class StatusBarManager {
         nowMs: number,
         projection: SurfaceObservationProjection | null | undefined,
         activeCtxDisplay: PoolContextDisplay | null,
-    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> {
+    ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }> {
         const id = modelId ? resolveModelId(modelId) || modelId : undefined;
         const config = id ? this.cachedConfigs.find(c => (resolveModelId(c.model) || c.model) === id) : undefined;
         const activeBarKeys = new Set<string>();
@@ -1997,7 +2035,13 @@ export class StatusBarManager {
         const claudeCtx = this.antigravityPoolContexts?.claude
             ?? (activePool === 'premium' ? activeCtxDisplay : null);
 
-        const tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> = [];
+        const tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }> = [];
+        const withAgyCold = (ctx: PoolContextDisplay | null, running: boolean) => ctx
+            ? {
+                ...ctx,
+                isCold: !running && isContextCacheCold(ctx.lastUpdatedMs, ctx.cacheTtlSeconds ?? DEFAULT_ANTIGRAVITY_STALE_SECONDS, nowMs),
+            }
+            : null;
         let hasAgyPool = false;
 
         if (geminiGroup) {
@@ -2014,7 +2058,7 @@ export class StatusBarManager {
                 agentState: this.agentActivityState['antigravity-gemini'],
             });
             tokens.push({ text: qp.text, severity: qp.severity, sepBefore: '', slotKey: 'bar:gemini:quota', itemName: 'Gemini' });
-            const ctxTok = this.formatContextSeverityToken(geminiCtx, ' ');
+            const ctxTok = this.formatContextSeverityToken(withAgyCold(geminiCtx, Boolean(this.agentActivityState['antigravity-gemini']?.isRunning)), ' ');
             if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:gemini:ctx', itemName: 'Gemini Context' }); }
             hasAgyPool = true;
         }
@@ -2032,7 +2076,7 @@ export class StatusBarManager {
                 agentState: this.agentActivityState['antigravity-claude'],
             });
             tokens.push({ text: qp.text, severity: qp.severity, sepBefore: hasAgyPool ? '  ' : '', slotKey: 'bar:agy-claude:quota', itemName: 'Claude (AGY)' });
-            const ctxTok = this.formatContextSeverityToken(claudeCtx, ' ');
+            const ctxTok = this.formatContextSeverityToken(withAgyCold(claudeCtx, Boolean(this.agentActivityState['antigravity-claude']?.isRunning)), ' ');
             if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:agy-claude:ctx', itemName: 'Claude (AGY) Context' }); }
             hasAgyPool = true;
         }
@@ -2061,7 +2105,13 @@ export class StatusBarManager {
                     slotKey: isClaudePool ? 'bar:agy-claude:quota' : 'bar:gemini:quota',
                     itemName: poolName,
                 });
-                const ctxTok = this.formatContextSeverityToken(isClaudePool ? claudeCtx : geminiCtx, ' ');
+                const ctxTok = this.formatContextSeverityToken(
+                    withAgyCold(
+                        isClaudePool ? claudeCtx : geminiCtx,
+                        Boolean(this.agentActivityState[isClaudePool ? 'antigravity-claude' : 'antigravity-gemini']?.isRunning),
+                    ),
+                    ' ',
+                );
                 if (ctxTok) {
                     tokens.push({
                         ...ctxTok,
@@ -2073,7 +2123,8 @@ export class StatusBarManager {
             }
         }
         if (!hasAgyPool && activeCtxDisplay) {
-            const ctxTok = this.formatContextSeverityToken(activeCtxDisplay, '');
+            const anyAgyRunning = Boolean(this.agentActivityState['antigravity-gemini']?.isRunning || this.agentActivityState['antigravity-claude']?.isRunning);
+            const ctxTok = this.formatContextSeverityToken(withAgyCold(activeCtxDisplay, anyAgyRunning), '');
             if (ctxTok) { tokens.push({ ...ctxTok, slotKey: 'bar:agy:ctx', itemName: 'Context' }); }
         }
 
@@ -2126,7 +2177,7 @@ export class StatusBarManager {
     }
 
     private renderUnifiedTokens(
-        tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }>,
+        tokens: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }>,
         nowMs: number,
     ): void {
         const clean = tokens.filter(t => t.text.length > 0);
@@ -2139,7 +2190,7 @@ export class StatusBarManager {
         // Isolate each AI provider's quota and context token into its own StatusBarItem
         // so users can hover, highlight, and toggle each AI + context independently, while
         // still isolating any warning/critical metric alerts.
-        const chunks: Array<{ text: string; severity: StatusBarSeverity; slotKey?: string; itemName?: string }> = [];
+        const chunks: Array<{ text: string; severity: StatusBarSeverity; slotKey?: string; itemName?: string; muted?: boolean }> = [];
         for (const tok of clean) {
             const prev = chunks[chunks.length - 1];
             if (!tok.slotKey && !prev?.slotKey && tok.severity === 'ok' && prev && prev.severity === 'ok') {
@@ -2156,6 +2207,7 @@ export class StatusBarManager {
                     severity: tok.severity,
                     slotKey: tok.slotKey,
                     itemName: tok.itemName,
+                    muted: tok.muted,
                 });
             }
         }
@@ -2198,7 +2250,7 @@ export class StatusBarManager {
                 const label = chunk.itemName || (chunk.slotKey ? chunk.slotKey : `Metrics ${metricsSeq}`);
                 item.name = `${baseName} · ${label}`;
                 item.command = MONITOR_COMMAND;
-                slot = { item, committedText: '', committedBgId: undefined, committedName: item.name, committedTooltipValue: undefined, visible: false };
+                slot = { item, committedText: '', committedBgId: undefined, committedColorId: undefined, committedName: item.name, committedTooltipValue: undefined, visible: false };
                 this.namedSplitItems.set(slotKey, slot);
             }
             const nextSlotName = `${baseName} · ${chunk.itemName || (chunk.slotKey ? chunk.slotKey : 'Metrics')}`;
@@ -2211,6 +2263,11 @@ export class StatusBarManager {
             if (slot.committedBgId !== bgId) {
                 slot.committedBgId = bgId;
                 slot.item.backgroundColor = bg;
+            }
+            const fgColorId = chunk.muted && !bg ? 'descriptionForeground' : undefined;
+            if (slot.committedColorId !== fgColorId) {
+                slot.committedColorId = fgColorId;
+                slot.item.color = fgColorId ? new vscode.ThemeColor(fgColorId) : undefined;
             }
             if (slot.committedText !== chunk.text) {
                 slot.committedText = chunk.text;
@@ -3763,6 +3820,24 @@ export class StatusBarManager {
         } else {
             blocks.push(sessionFallbackTable);
         }
+        const coldHints: string[] = [];
+        const pushColdHint = (
+            label: string,
+            agg: import('./providers/types').ProviderAggregateSnapshot | undefined,
+            agentKey: 'codex' | 'claude-code',
+        ) => {
+            if (!agg?.activeSession || !this.isExternalProviderVisible(agg)) { return; }
+            const running = Boolean(this.agentActivityState[agentKey]?.isRunning ?? agg.isRunning);
+            const note = this.formatColdResumeNote(agg.activeSession, running, nowMs).trim();
+            if (note) {
+                coldHints.push(`**${label}** ${formatTokenCount(agg.activeSession.usedTokens)} ${note}`);
+            }
+        };
+        pushColdHint('Codex', s?.codex, 'codex');
+        pushColdHint('Claude Code', s?.claudeCode, 'claude-code');
+        if (coldHints.length > 0) {
+            blocks.push(coldHints.join(' · '));
+        }
         blocks.push(singleLineFooter);
 
         return blocks.join('\n\n---\n\n');
@@ -3822,8 +3897,9 @@ export class StatusBarManager {
                 && agg.activeSession.compactLimitTokens < agg.activeSession.nativeLimitTokens
                 ? ` *(compact · ${formatContextLimit(agg.activeSession.nativeLimitTokens)} native)*`
                 : '';
+            const coldNote = agg.activeSession ? this.formatColdResumeNote(agg.activeSession, runningFlag, nowMs) : '';
             const ctxPart = agg.activeSession
-                ? `Ctx **${formatTokenCount(agg.activeSession.usedTokens)}/${formatContextLimit(agg.activeSession.limitTokens)}**${compactNote}`
+                ? `Ctx **${formatTokenCount(agg.activeSession.usedTokens)}/${formatContextLimit(agg.activeSession.limitTokens)}**${compactNote}${coldNote}`
                 : '';
             const todayCost = agg.todayTotals.estimatedCostUsd > 0
                 ? `${t('telemetry.todayCost')}: **${this.formatDisplayCost(agg.todayTotals.estimatedCostUsd, 'standard')}**`

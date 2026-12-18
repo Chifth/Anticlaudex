@@ -312,3 +312,28 @@ it.each(['unchanged', 'clear', 'remask', 'replacement', 'closed'])('revalidates 
         else { delete window.showSaveDialog; }
     }
 });
+
+it('recovers historyPublication after a failed flush even when the disk publication stamp is unchanged', async () => {
+    await fixture(false);
+    expect(reader.historyPublication.status).toBe('ready');
+    // Simulate a failed normal flush (e.g. lock contention) before disk mutates
+    const lockPath = `${reader.getFilePath()}.lock`;
+    writeFileSync(lockPath, `${process.pid}:${Date.now()}:peer:local`);
+    try {
+        void reader.updateGlobalWithReceipt('languagePreference', 'en');
+        const fastReader = new DurableState(reader.getFilePath(), {
+            maxRetryAttempts: 0,
+            lockOptions: { timeoutMs: 25, isPidAlive: () => true },
+        });
+        expect(fastReader.historyPublication.status).toBe('ready');
+        void fastReader.updateGlobalWithReceipt('languagePreference', 'en');
+        const receipt = await fastReader.flush();
+        expect(receipt.committed).toBe(false);
+        // Once reloaded, historyPublication must recover to ready even though disk stamp did not change
+        fastReader.reloadIfChanged();
+        expect(fastReader.historyPublication.status).toBe('ready');
+        fastReader.dispose();
+    } finally {
+        rmSync(lockPath, { force: true });
+    }
+});

@@ -515,12 +515,29 @@ export function getStyles(): string {
             color: var(--ed-accent-text);
         }
         .acct-popover-trigger.is-open svg { color: var(--ed-accent); }
+        .acct-popover-trigger.has-ready {
+            border-color: color-mix(in srgb, var(--ed-good) 45%, var(--ed-border));
+        }
         .acct-popover-dot {
-            width: 7px;
-            height: 7px;
-            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 8px;
+            height: 8px;
+            border-radius: 999px;
             background: var(--ed-good);
+            box-shadow: 0 0 0 2px var(--ed-good-soft, rgba(46, 160, 67, 0.22));
             flex-shrink: 0;
+        }
+        .acct-popover-dot.has-count {
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            font-size: 10px;
+            font-weight: 700;
+            line-height: 1;
+            color: #fff;
+            box-shadow: none;
         }
 
         .acct-popover-dropdown {

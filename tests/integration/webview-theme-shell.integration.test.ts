@@ -28,7 +28,7 @@ function fixture(): string {
         tabs: {
             overview: '', requests: '', gm: '', gmdata: '', sessions: '', chats: '', context: '',
             usage: '', pricing: '', quotas: '', models: '', calendar: '', profile: '', about: '',
-            accountPopover: '', accountPopoverHasReady: false,
+            accountPopover: '', accountPopoverHasReady: false, accountPopoverReadyCount: '0',
             mastheadControls: buildMonitorMastheadControlsHtml({ surface: 'ide' }),
             nativeHud: buildNativeHudHtml({ usage: null, modelConfigs: [] }),
         },

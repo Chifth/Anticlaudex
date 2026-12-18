@@ -4265,7 +4265,7 @@ async function flushCore(s: DurableCore, transaction?: PaletteCommit | FxCommit,
             writeSucceeded = true;
         } catch (err) {
             s.historyReceipt = undefined;
-            if (transaction || resume) { s.rs = undefined; }
+            s.rs = undefined;
             failureCode = err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
                 ? (err as { code: string }).code
                 : undefined;
@@ -4361,6 +4361,19 @@ export class DurableState {
         s.bd = frozenCopy(s.dt);
         s.ls = JSON.stringify(s.dt);
         this._s = s;
+    }
+
+    accountHmacIdForEmail(email: string): string | null {
+        const generation = this._s.cg;
+        const normalized = typeof email === 'string' ? email.trim() : '';
+        if (!generation || this._s.disposed || this._s.ic || !normalized) { return null; }
+        try {
+            const key = readInstallationKey(this._s.rt);
+            if (digest(key) !== generation.manifest.installationKeyDigest) { return null; }
+            return computeAccountHmacId(normalized, key);
+        } catch {
+            return null;
+        }
     }
 
     restoredAccountId(email: string, runway?: QuotaRunwayTracker): string | null {
@@ -4681,7 +4694,7 @@ export class DurableState {
         // A peer holds the control lock through publication. Never acquire it on a read.
         return (async () => {
             for (const ms of LOCK_BACKOFF_MS) {
-                if (!fs.existsSync(`${s.fp}.lock`)) { break; }
+                if (!fs.existsSync(`${s.fp}.lock`) && !fs.existsSync(path.join(s.rt, 'manifest.lock'))) { break; }
                 await sleep(ms);
             }
         })();
@@ -4752,7 +4765,7 @@ export class DurableState {
         const hadBufferedExternal = s.ec;
         s.ec = false;
         const stamp = publicationStamp(s.fp, s.rt);
-        if (stamp === s.rs) { return hadBufferedExternal; }
+        if (stamp === s.rs && (!s.cg || s.historyReceipt === s.cg.receipt.checksum)) { return hadBufferedExternal; }
         const diskData = readCoreForHost(s, stamp);
         const serialized = JSON.stringify(diskData);
         if (serialized === s.ls) { return hadBufferedExternal; }

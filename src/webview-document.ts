@@ -41,6 +41,7 @@ import {
 import type { ActivitySummary } from './activity-tracker';
 import {
     buildAccountStatusPanel,
+    countAccountReadyAccounts,
     getAccountPopoverStyles,
     hasAccountReadyPool,
     type AccountSnapshot,
@@ -448,6 +449,7 @@ export interface MonitorTabsPayload {
     about: string;
     accountPopover: string;
     accountPopoverHasReady: boolean;
+    accountPopoverReadyCount: string;
     mastheadControls: string;
     nativeHud: string;
     [key: string]: string | boolean;
@@ -2138,6 +2140,9 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         ...accountSnapshots,
         ...buildExternalProviderAccountSnapshots(rawExternalProviders, now),
     ];
+    const accountReadyCount = combinedAccountSnapshots.length > 0
+        ? countAccountReadyAccounts(combinedAccountSnapshots, now)
+        : 0;
 
     const tabs: MonitorTabsPayload = {
         overview: overviewHtml + eoc,
@@ -2155,12 +2160,13 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         profile: profileHtml,
         about: aboutHtml + eoc,
         accountPopover: combinedAccountSnapshots.length > 0 ? buildAccountStatusPanel(combinedAccountSnapshots, billingDays, accountPanelOpts) : '',
-        accountPopoverHasReady: combinedAccountSnapshots.length > 0 ? hasAccountReadyPool(combinedAccountSnapshots) : false,
+        accountPopoverHasReady: accountReadyCount > 0,
+        accountPopoverReadyCount: String(accountReadyCount),
         mastheadControls: buildMonitorMastheadControlsHtml({ ...extras, providerFilter }),
         nativeHud: nativeHudHtml,
     };
     // Keep legacy property reads, but serialize each large HTML fragment only once per poll.
-    for (const key of ['gm', 'gmdata', 'chats', 'usage', 'quotas']) {
+    for (const key of ['gm', 'gmdata', 'chats', 'usage', 'quotas', 'accountPopoverReadyCount']) {
         Object.defineProperty(tabs, key, { enumerable: false });
     }
     return tabs;
@@ -2308,14 +2314,28 @@ ${extras.extraHeadHtml || ''}
                     <span class="topbar-brand-text">${tBiHtml('Anticlaudex', 'Anticlaudex')}</span>
                 </h1>
                 <div class="acct-popover-anchor">
-                    <button type="button" class="acct-popover-trigger" id="acctPopoverTrigger" aria-expanded="false" aria-controls="acctPopoverPanel"${docRichTipAttrs({
-                        key: 'topbar:account', title: tBi('Account Panel', '账号面板'),
-                        body: tBi('View account status and quota resets.', '查看账号状态和配额重置时间。'),
-                    })}>
+                    ${(() => {
+                        const parsedReadyCount = Number(tabs.accountPopoverReadyCount);
+                        const readyCount = Number.isFinite(parsedReadyCount) && tabs.accountPopoverReadyCount !== ''
+                            ? parsedReadyCount
+                            : (tabs.accountPopoverHasReady || hasAccountReadyPool(accountSnapshots) ? countAccountReadyAccounts(accountSnapshots) || 1 : 0);
+                        const hasReady = readyCount > 0 || Boolean(tabs.accountPopoverHasReady);
+                        const tipBody = hasReady
+                            ? tBi(`${readyCount || 1} account(s) have a reset quota. Open to view account names, subscription tier, and pools.`, `有 ${readyCount || 1} 个账号的配额已重置，点击查看账号、订阅级别与模型池。`)
+                            : tBi('View account status, subscription tiers, and quota resets.', '查看账号状态、订阅级别和配额重置时间。');
+                        const dotHtml = hasReady
+                            ? `<span class="acct-popover-dot${readyCount > 1 ? ' has-count' : ''}" aria-hidden="true">${readyCount > 1 ? readyCount : ''}</span>`
+                            : '';
+                        return `<button type="button" class="acct-popover-trigger${hasReady ? ' has-ready' : ''}" id="acctPopoverTrigger" aria-expanded="false" aria-controls="acctPopoverPanel"${docRichTipAttrs({
+                            key: 'topbar:account',
+                            title: tBi('Account Panel', '账号面板'),
+                            body: tipBody,
+                        })}>
                         ${ICON.user}
                         <span>${tBiHtml('Account Panel', '账号面板')}</span>
-                        ${tabs.accountPopoverHasReady || hasAccountReadyPool(accountSnapshots) ? '<span class="acct-popover-dot" aria-hidden="true"></span>' : ''}
-                    </button>
+                        ${dotHtml}
+                    </button>`;
+                    })()}
                 </div>
             </div>
             <div class="header-actions">

@@ -102,20 +102,39 @@ function formatCreditLabelHtml(creditType: string): string {
  * Detect whether any account has a quota pool that is "Ready" (expired reset time with usage).
  * Used to show a ready indicator on the account popover trigger button.
  */
-export function hasAccountReadyPool(snapshots: AccountSnapshot[]): boolean {
-    const nowMs = Date.now();
+export function countAccountReadyAccounts(snapshots: AccountSnapshot[], nowMs = Date.now()): number {
+    let count = 0;
     for (const snap of snapshots) {
-        for (const pool of snap.resetPools || []) {
-            if (pool.hasUsage === false) {
-                continue;
-            }
-            const resetDate = parseResetDate(pool.resetTime);
-            if (resetDate && resetDate.getTime() > 0 && resetDate.getTime() <= nowMs) {
-                return true;
-            }
+        if (hasReadyPoolInSnapshot(snap, nowMs)) {
+            count++;
+        }
+    }
+    return count;
+}
+
+export function hasReadyPoolInSnapshot(snap: AccountSnapshot, nowMs = Date.now()): boolean {
+    for (const pool of snap.resetPools || []) {
+        if (pool.hasUsage === false) {
+            continue;
+        }
+        const resetDate = parseResetDate(pool.resetTime);
+        if (resetDate && resetDate.getTime() > 0 && resetDate.getTime() <= nowMs) {
+            return true;
         }
     }
     return false;
+}
+
+export function hasAccountReadyPool(snapshots: AccountSnapshot[], nowMs = Date.now()): boolean {
+    return countAccountReadyAccounts(snapshots, nowMs) > 0;
+}
+
+function isHashedAcctEmail(value: string | undefined): boolean {
+    return typeof value === 'string' && /^acct-[0-9a-f]{64}$/i.test(value.trim());
+}
+
+function shortHashedAcctLabel(value: string): string {
+    return `Account #${value.trim().slice(5, 9)}`;
 }
 
 /** Account snapshots describe reset groups. They do not establish a weekly window. */
@@ -175,13 +194,23 @@ export function buildAccountStatusPanel(
                         const expired = diff !== null && diff <= 0;
                         const rem = pool.remainingPercent ?? null;
                         const idle = pool.hasUsage === false;
-                        const state = expired ? tBi('Awaiting update', '等待读取')
+                        const isCachedReady = !snap.isActive && expired && !idle;
+                        const state = isCachedReady
+                            ? tBi('Quota reset · Ready', '配额已重置 · 可切换')
+                            : expired ? tBi('Awaiting update', '等待读取')
                             : diff === null ? tBi('Reset time unavailable', '暂无重置时间')
                             : tBi('Reset', '重置') + ' ' + formatResetCountdown(pool.resetTime, nowMs);
-                        const meta = idle ? tBi('No recorded usage', '未记录到用量') : state;
+                        const meta = idle
+                            ? tBi('No recorded usage', '未记录到用量')
+                            : isCachedReady
+                              ? tBi('Quota reset · Ready to switch', '配额已重置 · 可切换至该账号')
+                              : state;
                         const resetTip = richTipAttrs(`acct-pool-state-${key}`, meta,
                             valid ? reset.toLocaleString() : tBi('Reset time unavailable', '暂无重置时间'));
-                        const status = `<span class="acct-reset-countdown${diff !== null && diff > 0 && diff < 1800000 ? ' acct-reset-countdown-warn' : ''}" ${resetTip} tabindex="0">${esc(state)}</span>`;
+                        const statusClass = isCachedReady
+                            ? ' acct-reset-countdown-ready'
+                            : (diff !== null && diff > 0 && diff < 1800000 ? ' acct-reset-countdown-warn' : '');
+                        const status = `<span class="acct-reset-countdown${statusClass}" ${resetTip} tabindex="0">${esc(state)}</span>`;
                         const vis = resolveQuotaUsedBarVisual(expired ? null : rem);
                         const left = options?.quotaDirectionMode !== 'used';
                         const pct = vis.usedPct === null ? null : left ? rem : vis.usedPct;
@@ -215,6 +244,15 @@ export function buildAccountStatusPanel(
                       tBi('Saved locally at last sign-in.', '上次登录时保存在本机的记录。'),
                       snap.lastSeen ? tBi(`Last seen: ${snap.lastSeen}`, `上次同步：${snap.lastSeen}`) : undefined,
                   )} tabindex="0">${tBiHtml('Cached', '已缓存')}</span>`;
+
+            const isCachedAccountReady = !snap.isActive && hasReadyPoolInSnapshot(snap, nowMs);
+            const readyTag = isCachedAccountReady
+                ? `<span class="acct-tag-ready" ${richTipAttrs(
+                      `acct-ready-${acctKey}`,
+                      tBi('Quota Reset', '配额已重置'),
+                      tBi('At least one model pool passed its reset time. Switch to this account to refresh live readings.', '至少一个模型池已到重置时间，切换到该账号可刷新实时配额。'),
+                  )} tabindex="0">${tBiHtml('Quota reset', '配额已重置')}</span>`
+                : '';
 
             const deleteAttrs = privacyMasked
                 ? `data-account-handle="${esc(opaqueHandle)}"`
@@ -338,17 +376,18 @@ export function buildAccountStatusPanel(
                 quotaCapRow = `<div class="acct-credits acct-quota-caps" data-acct-quota-caps="true">${tBiHtml('Estimated quota value, not a balance', '配额估算，非余额')}${capChipItems.join('')}</div>`;
             }
 
+            const isHashedEmail = isHashedAcctEmail(snap.email);
             const displayedName = privacyMasked && !isExternalProvider
                 ? `${tReg('privacy.maskedToken')} #${si + 1}`
-                : snap.name || '—';
+                : snap.name || (isHashedEmail ? shortHashedAcctLabel(snap.email) : '—');
             const displayedEmail = privacyMasked && !isExternalProvider
-                ? (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken'))
-                : snap.email;
+                ? (isHashedEmail ? tReg('privacy.maskedToken') : (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken')))
+                : (isHashedEmail ? tBi('Sign in once to show Google email', '登录一次即可显示邮箱') : snap.email);
 
-            return `<div class="acct-card"${snap.provider ? ` data-acct-provider="${esc(snap.provider)}"` : ''}>
-            <div class="acct-indicator ${indicatorClass}"></div>
+            return `<div class="acct-card${isCachedAccountReady ? ' is-ready' : ''}"${snap.provider ? ` data-acct-provider="${esc(snap.provider)}"` : ''}>
+            <div class="acct-indicator ${indicatorClass}${isCachedAccountReady ? ' acct-indicator-ready' : ''}"></div>
             <div class="acct-identity">
-                <span class="acct-name">${esc(displayedName)} ${statusTag}${deleteLink ? ` ${deleteLink}` : ''}</span>
+                <span class="acct-name">${esc(displayedName)} ${statusTag}${readyTag ? ` ${readyTag}` : ''}${deleteLink ? ` ${deleteLink}` : ''}</span>
                 <span class="acct-email">${esc(displayedEmail)}</span>
                 <span class="acct-plan ${planClass}">${planLabelHtml}</span>
                 ${creditsRow}
@@ -385,6 +424,10 @@ export function getAccountPopoverStyles(): string {
     .acct-panel .acct-card { align-items:start; padding:14px 8px; border-top:1px solid var(--ed-border); gap:10px; }
     .acct-indicator { width:8px; height:8px; border-radius:50%; margin-top:6px; background:var(--ed-ink-muted); }
     .acct-indicator-active { background:var(--ed-good); }
+    .acct-indicator-ready { background:var(--ed-good); box-shadow:0 0 0 3px var(--ed-good-soft, rgba(46,160,67,0.18)); }
+    .acct-card.is-ready { background:color-mix(in srgb, var(--ed-good) 5%, var(--ed-surface)); }
+    .acct-tag-ready { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; font-size:11px; font-weight:600; color:var(--ed-good-text, var(--ed-good)); background:var(--ed-good-soft, rgba(46,160,67,0.15)); border:1px solid color-mix(in srgb, var(--ed-good) 35%, transparent); }
+    .acct-panel .acct-reset-countdown-ready { color:var(--ed-good-text, var(--ed-good)); font-weight:600; }
     .acct-panel .acct-identity,.acct-pools { display:grid; align-content:start; min-width:0; gap:5px; }
     .acct-panel .acct-identity { flex:1 1 180px; }
     .acct-panel .acct-pools { flex:2 1 360px; }

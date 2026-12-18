@@ -22,6 +22,7 @@ import {
     computeProviderPeriodUsage,
     computeProviderTodayTotals,
     createBaseProviderCall,
+    estimateColdResumeCostUsd,
     localDateKeyFromIso,
     providerApiLabel,
     resolveProviderBaseDirs,
@@ -31,7 +32,9 @@ import {
     type IncrementalFileEntry,
 } from './jsonl-scan-utils';
 import {
+    DEFAULT_PROMPT_CACHE_TTL_SECONDS,
     clampPercent,
+    doWorkspacePathsMatch,
     type ProviderAggregateSnapshot,
     type ProviderContextSnapshot,
     type ProviderQuotaSnapshot,
@@ -347,14 +350,17 @@ export class CodexScanner {
                     compactionCount: inferredCompactions,
                     latestTtftSeconds: null,
                     cacheHitPct,
+                    cacheTtlSeconds: DEFAULT_PROMPT_CACHE_TTL_SECONDS,
+                    coldResumeCostUsd: estimateColdResumeCostUsd(state.currentModel, usedTokens, DEFAULT_PROMPT_CACHE_TTL_SECONDS, customPricing),
                 });
             }
         }
 
-        const activeSession = selectActiveProviderSession(allSessions, options.workspaceUris ?? []);
+        const workspaceUris = options.workspaceUris ?? [];
+        const activeSession = selectActiveProviderSession(allSessions, workspaceUris);
         const activeConv = activeSession
             ? conversations.find(c => c.cascadeId === activeSession.sessionId)
-            : conversations[0];
+            : (workspaceUris.length === 0 ? conversations[0] : undefined);
         const sessionCostUsd = computeConversationCostUsd(activeConv, customPricing);
         const todayTotals = computeProviderTodayTotals(conversations, todayKey, customPricing);
 
@@ -364,6 +370,9 @@ export class CodexScanner {
         for (const file of files) {
             const st = this.fileCache.get(file.filePath)?.state;
             if (!st) { continue; }
+            if (workspaceUris.length > 0 && !doWorkspacePathsMatch(st.cwd, workspaceUris)) {
+                continue;
+            }
             if (st.lastCompletedAtMs > maxCompletedAtMs) {
                 maxCompletedAtMs = st.lastCompletedAtMs;
             }

@@ -27,7 +27,9 @@ import type {
 import { doWorkspacePathsMatch } from './types';
 
 export const DEFAULT_MAX_SCAN_FILES = 120;
-export const DEFAULT_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024;
+/** When a JSONL file exceeds `DEFAULT_MAX_FILE_BYTES` on cold start, read only its trailing slice instead of skipping it. */
+export const DEFAULT_LARGE_FILE_TAIL_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MAX_AGE_DAYS = 90;
 
 export interface DiscoveredJsonlFile {
@@ -89,7 +91,9 @@ export function collectRecentJsonlFiles(
 ): DiscoveredJsonlFile[] {
     const maxFiles = Math.max(1, options?.maxFiles ?? DEFAULT_MAX_SCAN_FILES);
     const maxAgeDays = Math.max(1, options?.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS);
-    const maxFileBytes = Math.max(1024, options?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES);
+    const strictMaxFileBytes = typeof options?.maxFileBytes === 'number'
+        ? Math.max(1024, options.maxFileBytes)
+        : null;
     const cutoffMs = (options?.nowMs ?? Date.now()) - maxAgeDays * 86_400_000;
     const found: DiscoveredJsonlFile[] = [];
 
@@ -108,7 +112,7 @@ export function collectRecentJsonlFiles(
             } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
                 try {
                     const st = fs.statSync(fullPath);
-                    if (st.size <= 0 || st.size > maxFileBytes) { continue; }
+                    if (st.size <= 0 || (strictMaxFileBytes !== null && st.size > strictMaxFileBytes)) { continue; }
                     if (st.mtimeMs < cutoffMs) { continue; }
                     found.push({ filePath: fullPath, mtimeMs: st.mtimeMs, size: st.size });
                 } catch {
@@ -135,6 +139,7 @@ export function scanJsonlFileIncremental<TState>(
     cache: Map<string, IncrementalFileEntry<TState>>,
     createInitialState: (file: DiscoveredJsonlFile) => TState,
     onRecord: (record: Record<string, unknown>, state: TState, file: DiscoveredJsonlFile) => void,
+    options?: { maxFullReadBytes?: number; tailBytes?: number },
 ): TState {
     const prev = cache.get(file.filePath);
     if (prev && prev.mtimeMs === file.mtimeMs && prev.size === file.size) {
@@ -142,7 +147,14 @@ export function scanJsonlFileIncremental<TState>(
     }
 
     const canAppend = Boolean(prev && file.size >= prev.byteOffset);
+    const maxFullReadBytes = Math.max(1024, options?.maxFullReadBytes ?? DEFAULT_MAX_FILE_BYTES);
+    const tailBytes = Math.max(1024, Math.min(maxFullReadBytes, options?.tailBytes ?? DEFAULT_LARGE_FILE_TAIL_BYTES));
     let byteOffset = canAppend ? prev!.byteOffset : 0;
+    let dropFirstPartialLine = false;
+    if (!canAppend && file.size > maxFullReadBytes) {
+        byteOffset = Math.max(0, file.size - tailBytes);
+        dropFirstPartialLine = byteOffset > 0;
+    }
     let trailingPartial = canAppend ? prev!.trailingPartial : '';
     const state = canAppend ? prev!.state : createInitialState(file);
 
@@ -162,6 +174,11 @@ export function scanJsonlFileIncremental<TState>(
                 while (true) {
                     const nl = text.indexOf('\n', start);
                     if (nl === -1) { break; }
+                    if (dropFirstPartialLine) {
+                        dropFirstPartialLine = false;
+                        start = nl + 1;
+                        continue;
+                    }
                     const rawLine = text.slice(start, nl).trim();
                     start = nl + 1;
                     if (!rawLine || !rawLine.startsWith('{')) { continue; }
@@ -175,7 +192,7 @@ export function scanJsonlFileIncremental<TState>(
                     }
                 }
                 text = text.slice(start);
-                if (flush && text.trim().startsWith('{')) {
+                if (flush && !dropFirstPartialLine && text.trim().startsWith('{')) {
                     const tail = text.trim();
                     try {
                         const parsed = JSON.parse(tail) as unknown;
@@ -338,9 +355,7 @@ export function selectActiveProviderSession(
         const wsMatches = pool
             .filter(s => doWorkspacePathsMatch(s.workspacePath, workspaceUris))
             .sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs);
-        if (wsMatches.length > 0) {
-            return wsMatches[0];
-        }
+        return wsMatches[0] ?? null;
     }
     const sorted = [...pool].sort((a, b) => b.lastUpdatedMs - a.lastUpdatedMs);
     return sorted[0] ?? null;
@@ -480,6 +495,36 @@ export function computeProviderPeriodUsage(
     }
 
     return { today, week, month, total, active5h };
+}
+
+export function estimateColdResumeCostUsd(
+    model: string | undefined,
+    usedTokens: number,
+    cacheTtlSeconds: number,
+    customPricing: Record<string, ModelPricing>,
+): number | null {
+    if (!model || !Number.isFinite(usedTokens) || usedTokens <= 0) { return null; }
+    const pricing = findPricingWithCustom(model, customPricing);
+    if (!pricing) { return null; }
+    const writeCost = costFromTokensWithCacheWrite({
+        inputTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: usedTokens,
+        ...(cacheTtlSeconds >= 3600
+            ? { cacheCreation1hTokens: usedTokens }
+            : { cacheCreation5mTokens: usedTokens }),
+    }, pricing);
+    if (Number.isFinite(writeCost) && writeCost > 0) { return writeCost; }
+    const inputCost = costFromTokensWithCacheWrite({
+        inputTokens: usedTokens,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+    }, pricing);
+    return Number.isFinite(inputCost) && inputCost > 0 ? inputCost : null;
 }
 
 export function computeConversationCostUsd(

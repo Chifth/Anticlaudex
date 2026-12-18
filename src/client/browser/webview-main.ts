@@ -5733,15 +5733,27 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 lastAccountPopoverHtml = nextPopHtml;
             }
         }
+        const trigEl = byId('acctPopoverTrigger');
         const dotEl = document.querySelector('.acct-popover-dot');
+        const parsedReadyCount = Number(tabs.accountPopoverReadyCount);
+        const readyCount = Number.isFinite(parsedReadyCount) && tabs.accountPopoverReadyCount !== ''
+            ? parsedReadyCount
+            : (tabs.accountPopoverHasReady ? 1 : 0);
+        if (trigEl) {
+            trigEl.classList.toggle('has-ready', Boolean(tabs.accountPopoverHasReady));
+        }
         if (tabs.accountPopoverHasReady) {
             if (!dotEl) {
-                const trigEl = byId('acctPopoverTrigger');
                 if (trigEl) {
                     const d = document.createElement('span');
-                    d.className = 'acct-popover-dot';
+                    d.className = readyCount > 1 ? 'acct-popover-dot has-count' : 'acct-popover-dot';
+                    d.setAttribute('aria-hidden', 'true');
+                    if (readyCount > 1) { d.textContent = String(readyCount); }
                     trigEl.appendChild(d);
                 }
+            } else {
+                dotEl.classList.toggle('has-count', readyCount > 1);
+                dotEl.textContent = readyCount > 1 ? String(readyCount) : '';
             }
         } else {
             if (dotEl) { dotEl.remove(); }
@@ -5816,6 +5828,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (!msg) { return; }
         if (msg.command === 'switchToTab' && typeof msg.tab === 'string' && msg.tab) {
             switchTab(msg.tab);
+            if (msg.openAccountPopover === true && !acctPopoverOpen) {
+                toggleAccountPopover();
+            }
             if (typeof msg.requestId === 'number') {
                 vscode.postMessage({ command: 'tabShown', requestId: msg.requestId });
             }

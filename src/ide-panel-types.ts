@@ -54,6 +54,8 @@ export interface PanelPayload {
     context?: vscode.ExtensionContext;
     activitySummary?: ActivitySummary | null;
     initialTab?: OverviewDestination | 'gmdata' | 'pricing';
+    /** Open the topbar Account Panel popover immediately when revealing/opening the panel. */
+    openAccountPopover?: boolean;
     archives?: ActivityArchive[];
     activityTracker?: ActivityTracker;
     gmSummary?: GMSummary | null;

@@ -26,6 +26,7 @@ import {
     computeProviderPeriodUsage,
     computeProviderTodayTotals,
     createBaseProviderCall,
+    estimateColdResumeCostUsd,
     localDateKeyFromIso,
     providerApiLabel,
     resolveProviderBaseDirs,
@@ -35,7 +36,9 @@ import {
     type IncrementalFileEntry,
 } from './jsonl-scan-utils';
 import {
+    DEFAULT_PROMPT_CACHE_TTL_SECONDS,
     clampPercent,
+    doWorkspacePathsMatch,
     type ProviderAggregateSnapshot,
     type ProviderContextSnapshot,
     type ProviderQuotaSnapshot,
@@ -77,6 +80,10 @@ interface ClaudeCallBuilder {
     toolNames: string[];
     contextTokensUsed: number;
     thinkingDurationMs: number;
+    toolInputStreamMs: number;
+    firstChunkTsMs: number;
+    lastChunkTsMs: number;
+    firstChunkDurationMs: number;
     effort: string;
     isError: boolean;
     errorMessage: string;
@@ -622,6 +629,8 @@ export class ClaudeCodeScanner {
         roots: readonly string[],
         nowMs: number,
         checkProcessAlive: boolean,
+        workspaceUris: readonly string[],
+        workspaceBySessionId: Readonly<Record<string, string>>,
     ): { isRunning: boolean; runningSessionId: string | null } {
         let isRunning = false;
         let runningSessionId: string | null = null;
@@ -647,9 +656,16 @@ export class ClaudeCodeScanner {
                         if (nowMs - updatedAt > 10 * 60_000) { continue; }
                         const pid = typeof parsed.pid === 'number' ? parsed.pid : 0;
                         if (checkProcessAlive && pid > 0 && !isPidAliveSafe(pid)) { continue; }
+                        const rawSessionId = typeof parsed.sessionId === 'string' && parsed.sessionId ? parsed.sessionId : '';
+                        if (workspaceUris.length > 0) {
+                            const sessionCwd = typeof parsed.cwd === 'string' && parsed.cwd
+                                ? parsed.cwd
+                                : (rawSessionId ? (workspaceBySessionId[`claude:${rawSessionId}`] ?? '') : '');
+                            if (!doWorkspacePathsMatch(sessionCwd, workspaceUris)) { continue; }
+                        }
                         isRunning = true;
-                        if (!runningSessionId && typeof parsed.sessionId === 'string' && parsed.sessionId) {
-                            runningSessionId = `claude:${parsed.sessionId}`;
+                        if (!runningSessionId && rawSessionId) {
+                            runningSessionId = `claude:${rawSessionId}`;
                         }
                     } catch {
                         // Ignore malformed session status file
@@ -742,11 +758,13 @@ export class ClaudeCodeScanner {
         }
 
         for (const { file, state } of parsedFiles) {
-            if (state.lastCompletedAtMs > maxCompletedAtMs) {
+            const workspaceUris = options.workspaceUris ?? [];
+            const matchesWorkspaceForRunning = workspaceUris.length === 0 || doWorkspacePathsMatch(state.cwd, workspaceUris);
+            if (matchesWorkspaceForRunning && state.lastCompletedAtMs > maxCompletedAtMs) {
                 maxCompletedAtMs = state.lastCompletedAtMs;
             }
             const activityTs = state.lastTimestampMs || file.mtimeMs;
-            if (state.turnOpen && !state.isSidechain && Math.abs(nowMs - activityTs) <= 3 * 60_000) {
+            if (state.turnOpen && !state.isSidechain && matchesWorkspaceForRunning && Math.abs(nowMs - activityTs) <= 3 * 60_000) {
                 jsonlRunningSessionId = jsonlRunningSessionId || (state.sessionId ? `claude:${state.sessionId}` : path.basename(file.filePath, '.jsonl'));
             }
             if (!state.sessionId) {
@@ -800,7 +818,16 @@ export class ClaudeCodeScanner {
                     cacheReadTokens: b.cacheReadTokens,
                     cacheCreationTokens: b.cacheCreationTokens,
                     apiProvider: providerApiLabel('claude-code'),
-                    streamingSeconds: b.thinkingDurationMs > 0 ? b.thinkingDurationMs / 1000 : 0,
+                    streamingSeconds: (() => {
+                        const blockSumMs = b.thinkingDurationMs + b.toolInputStreamMs;
+                        const spanMs = b.firstChunkDurationMs > 0
+                            && b.lastChunkTsMs > b.firstChunkTsMs
+                            && b.lastChunkTsMs - b.firstChunkTsMs <= 10 * 60_000
+                            ? (b.lastChunkTsMs - b.firstChunkTsMs) + b.firstChunkDurationMs
+                            : 0;
+                        const totalMs = Math.max(blockSumMs, spanMs);
+                        return totalMs > 0 ? totalMs / 1000 : 0;
+                    })(),
                     creditType: creditHint,
                     hasError: b.isError,
                     errorMessage: b.errorMessage,
@@ -931,18 +958,41 @@ export class ClaudeCodeScanner {
                     compactionCount: inferredCompactions,
                     latestTtftSeconds: null,
                     cacheHitPct: latestCacheHitPct,
+                    ...(() => {
+                        let lastWrite: ClaudeCallBuilder | undefined;
+                        for (let bi = builders.length - 1; bi >= 0; bi--) {
+                            if (builders[bi].cacheCreation1hTokens > 0 || builders[bi].cacheCreation5mTokens > 0) {
+                                lastWrite = builders[bi];
+                                break;
+                            }
+                        }
+                        const cacheTtlSeconds = lastWrite && lastWrite.cacheCreation1hTokens > 0 && lastWrite.cacheCreation5mTokens === 0
+                            ? 3600
+                            : DEFAULT_PROMPT_CACHE_TTL_SECONDS;
+                        return {
+                            cacheTtlSeconds,
+                            coldResumeCostUsd: estimateColdResumeCostUsd(latest.model, usedTokens, cacheTtlSeconds, customPricing),
+                        };
+                    })(),
                 });
             }
         }
 
-        const activeSession = selectActiveProviderSession(allSessions, options.workspaceUris ?? []);
+        const workspaceUris = options.workspaceUris ?? [];
+        const activeSession = selectActiveProviderSession(allSessions, workspaceUris);
         const activeConv = activeSession
             ? conversations.find(c => c.cascadeId === activeSession.sessionId)
-            : conversations[0];
+            : (workspaceUris.length === 0 ? conversations[0] : undefined);
         const sessionCostUsd = computeConversationCostUsd(activeConv, customPricing);
         const todayTotals = computeProviderTodayTotals(conversations, todayKey, customPricing);
 
-        const sessionStatus = this.inspectActiveClaudeSessionFiles(roots, nowMs, options.checkProcessAlive !== false);
+        const sessionStatus = this.inspectActiveClaudeSessionFiles(
+            roots,
+            nowMs,
+            options.checkProcessAlive !== false,
+            workspaceUris,
+            workspaceBySessionId,
+        );
         const isRunning = sessionStatus.isRunning || jsonlRunningSessionId !== null;
         const runningSessionId = sessionStatus.runningSessionId ?? jsonlRunningSessionId;
 
@@ -1164,6 +1214,9 @@ export class ClaudeCodeScanner {
                     const outDetails = asRecord(usage.output_tokens_details);
                     const thinkingTokens = nonNegInt(outDetails?.thinking_tokens);
                     const thinkingDurationMs = nonNegInt(rec.thinkingDurationMs);
+                    const toolInputStreamMs = nonNegInt(rec.toolInputStreamMs);
+                    const chunkDurationMs = thinkingDurationMs + toolInputStreamMs;
+                    const validChunkTsMs = Number.isFinite(tsMs) && tsMs > 0 ? tsMs : 0;
 
                     const contextTokensUsed = inputTokens + cacheReadTokens + cacheCreationTokens + outputTokens;
                     if (state.systemBaselineTokens === 0 && contextTokensUsed > 0) {
@@ -1194,7 +1247,17 @@ export class ClaudeCodeScanner {
                         existing.cacheCreation1hTokens = Math.max(existing.cacheCreation1hTokens, cacheCreation1hTokens);
                         existing.outputTokens = Math.max(existing.outputTokens, outputTokens);
                         existing.thinkingTokens = Math.max(existing.thinkingTokens, thinkingTokens);
-                        existing.thinkingDurationMs = Math.max(existing.thinkingDurationMs, thinkingDurationMs);
+                        existing.thinkingDurationMs += thinkingDurationMs;
+                        existing.toolInputStreamMs += toolInputStreamMs;
+                        if (validChunkTsMs > 0) {
+                            if (existing.firstChunkTsMs === 0 || validChunkTsMs < existing.firstChunkTsMs) {
+                                existing.firstChunkTsMs = validChunkTsMs;
+                                if (chunkDurationMs > 0) { existing.firstChunkDurationMs = chunkDurationMs; }
+                            }
+                            if (validChunkTsMs > existing.lastChunkTsMs) {
+                                existing.lastChunkTsMs = validChunkTsMs;
+                            }
+                        }
                         existing.contextTokensUsed = Math.max(existing.contextTokensUsed, contextTokensUsed);
                         for (const tn of toolNames) {
                             if (!existing.toolNames.includes(tn)) { existing.toolNames.push(tn); }
@@ -1218,6 +1281,10 @@ export class ClaudeCodeScanner {
                             toolNames,
                             contextTokensUsed,
                             thinkingDurationMs,
+                            toolInputStreamMs,
+                            firstChunkTsMs: validChunkTsMs,
+                            lastChunkTsMs: validChunkTsMs,
+                            firstChunkDurationMs: chunkDurationMs,
                             effort,
                             isError: rec.isApiErrorMessage === true,
                             errorMessage: typeof rec.error === 'string' ? rec.error : '',

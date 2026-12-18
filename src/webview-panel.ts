@@ -421,7 +421,7 @@ export const ideCdpLauncherActions = {
 let panel: vscode.WebviewPanel | undefined;
 let extensionCtx: vscode.ExtensionContext | undefined;
 let nextTabRequest = 0;
-let pendingTab: { tab: string; requestId: number } | undefined;
+let pendingTab: { tab: string; requestId: number; openAccountPopover?: boolean } | undefined;
 
 /** Cached data for re-rendering after language switch. */
 let lastUsage: ContextUsage | null = null;
@@ -2245,7 +2245,13 @@ export function showMonitorPanel(p: PanelPayload): void {
     if (panel) {
         panelAwaitingInitialReady = false;
         const wasVisible = panel.visible;
-        if (p.initialTab) { pendingTab = { tab: p.initialTab, requestId: ++nextTabRequest }; }
+        if (p.initialTab || p.openAccountPopover) {
+            pendingTab = {
+                tab: p.initialTab || 'overview',
+                requestId: ++nextTabRequest,
+                ...(p.openAccountPopover ? { openAccountPopover: true } : {}),
+            };
+        }
         panel.reveal(undefined, false);
         refreshRevealedPanel();
         if (wasVisible || panel.visible) { sendPendingTab(); }
@@ -3894,6 +3900,13 @@ export function showMonitorPanel(p: PanelPayload): void {
     });
 
     // A replacement panel opened during the write gets one fresh first paint.
+    if (p.openAccountPopover) {
+        pendingTab = {
+            tab: p.initialTab || 'overview',
+            requestId: ++nextTabRequest,
+            openAccountPopover: true,
+        };
+    }
     panelAwaitingInitialReady = true;
     const render = () => { if (panelHostNonce === ownerNonce) { renderDocument(p.initialTab); } };
     if (savingLanguage) { void savingLanguage.then(render, render); }

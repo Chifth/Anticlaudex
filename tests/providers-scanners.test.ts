@@ -11,6 +11,12 @@ import {
 } from '../src/providers/claude-bridge-setup';
 import { costFromTokensWithCacheWrite, findPricingWithCustom } from '../src/pricing-store';
 import { ClaudeCodeScanner } from '../src/providers/claude-code-scanner';
+import {
+    DEFAULT_MAX_FILE_BYTES,
+    collectRecentJsonlFiles,
+    scanJsonlFileIncremental,
+    type IncrementalFileEntry,
+} from '../src/providers/jsonl-scan-utils';
 import { CodexScanner } from '../src/providers/codex-scanner';
 import {
     ExternalQuotaResetTracker,
@@ -2016,5 +2022,218 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
 
         // Calling again does not duplicate notification
         expect(restored.check(extSnapshot, afterClaudeReset + 60_000)).toEqual([]);
+    });
+
+    it('uses 64 MB default limit and tail-scans oversized JSONL files without losing incremental appends', () => {
+        expect(DEFAULT_MAX_FILE_BYTES).toBe(64 * 1024 * 1024);
+        const root = makeTempDir('acm-jsonl-tail-');
+        tempDirs.push(root);
+        const filePath = path.join(root, 'big.jsonl');
+        const oldLine = JSON.stringify({ id: 'old', pad: 'x'.repeat(2000) });
+        const midLine = JSON.stringify({ id: 'mid', pad: 'y'.repeat(1200) });
+        const tailLine = JSON.stringify({ id: 'tail' });
+        fs.writeFileSync(filePath, `${oldLine}\n${midLine}\n${tailLine}\n`, 'utf8');
+
+        // Default collectRecentJsonlFiles does not drop oversized files when no strict maxFileBytes is passed
+        expect(collectRecentJsonlFiles([root])).toHaveLength(1);
+        expect(collectRecentJsonlFiles([root], { maxFileBytes: 1024 })).toHaveLength(0);
+
+        const st1 = fs.statSync(filePath);
+        const cache = new Map<string, IncrementalFileEntry<string[]>>();
+        const ids1 = scanJsonlFileIncremental(
+            { filePath, mtimeMs: st1.mtimeMs, size: st1.size },
+            cache,
+            () => [],
+            (rec, state) => { if (typeof rec.id === 'string') { state.push(rec.id); } },
+            { maxFullReadBytes: 2048, tailBytes: 1024 },
+        );
+        expect(ids1).toEqual(['tail']);
+
+        // Subsequent append reads only new line and preserves tail state
+        fs.appendFileSync(filePath, `${JSON.stringify({ id: 'new' })}\n`, 'utf8');
+        const st2 = fs.statSync(filePath);
+        const ids2 = scanJsonlFileIncremental(
+            { filePath, mtimeMs: st2.mtimeMs, size: st2.size },
+            cache,
+            () => [],
+            (rec, state) => { if (typeof rec.id === 'string') { state.push(rec.id); } },
+            { maxFullReadBytes: 2048, tailBytes: 1024 },
+        );
+        expect(ids2).toEqual(['tail', 'new']);
+    });
+
+    it('computes Claude Code streamingSeconds from thinkingDurationMs, toolInputStreamMs, and chunk span', () => {
+        const root = makeTempDir('acm-claude-speed-');
+        tempDirs.push(root);
+        const claudeDir = path.join(root, '.claude');
+        const projDir = path.join(claudeDir, 'projects', 'demo');
+        fs.mkdirSync(projDir, { recursive: true });
+        const jsonlPath = path.join(projDir, 'sess.jsonl');
+        const nowIso = '2026-12-18T08:10:42.729Z';
+        const lines = [
+            // Multi-chunk request: thinking + two tool_use chunks
+            JSON.stringify({
+                type: 'assistant', sessionId: 's1', cwd: 'f:\\demo', requestId: 'req-1',
+                timestamp: '2026-12-18T08:10:42.729Z', thinkingDurationMs: 958,
+                message: { model: 'claude-opus-5-5', stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 1984 }, content: [{ type: 'thinking' }] },
+            }),
+            JSON.stringify({
+                type: 'assistant', sessionId: 's1', cwd: 'f:\\demo', requestId: 'req-1',
+                timestamp: '2026-12-18T08:10:52.924Z', toolInputStreamMs: 10194,
+                message: { model: 'claude-opus-5-5', stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 1984 }, content: [{ type: 'tool_use', name: 'edit_file' }] },
+            }),
+            JSON.stringify({
+                type: 'assistant', sessionId: 's1', cwd: 'f:\\demo', requestId: 'req-1',
+                timestamp: '2026-12-18T08:10:54.727Z', toolInputStreamMs: 1801,
+                message: { model: 'claude-opus-5-5', stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 1984 }, content: [{ type: 'tool_use', name: 'run_command' }] },
+            }),
+            // Tool-only request without thinkingDurationMs
+            JSON.stringify({
+                type: 'assistant', sessionId: 's1', cwd: 'f:\\demo', requestId: 'req-2',
+                timestamp: '2026-12-18T08:11:00.000Z', toolInputStreamMs: 1200,
+                message: { model: 'claude-opus-5-5', stop_reason: 'tool_use', usage: { input_tokens: 10, output_tokens: 180 }, content: [{ type: 'tool_use', name: 'read_file' }] },
+            }),
+        ];
+        fs.writeFileSync(jsonlPath, `${lines.join('\n')}\n`, 'utf8');
+
+        const snap = new ClaudeCodeScanner().scan({ claudeHomeDir: claudeDir, nowMs: Date.parse(nowIso) + 60_000, checkProcessAlive: false });
+        const calls = snap.conversations[0].calls;
+        expect(calls).toHaveLength(2);
+        // (54.727 - 42.729) + 0.958 = 12.956s (>= blockSum 12.953s)
+        expect(calls[0].streamingSeconds).toBeCloseTo(12.956, 3);
+        expect(calls[1].streamingSeconds).toBeCloseTo(1.2, 3);
+    });
+
+    it('isolates Claude Code & Codex activeSession, sessionCostUsd, and isRunning strictly to matching workspaceUris', () => {
+        const root = makeTempDir('acm-ws-iso-');
+        tempDirs.push(root);
+        const claudeDir = path.join(root, '.claude');
+        const claudeProj = path.join(claudeDir, 'projects', 'repo-a');
+        const claudeSess = path.join(claudeDir, 'sessions');
+        const codexDir = path.join(root, '.codex');
+        const codexSess = path.join(codexDir, 'sessions');
+        fs.mkdirSync(claudeProj, { recursive: true });
+        fs.mkdirSync(claudeSess, { recursive: true });
+        fs.mkdirSync(codexSess, { recursive: true });
+
+        const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+        fs.writeFileSync(path.join(claudeProj, 'a.jsonl'), [
+            JSON.stringify({
+                type: 'assistant', sessionId: 'c-a', cwd: 'f:\\Projects\\RepoA', requestId: 'r1',
+                timestamp: '2026-12-18T09:59:30.000Z',
+                message: {
+                    model: 'claude-sonnet-5-5', stop_reason: 'tool_use',
+                    usage: {
+                        input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 10_000,
+                        cache_creation: { ephemeral_1h_input_tokens: 10_000, ephemeral_5m_input_tokens: 0 },
+                    },
+                },
+            }),
+        ].join('\n') + '\n', 'utf8');
+        fs.writeFileSync(path.join(claudeSess, '111.json'), JSON.stringify({
+            pid: 111, sessionId: 'c-a', cwd: 'f:\\Projects\\RepoA', status: 'running', statusUpdatedAt: nowMs - 1000,
+        }), 'utf8');
+
+        fs.writeFileSync(path.join(codexSess, 'rollout-a.jsonl'), [
+            JSON.stringify({ timestamp: '2026-12-18T09:59:00.000Z', type: 'session_meta', payload: { id: 'x-a', cwd: 'f:\\Projects\\RepoA', context_window: 272000 } }),
+            JSON.stringify({ timestamp: '2026-12-18T09:59:10.000Z', type: 'event_msg', payload: { type: 'task_started' } }),
+            JSON.stringify({
+                timestamp: '2026-12-18T09:59:20.000Z', type: 'event_msg',
+                payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 20000, cached_input_tokens: 5000, output_tokens: 300, total_tokens: 20300 }, last_token_usage: { input_tokens: 20000, cached_input_tokens: 5000, output_tokens: 300, total_tokens: 20300 }, model_context_window: 272000 } },
+            }),
+        ].join('\n') + '\n', 'utf8');
+
+        const claudeScanner = new ClaudeCodeScanner();
+        const codexScanner = new CodexScanner();
+
+        // Matching workspace sees active session, running state, and 1h cache TTL
+        const claudeMatch = claudeScanner.scan({ claudeHomeDir: claudeDir, workspaceUris: ['file:///f:/Projects/RepoA'], nowMs, checkProcessAlive: false });
+        expect(claudeMatch.isRunning).toBe(true);
+        expect(claudeMatch.activeSession?.sessionId).toBe('claude:c-a');
+        expect(claudeMatch.activeSession?.cacheTtlSeconds).toBe(3600);
+        const codexMatch = codexScanner.scan({ codexHomeDir: codexDir, workspaceUris: ['file:///f:/Projects/RepoA'], nowMs });
+        expect(codexMatch.isRunning).toBe(true);
+        expect(codexMatch.activeSession?.sessionId).toBe('codex:x-a');
+
+        // Unrelated workspace gets NO activeSession, NO sessionCostUsd, and NO spinner
+        const claudeOther = claudeScanner.scan({ claudeHomeDir: claudeDir, workspaceUris: ['file:///f:/Projects/RepoB'], nowMs, checkProcessAlive: false });
+        expect(claudeOther.isRunning).toBe(false);
+        expect(claudeOther.activeSession).toBeNull();
+        expect(claudeOther.sessionCostUsd).toBeNull();
+        expect(claudeOther.conversations).toHaveLength(1); // still scanned for global history/totals
+
+        const codexOther = codexScanner.scan({ codexHomeDir: codexDir, workspaceUris: ['file:///f:/Projects/RepoB'], nowMs });
+        expect(codexOther.isRunning).toBe(false);
+        expect(codexOther.activeSession).toBeNull();
+        expect(codexOther.sessionCostUsd).toBeNull();
+    });
+
+    it('renders cold context as muted ↺ without warning background and shows resume cost in tooltip', () => {
+        const nowMs = Date.parse('2026-12-18T10:00:00.000Z');
+        const created: vscode.StatusBarItem[] = [];
+        vi.spyOn(vscode.window, 'createStatusBarItem').mockImplementation((...args: unknown[]) => {
+            const orig = {
+                alignment: args[0], priority: args[1], text: '', tooltip: undefined, color: undefined,
+                backgroundColor: undefined, command: undefined, name: undefined,
+                show: vi.fn(), hide: vi.fn(), dispose: vi.fn(),
+            } as unknown as vscode.StatusBarItem;
+            created.push(orig);
+            return orig;
+        });
+        vi.useFakeTimers();
+        vi.setSystemTime(nowMs);
+        const manager = new StatusBarManager();
+        try {
+            manager.setQuotaSummary({
+                groups: [{
+                    pool: 'gemini', displayName: 'Gemini',
+                    fiveHour: { bucketId: 'g-5h', window: '5h', displayName: '5h', remainingFraction: 1, resetTime: new Date(nowMs + 3600_000).toISOString(), resetAt: nowMs + 3600_000 },
+                    buckets: [],
+                }],
+                fetchedAt: new Date(nowMs).toISOString(),
+            } as never);
+            manager.setAntigravityPoolContexts({
+                gemini: {
+                    usedTokens: 420_000, limitTokens: 512_000, usagePercent: 82,
+                    lastUpdatedMs: nowMs - 14 * 3600_000, cacheTtlSeconds: 3600,
+                },
+            });
+            manager.setExternalProviderSnapshots({
+                claudeCode: {
+                    provider: 'claude-code', enabled: true, available: true, isRunning: false,
+                    activeSession: {
+                        provider: 'claude-code', sessionId: 'claude:old', title: 'Old chat', model: 'claude-opus-5-5',
+                        modelDisplay: 'Claude Opus 5.5', workspacePath: 'f:\\Demo', usedTokens: 268_200, limitTokens: 400_000,
+                        usagePercent: 67.05, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+                        lastUpdatedMs: nowMs - 14 * 3600_000, cacheTtlSeconds: 300, coldResumeCostUsd: 1.25,
+                    },
+                    allSessions: [], conversations: [], workspaceBySessionId: {}, lastActivityBySessionId: {},
+                    quota: { provider: 'claude-code', label: 'Claude Code', fiveHour: { usedPercent: 0, remainingPercent: 100, resetAtMs: null, windowMinutes: 300 }, source: 'live', updatedAtMs: nowMs },
+                    todayTotals: { dateKey: '2026-12-18', calls: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, estimatedCostUsd: 0, hasUnpricedCalls: false },
+                    sessionCostUsd: null, lastScanAtMs: nowMs,
+                },
+                codex: {
+                    provider: 'codex', enabled: false, available: false, activeSession: null, allSessions: [],
+                    conversations: [], workspaceBySessionId: {}, lastActivityBySessionId: {}, quota: null,
+                    todayTotals: { dateKey: '2026-12-18', calls: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, estimatedCostUsd: 0, hasUnpricedCalls: false },
+                    sessionCostUsd: null, lastScanAtMs: nowMs,
+                },
+                combinedConversations: [], workspaceBySessionId: {}, combinedSummary: null, extraQuotaGroups: [], contextUsagesByProvider: {},
+            }, nowMs);
+            manager.showNoConversation('1M', 'MODEL_PLACEHOLDER_M535');
+
+            const geminiCtxItem = created.find(i => i.name?.includes('Gemini Context'));
+            const claudeCtxItem = created.find(i => i.name?.includes('Claude Code Context'));
+            expect(geminiCtxItem?.text).toBe('↺ 420k');
+            expect(geminiCtxItem?.backgroundColor).toBeUndefined();
+            expect((geminiCtxItem?.color as vscode.ThemeColor | undefined)?.id).toBe('descriptionForeground');
+            expect(claudeCtxItem?.text).toBe('↺ 268.2k');
+            expect(claudeCtxItem?.backgroundColor).toBeUndefined();
+            const tip = (created[0].tooltip as vscode.MarkdownString | undefined)?.value ?? '';
+            expect(tip).toContain('1.25');
+        } finally {
+            manager.dispose();
+            vi.useRealTimers();
+        }
     });
 });

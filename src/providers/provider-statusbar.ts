@@ -23,14 +23,17 @@ import {
     type StatusBarDisplayPrefs,
 } from '../statusbar';
 import { formatCacheSizeMb } from './cache-size-scanner';
-import type {
-    AgentActivityIndicator,
-    AgentActivityStateMap,
-    ExternalProviderId,
-    MultiProviderSnapshot,
-    ProviderAggregateSnapshot,
-    ProviderCacheSizes,
-    ProviderQuotaWindow,
+import {
+    DEFAULT_PROMPT_CACHE_TTL_SECONDS,
+    formatCompactAge,
+    isContextCacheCold,
+    type AgentActivityIndicator,
+    type AgentActivityStateMap,
+    type ExternalProviderId,
+    type MultiProviderSnapshot,
+    type ProviderAggregateSnapshot,
+    type ProviderCacheSizes,
+    type ProviderQuotaWindow,
 } from './types';
 
 const REFRESH_COMMAND = 'anticlaudex.refresh';
@@ -225,9 +228,20 @@ class SingleProviderItem {
             textParts.push('N/A');
         }
 
+        const isColdContext = Boolean(
+            agg.activeSession
+            && !isRunning
+            && isContextCacheCold(
+                agg.activeSession.lastUpdatedMs,
+                agg.activeSession.cacheTtlSeconds ?? DEFAULT_PROMPT_CACHE_TTL_SECONDS,
+                nowMs,
+            ),
+        );
         if (opts.prefs.showContext && agg.activeSession) {
             const s = agg.activeSession;
-            textParts.push(`${formatTokenCount(s.usedTokens)}/${formatContextLimit(s.limitTokens)}`);
+            textParts.push(isColdContext
+                ? `↺ ${formatTokenCount(s.usedTokens)}`
+                : `${formatTokenCount(s.usedTokens)}/${formatContextLimit(s.limitTokens)}`);
         }
 
         if (opts.prefs.showSessionCost) {
@@ -243,15 +257,19 @@ class SingleProviderItem {
             item.text = nextText;
         }
 
-        // Severity background highlight when context >= 90% or quota <= 10%
-        const ctxPct = agg.activeSession?.usagePercent ?? 0;
+        // Severity background highlight when active (warm) context >= 80% or quota <= 20%
+        const ctxPct = isColdContext ? 0 : (agg.activeSession?.usagePercent ?? 0);
         const lowQuota = winSummary.remainingPct !== null && winSummary.remainingPct <= 10;
+        const warnQuota = winSummary.remainingPct !== null && winSummary.remainingPct <= 20;
         if (ctxPct >= 95 || lowQuota) {
             item.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
-        } else if (ctxPct >= 80 || (winSummary.remainingPct !== null && winSummary.remainingPct <= 20)) {
+            item.color = undefined;
+        } else if (ctxPct >= 80 || warnQuota) {
             item.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+            item.color = undefined;
         } else {
             item.backgroundColor = undefined;
+            item.color = isColdContext ? new vscode.ThemeColor('descriptionForeground') : undefined;
         }
 
         const tooltipMd = this.buildTooltip(agg, opts, effectiveWindow, nowMs);
@@ -316,8 +334,19 @@ class SingleProviderItem {
         if (sess) {
             const pctStr = `${sess.usagePercent.toFixed(1)}%`;
             const titleShort = sess.title.length > 48 ? `${sess.title.slice(0, 45)}...` : sess.title;
+            const ttl = sess.cacheTtlSeconds ?? DEFAULT_PROMPT_CACHE_TTL_SECONDS;
+            const act = opts.agentActivityState?.[this.providerId];
+            const running = Boolean(act?.isRunning ?? agg.isRunning);
+            const cold = !running && isContextCacheCold(sess.lastUpdatedMs, ttl, nowMs);
             lines.push('');
             lines.push(`$(window) **${tBi('Context Window', '上下文窗口')}** · **${formatTokenCount(sess.usedTokens)} / ${formatContextLimit(sess.limitTokens)}** (${pctStr})`);
+            if (cold) {
+                const age = formatCompactAge(nowMs - sess.lastUpdatedMs);
+                const costNote = typeof sess.coldResumeCostUsd === 'number' && Number.isFinite(sess.coldResumeCostUsd) && sess.coldResumeCostUsd > 0
+                    ? ` · ${tBi('Resume re-cache', '续聊重缓存')}: **~${formatProviderCost(sess.coldResumeCostUsd, opts.currency)}** · ${tBi('New chat', '新对话')}: **${formatProviderCost(0, opts.currency)}**`
+                    : '';
+                lines.push(`↺ *${tBi(`Cache expired ${age} ago`, `缓存已过期 ${age}`)}*${costNote}`);
+            }
             if (svgs.withinBudget && svgs.context.dataUri) {
                 lines.push(`![Context](${svgs.context.dataUri})`);
             }
