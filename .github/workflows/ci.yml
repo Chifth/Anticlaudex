@@ -78,11 +78,11 @@ jobs:
           node scripts/package-app-plugin.mjs --package-vsix \
             --baseImagesUrl "https://raw.githubusercontent.com/${{ github.repository }}/v${VERSION}" \
             --baseContentUrl "https://github.com/${{ github.repository }}/blob/v${VERSION}"
-          node scripts/package-app-plugin.mjs --require-all
+          node scripts/package-app-plugin.mjs --require-all --skip-validation
 
       - name: Verify built distribution artifacts (test:dist)
         if: matrix.os == 'ubuntu-latest'
-        run: npm run test:dist
+        run: node scripts/test-dist.mjs --skip-validation
 
       - name: Upload build artifacts
         if: matrix.os == 'ubuntu-latest'

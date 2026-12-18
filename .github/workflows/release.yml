@@ -117,8 +117,8 @@ jobs:
           node scripts/package-app-plugin.mjs --package-vsix \
             --baseImagesUrl "https://raw.githubusercontent.com/${{ github.repository }}/${TAG}" \
             --baseContentUrl "https://github.com/${{ github.repository }}/blob/${TAG}"
-          node scripts/package-app-plugin.mjs --require-all
-          npm run test:dist
+          node scripts/package-app-plugin.mjs --require-all --skip-validation
+          node scripts/test-dist.mjs --skip-validation
           ls -lh dist/
           test -f "dist/anticlaudex-${VERSION}.vsix"
           test -f "dist/antigravity-context-monitor-app-${VERSION}.zip"

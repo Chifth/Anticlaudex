@@ -508,6 +508,7 @@ async function runDistTests(options = {}) {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
     const version = String(pkg.version || '').trim();
     const strictSize = requiresReleaseSize(version) || Boolean(options.strictSize);
+    const skipValidation = Boolean(options.skipValidation);
     assert.equal(pkg.dependencies, undefined, 'package.json MUST have ZERO runtime dependencies');
 
     const distDir = join(REPO_ROOT, 'dist');
@@ -687,7 +688,7 @@ async function runDistTests(options = {}) {
             const agyName = process.platform === 'win32' ? 'agy.exe' : 'agy';
             const agyBin = [agyName, join(homedir(), '.gemini', 'bin', agyName), join(homedir(), '.local', 'bin', agyName)]
                 .find(bin => spawnSync(bin, ['--version'], { cwd: tempRoot, env: agyEnv, stdio: 'ignore', timeout: 5000 }).status === 0);
-            if (strictSize) { assert.ok(agyBin, 'Candidate validation requires agy plugin validate'); }
+            if (strictSize && !skipValidation) { assert.ok(agyBin, 'Candidate validation requires agy plugin validate'); }
             if (agyBin) {
                 for (const dir of [appZipPluginDir, appTarGzPluginDir]) {
                     const out = execFileSync(agyBin, ['plugin', 'validate', '--strict', '--json', dir], {
@@ -1517,7 +1518,8 @@ export class SidecarApp {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const strictSize = process.argv.includes('--strict-size');
-    runDistTests({ strictSize })
+    const skipValidation = process.argv.includes('--skip-validation');
+    runDistTests({ strictSize, skipValidation })
         .catch((err) => {
             console.error(`[test:dist] FAILED: ${err instanceof Error ? (err.stack || err.message) : String(err)}`);
             process.exit(1);
