@@ -1492,6 +1492,7 @@ modelInternalId\tsettings-tip-model-internal-id\tShow Model Internal ID\t显示�
     const checkedTime = typeof checkedAt === 'number' ? new Date(checkedAt) : null;
     const validTime = checkedTime && Number.isFinite(checkedTime.getTime()) && checkedTime.getTime() > 0;
     const openVsxUrl = 'https://open-vsx.org/extension/chifty/anticlaudex';
+    const reloadPending = options?.updateStatus?.status === 'applied' || Boolean(options?.updateStatus?.requiresReload);
     const updates = `
         <section class="stg-card stg-updates" id="updatesSettingsCard" data-settings-group="version-updates">
             <div class="stg-header">
@@ -1504,9 +1505,11 @@ modelInternalId\tsettings-tip-model-internal-id\tShow Model Internal ID\t显示�
                 </p>
                 <div class="storage-actions">
                     <button type="button" class="action-btn" id="settingsCheckUpdatesBtn" data-action="checkForUpdates">${ICON.refresh} <span>${tBiHtml('Check for Updates', '检查更新')}</span></button>
+                    <button type="button" class="action-btn stg-btn-primary" id="settingsUpgradeNowBtn" data-action="applyPluginUpdate"${updateInfo.updateAvailable && !reloadPending ? '' : ' hidden'}>${tBiHtml('Upgrade Now', '立即升级')}</button>
                     ${isAppSidecar
-            ? `<button type="button" class="action-btn stg-btn-primary" id="settingsUpgradeNowBtn" data-action="applyPluginUpdate"${updateInfo.updateAvailable ? '' : ' hidden'}>${tBiHtml('Upgrade Now', '立即升级')}</button>`
-            : `<a class="action-btn" id="settingsOpenVsxLink" data-action="openExternalUrl" data-url="${openVsxUrl}" href="${openVsxUrl}" target="_blank" rel="noopener noreferrer">${ICON.externalLink} <span>${tBiHtml('Open VSX', 'Open VSX 市场')}</span></a>`}
+            ? `<a class="action-btn stg-btn-primary" id="settingsOpenCustomizationsLink" href="customization://antigravity-context-monitor"${reloadPending ? '' : ' hidden'}>${ICON.externalLink} <span>${tBiHtml('Open Customizations', '打开插件管理')}</span></a>`
+            : `<button type="button" class="action-btn stg-btn-primary" id="settingsReloadWindowBtn" data-action="reloadIdeWindow"${reloadPending ? '' : ' hidden'}>${ICON.refresh} <span>${tBiHtml('Reload Window', '重新加载窗口')}</span></button>
+                    <a class="action-btn" id="settingsOpenVsxLink" data-action="openExternalUrl" data-url="${openVsxUrl}" href="${openVsxUrl}" target="_blank" rel="noopener noreferrer">${ICON.externalLink} <span>${tBiHtml('Open VSX', 'Open VSX 市场')}</span></a>`}
                     <span id="updatesFeedback" class="threshold-feedback" role="status"></span>
                 </div>
             </div>

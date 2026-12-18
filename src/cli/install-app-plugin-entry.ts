@@ -118,7 +118,8 @@ declare const __ACM_IMPORT_META_MAIN__: boolean | undefined;
 
 export const PLUGIN_DIR_NAME = EXPECTED_PLUGIN_NAME;
 export const DEFAULT_GITHUB_REPO = APPROVED_GITHUB_REPO_SLUG;
-export const IDE_EXTENSION_ID_PREFIX = 'agi-is-going-to-arrive.antigravity-context-monitor-';
+export const IDE_EXTENSION_ID_PREFIX = 'chifty.anticlaudex-';
+const LEGACY_IDE_EXTENSION_ID_PREFIX = 'agi-is-going-to-arrive.antigravity-context-monitor-';
 export const ALLOWED_DOWNLOAD_HOSTS: ReadonlySet<string> = ALLOWED_RELEASE_HOSTS;
 
 export {
@@ -1797,8 +1798,10 @@ export async function fetchGitHubReleaseInfo(options: {
         assets.find((a) => a && typeof a.name === 'string' && /^sha256sums\.txt$/i.test(a.name)) ||
         null;
 
+    const exactVsixName = version ? `anticlaudex-${version}.vsix` : null;
     const vsixAsset =
-        assets.find((a) => a && typeof a.name === 'string' && /^antigravity-context-monitor-.+\.vsix$/i.test(a.name)) ||
+        (exactVsixName && assets.find((a) => a && a.name === exactVsixName)) ||
+        assets.find((a) => a && typeof a.name === 'string' && /^(?:anticlaudex|antigravity-context-monitor)-.+\.vsix$/i.test(a.name)) ||
         null;
 
     return {
@@ -2372,10 +2375,17 @@ function detectIdeExtensions(env: NodeJS.ProcessEnv, platform: NodeJS.Platform):
             continue;
         }
         const matching = entries
-            .filter((n) => n.toLowerCase().startsWith(IDE_EXTENSION_ID_PREFIX))
+            .filter((n) => {
+                const lower = n.toLowerCase();
+                return lower.startsWith(IDE_EXTENSION_ID_PREFIX) || lower.startsWith(LEGACY_IDE_EXTENSION_ID_PREFIX);
+            })
             .map((n) => {
+                const lower = n.toLowerCase();
+                const prefixLen = lower.startsWith(IDE_EXTENSION_ID_PREFIX)
+                    ? IDE_EXTENSION_ID_PREFIX.length
+                    : LEGACY_IDE_EXTENSION_ID_PREFIX.length;
                 const extPath = join(dir, n);
-                let version = n.slice(IDE_EXTENSION_ID_PREFIX.length);
+                let version = n.slice(prefixLen);
                 const pkgPath = join(extPath, 'package.json');
                 if (existsSync(pkgPath)) {
                     try {

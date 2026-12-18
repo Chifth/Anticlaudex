@@ -18,6 +18,8 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 
 export const EXPECTED_PLUGIN_NAME = 'antigravity-context-monitor';
+export const EXPECTED_IDE_PACKAGE_NAME = 'anticlaudex';
+export const EXPECTED_IDE_EXTENSION_ID = 'chifty.anticlaudex';
 export const APPROVED_GITHUB_REPO_OWNER = 'Chifth';
 export const APPROVED_GITHUB_REPO_NAME = 'Anticlaudex';
 export const APPROVED_GITHUB_REPO_SLUG = `${APPROVED_GITHUB_REPO_OWNER}/${APPROVED_GITHUB_REPO_NAME}`;
@@ -157,6 +159,14 @@ export function expectedAppZipAssetName(version: string): string {
         throw new Error(`Invalid release version for asset name: "${version}"`);
     }
     return `${EXPECTED_PLUGIN_NAME}-app-${parsed.normalized}.zip`;
+}
+
+export function expectedVsixAssetName(version: string): string {
+    const parsed = parseSemver(version);
+    if (!parsed) {
+        throw new Error(`Invalid release version for VSIX asset name: "${version}"`);
+    }
+    return `${EXPECTED_IDE_PACKAGE_NAME}-${parsed.normalized}.vsix`;
 }
 
 export function buildApprovedReleaseApiUrl(

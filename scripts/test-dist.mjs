@@ -511,7 +511,8 @@ async function runDistTests(options = {}) {
     assert.equal(pkg.dependencies, undefined, 'package.json MUST have ZERO runtime dependencies');
 
     const distDir = join(REPO_ROOT, 'dist');
-    const vsixFilename = `${PLUGIN_NAME}-${version}.vsix`;
+    const pkgName = String(pkg.name || PLUGIN_NAME).trim();
+    const vsixFilename = `${pkgName}-${version}.vsix`;
     const zipFilename = `${PLUGIN_NAME}-app-${version}.zip`;
     const tarGzFilename = `${PLUGIN_NAME}-app-${version}.tar.gz`;
     const vsixPath = join(distDir, vsixFilename);
@@ -604,7 +605,8 @@ async function runDistTests(options = {}) {
             const vsixFiles = [
                 '[Content_Types].xml', 'extension.vsixmanifest', 'extension/package.json',
                 'extension/changelog.md', 'extension/readme.md', 'extension/LICENSE.txt',
-                'extension/assets/icon.png', 'extension/dist-stage/ide/extension.js',
+                'extension/assets/icon.png', 'extension/assets/anticlaudex-icons.woff',
+                'extension/dist-stage/ide/extension.js',
             ];
             assert.deepEqual(vsixExtracted.entries.map(e => e.name).sort(), vsixFiles.sort(), 'Unexpected VSIX contents');
             const appFiles = [
@@ -900,7 +902,7 @@ Module._load = function (request, parent, isMain) {
                 }
                 assert.ok(probe.statusBarCreated >= 1);
                 for (const cmd of ['showDetails', 'refresh', 'switchLanguage', 'showActivityPanel']) {
-                    assert.ok(probe.commands.includes(`antigravity-context-monitor.${cmd}`), `Missing registered command: ${cmd}`);
+                    assert.ok(probe.commands.includes(`${pkgName}.${cmd}`), `Missing registered command: ${cmd}`);
                 }
             }
         });

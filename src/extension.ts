@@ -266,7 +266,12 @@ import {
     type ProviderCacheSizes,
     type ProviderPeriodUsageSummary,
 } from './providers/types';
-import { checkForUpdates } from './app/plugin-updater';
+import {
+    DEFAULT_UPDATE_CHECK_THROTTLE_MS,
+    checkForUpdates,
+    downloadAndVerifyIdeVsixUpdate,
+} from './app/plugin-updater';
+import type { PluginReleaseInfo } from './app/sidecar-types';
 import {
     CompactionRecoveryBriefTracker,
     buildRedactedDiagnostics,
@@ -680,7 +685,11 @@ let lastExternalProviders: MultiProviderSnapshot | null = null;
 let lastProviderCacheSizes: ProviderCacheSizes | null = null;
 let lastAntigravityPoolContexts: AntigravityPoolContexts | null = null;
 let lastUpdateStatusView: UpdateStatusView | null = null;
+let lastCachedIdeReleaseInfo: PluginReleaseInfo | null = null;
+let lastNotifiedUpdateVersion: string | null = null;
 let autoUpdateCheckInFlight = false;
+let ideUpdateApplyInFlight = false;
+let ideUpdateCheckTimer: ReturnType<typeof setInterval> | undefined;
 let quotaCapCoordinator = new QuotaCapStateCoordinator();
 let ideAgyUsageRunner: AgyUsageCliRunner = createAgyUsageCliRunner();
 let ideAgyUsageTestOverride: AgyUsageCliRunner | null = null;
@@ -2228,6 +2237,11 @@ export async function checkIdeReleaseUpdates(force = true): Promise<UpdateCheckR
         lastCheckedAt: prev?.checkedAt ?? null,
     });
     if (res.status !== 'throttled') {
+        if (res.releaseInfo) {
+            lastCachedIdeReleaseInfo = res.releaseInfo;
+        } else if (res.status !== 'not_modified') {
+            lastCachedIdeReleaseInfo = null;
+        }
         const record: LastUpdateCheckRecord = {
             checkedAt: res.checkedAt,
             latestVersion: res.latestVersion ?? (res.status === 'not_modified' ? prev?.latestVersion ?? null : null),
@@ -2264,8 +2278,234 @@ export async function checkIdeReleaseUpdates(force = true): Promise<UpdateCheckR
             releaseNotesSummary: record.releaseNotesSummary,
             error: record.error,
         };
+        if (isMonitorPanelVisible()) {
+            syncMonitorPanelSettings();
+        }
     }
     return res;
+}
+
+function notifyIdeUpdateAvailable(
+    currentVersion: string,
+    latestVersion: string,
+    releaseUrl: string | null,
+): void {
+    if (disposed || process.env.VITEST) { return; }
+    if (typeof vscode.window?.showInformationMessage !== 'function') { return; }
+    const normalizedLatest = latestVersion.replace(/^v/i, '').trim();
+    if (!normalizedLatest || lastNotifiedUpdateVersion === normalizedLatest) { return; }
+    lastNotifiedUpdateVersion = normalizedLatest;
+
+    const updateBtn = tBi('Update & Reload', '立即更新并重载');
+    const openVsxBtn = tBi('Open VSX', '打开 Open VSX');
+    const releaseBtn = tBi('Release Notes', '查看发布说明');
+
+    void vscode.window.showInformationMessage(
+        tBi(
+            `Anticlaudex v${normalizedLatest} is available (current v${currentVersion}).`,
+            `Anticlaudex v${normalizedLatest} 已发布（当前版本 v${currentVersion}）。`,
+        ),
+        updateBtn,
+        openVsxBtn,
+        releaseBtn,
+    ).then(async (choice) => {
+        if (disposed || !choice) { return; }
+        if (choice === updateBtn) {
+            await applyIdeReleaseUpdate({ promptReload: true });
+        } else if (choice === openVsxBtn) {
+            await vscode.env.openExternal(vscode.Uri.parse(OPEN_VSX_EXTENSION_URL));
+        } else if (choice === releaseBtn) {
+            const url = releaseUrl || `https://github.com/Chifth/Anticlaudex/releases/tag/v${normalizedLatest}`;
+            await vscode.env.openExternal(vscode.Uri.parse(url));
+        }
+    });
+}
+
+export async function applyIdeReleaseUpdate(
+    options: { promptReload?: boolean } = {},
+): Promise<{
+    ok: boolean;
+    previousVersion: string;
+    installedVersion: string;
+    requiresReload: boolean;
+    checksumVerified?: boolean;
+    releaseUrl?: string | null;
+    message: string;
+    error?: string;
+}> {
+    const currentVersion = getIdeExtensionVersion();
+    if (process.env.VITEST && !lastCachedIdeReleaseInfo) {
+        return {
+            ok: false,
+            previousVersion: currentVersion,
+            installedVersion: currentVersion,
+            requiresReload: false,
+            releaseUrl: null,
+            message: tBi(
+                'In Antigravity IDE, update the extension via Open VSX Marketplace (chifty.anticlaudex) or Extensions view.',
+                '在 Antigravity IDE 中，请通过 Open VSX 商店（chifty.anticlaudex）或扩展面板更新扩展。',
+            ),
+        };
+    }
+    if (ideUpdateApplyInFlight) {
+        const msg = tBi('An update is already in progress.', '正在更新中，请稍候。');
+        return {
+            ok: false,
+            previousVersion: currentVersion,
+            installedVersion: currentVersion,
+            requiresReload: false,
+            message: msg,
+            error: msg,
+        };
+    }
+
+    ideUpdateApplyInFlight = true;
+    try {
+        let releaseInfo = lastCachedIdeReleaseInfo;
+        const knownLatest = sharedAppSettings.lastUpdateCheck?.latestVersion ?? lastUpdateStatusView?.latestVersion ?? null;
+        if (releaseInfo && ((knownLatest && releaseInfo.version !== knownLatest)
+            || !isUpdateAvailableForVersion({ checkedAt: Date.now(), latestVersion: releaseInfo.version }, currentVersion))) {
+            releaseInfo = lastCachedIdeReleaseInfo = null;
+        }
+
+        let targetTagOrVersion: string | undefined = releaseInfo?.tagName || releaseInfo?.version;
+        if (!releaseInfo) {
+            const checked = await checkIdeReleaseUpdates(true);
+            const checkedAvail = checked.latestVersion
+                ? isUpdateAvailableForVersion({ checkedAt: checked.checkedAt, latestVersion: checked.latestVersion }, currentVersion)
+                : Boolean(checked.hasUpdate);
+            if (checked.releaseInfo && checkedAvail) {
+                releaseInfo = checked.releaseInfo;
+                targetTagOrVersion = checked.releaseInfo.tagName || checked.releaseInfo.version;
+            } else if (checkedAvail && checked.latestVersion) {
+                targetTagOrVersion = `v${checked.latestVersion.replace(/^v/i, '')}`;
+            } else if (!checkedAvail && checked.status !== 'error') {
+                const upToDateMsg = tBi(`Already on the latest version (v${currentVersion}).`, `当前已是最新版本（v${currentVersion}）。`);
+                return {
+                    ok: true,
+                    previousVersion: currentVersion,
+                    installedVersion: currentVersion,
+                    requiresReload: false,
+                    message: upToDateMsg,
+                };
+            } else {
+                const detail = checked.error ? ` (${checked.error})` : '';
+                const errMsg = tBi(
+                    `No downloadable release found${detail}. Try again or update via Open VSX (chifty.anticlaudex).`,
+                    `未找到可下载的发布版本${detail}，请重试或通过 Open VSX（chifty.anticlaudex）更新。`,
+                );
+                return {
+                    ok: false,
+                    previousVersion: currentVersion,
+                    installedVersion: currentVersion,
+                    requiresReload: false,
+                    message: errMsg,
+                    error: errMsg,
+                };
+            }
+        }
+
+        const runDownloadAndInstall = async () => {
+            const dl = await downloadAndVerifyIdeVsixUpdate({
+                currentVersion,
+                ...(releaseInfo ? { releaseInfo } : {}),
+                ...(targetTagOrVersion ? { targetTagOrVersion } : {}),
+                reResolveRelease: true,
+            });
+            if (!dl.ok || !dl.vsixPath) {
+                return {
+                    ok: false,
+                    previousVersion: currentVersion,
+                    installedVersion: currentVersion,
+                    requiresReload: false,
+                    checksumVerified: dl.checksumVerified,
+                    releaseUrl: dl.releaseUrl ?? releaseInfo?.releaseUrl ?? null,
+                    message: dl.message,
+                    error: dl.error || dl.message,
+                };
+            }
+            try {
+                await vscode.commands.executeCommand(
+                    'workbench.extensions.installExtension',
+                    vscode.Uri.file(dl.vsixPath),
+                );
+            } finally {
+                if (dl.cleanupDir) {
+                    await fs.promises.rm(dl.cleanupDir, { recursive: true, force: true }).catch(() => {});
+                }
+            }
+            lastUpdateStatusView = {
+                currentVersion,
+                latestVersion: dl.installedVersion,
+                updateAvailable: false,
+                hasUpdate: false,
+                status: 'applied',
+                checkedAt: Date.now(),
+                releaseUrl: dl.releaseUrl ?? lastUpdateStatusView?.releaseUrl ?? null,
+                releaseNotesSummary: lastUpdateStatusView?.releaseNotesSummary ?? null,
+                error: null,
+                requiresReload: true,
+            };
+            if (isMonitorPanelVisible()) {
+                syncMonitorPanelSettings();
+            }
+            const installedMsg = tBi(
+                `Anticlaudex v${dl.installedVersion} installed. Reload the IDE window to apply.`,
+                `Anticlaudex v${dl.installedVersion} 已安装，请重新加载 IDE 窗口以生效。`,
+            );
+            return {
+                ok: true,
+                previousVersion: currentVersion,
+                installedVersion: dl.installedVersion,
+                requiresReload: true,
+                checksumVerified: true,
+                releaseUrl: dl.releaseUrl ?? null,
+                message: installedMsg,
+            };
+        };
+
+        const result = typeof vscode.window?.withProgress === 'function'
+            ? await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title: tBi('Updating Anticlaudex…', '正在更新 Anticlaudex…'),
+                    cancellable: false,
+                },
+                runDownloadAndInstall,
+            )
+            : await runDownloadAndInstall();
+
+        if (result.ok && result.requiresReload && options.promptReload !== false && !process.env.VITEST
+            && typeof vscode.window?.showInformationMessage === 'function') {
+            const reloadBtn = tBi('Reload Window', '重新加载窗口');
+            void vscode.window.showInformationMessage(result.message, reloadBtn).then((choice) => {
+                if (choice === reloadBtn) {
+                    void vscode.commands.executeCommand('workbench.action.reloadWindow');
+                }
+            });
+        } else if (!result.ok && options.promptReload !== false && !process.env.VITEST
+            && typeof vscode.window?.showWarningMessage === 'function') {
+            const openVsxBtn = tBi('Open VSX', '打开 Open VSX');
+            void vscode.window.showWarningMessage(result.message, openVsxBtn).then((choice) => {
+                if (choice === openVsxBtn) {
+                    void vscode.env.openExternal(vscode.Uri.parse(OPEN_VSX_EXTENSION_URL));
+                }
+            });
+        }
+        return result;
+    } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        return {
+            ok: false,
+            previousVersion: currentVersion,
+            installedVersion: currentVersion,
+            requiresReload: false,
+            message: errMsg,
+            error: errMsg,
+        };
+    } finally {
+        ideUpdateApplyInFlight = false;
+    }
 }
 
 function triggerIdeBackgroundUpdateCheck(): void {
@@ -2273,6 +2513,18 @@ function triggerIdeBackgroundUpdateCheck(): void {
     if (process.env.VITEST) { return; }
     autoUpdateCheckInFlight = true;
     void checkIdeReleaseUpdates(false)
+        .then((res) => {
+            if (disposed) { return; }
+            const latest = res.latestVersion ?? lastUpdateStatusView?.latestVersion ?? null;
+            const avail = Boolean(lastUpdateStatusView?.updateAvailable);
+            if (avail && latest) {
+                notifyIdeUpdateAvailable(
+                    getIdeExtensionVersion(),
+                    latest,
+                    res.releaseInfo?.releaseUrl ?? lastUpdateStatusView?.releaseUrl ?? null,
+                );
+            }
+        })
         .catch(() => { /* offline-safe */ })
         .finally(() => { autoUpdateCheckInFlight = false; });
 }
@@ -2746,6 +2998,7 @@ function bindIdePanelHostBridge(): void {
             ? { scope: monitorStore.scope, store: durableState } : undefined,
         getCachedCliUsageDays,
         checkIdeReleaseUpdates,
+        applyIdeReleaseUpdate,
         getLastUpdateStatusView,
         getWindowSelectionState,
         inspectSwarmMember,
@@ -5724,7 +5977,10 @@ export function activate(context: vscode.ExtensionContext): void {
     if (vscode.window.onDidChangeWindowState) {
         context.subscriptions.push(vscode.window.onDidChangeWindowState(state => {
             restartPolling();
-            if (state?.focused && !disposed) { syncFromDurableStateIfChanged(false); }
+            if (state?.focused && !disposed) {
+                syncFromDurableStateIfChanged(false);
+                triggerIdeBackgroundUpdateCheck();
+            }
         }));
     }
 
@@ -5745,12 +6001,24 @@ export function activate(context: vscode.ExtensionContext): void {
     // Activity processing is now merged into pollContextUsage — single unified loop.
     void pollContextUsage();
     triggerIdeBackgroundUpdateCheck();
+    if (!process.env.VITEST) {
+        ideUpdateCheckTimer = setInterval(() => {
+            if (!disposed) { triggerIdeBackgroundUpdateCheck(); }
+        }, DEFAULT_UPDATE_CHECK_THROTTLE_MS);
+        if (typeof ideUpdateCheckTimer.unref === 'function') {
+            ideUpdateCheckTimer.unref();
+        }
+    }
 }
 
 // ─── Deactivation ─────────────────────────────────────────────────────────────
 
 export async function deactivate(): Promise<void> {
     disposed = true;
+    if (ideUpdateCheckTimer) {
+        clearInterval(ideUpdateCheckTimer);
+        ideUpdateCheckTimer = undefined;
+    }
     cancelLanguageCheck();
     confirmedPalette = undefined;
     activePoll = undefined;
@@ -5761,6 +6029,10 @@ export async function deactivate(): Promise<void> {
     forgetPollBackend(cachedLsInfo);
     cachedLsInfo = null;
     lastUpdateStatusView = null;
+    lastCachedIdeReleaseInfo = null;
+    lastNotifiedUpdateVersion = null;
+    ideUpdateApplyInFlight = false;
+    autoUpdateCheckInFlight = false;
     lastContextBreakdownKey = '';
     firstPollDone = false;
     trackedCascadeId = null;

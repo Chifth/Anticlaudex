@@ -154,6 +154,17 @@ export interface SharedOrchestratorModeResult {
     error?: string;
 }
 
+export interface IdeReleaseApplyResult {
+    ok: boolean;
+    previousVersion: string;
+    installedVersion: string;
+    requiresReload: boolean;
+    checksumVerified?: boolean;
+    releaseUrl?: string | null;
+    message: string;
+    error?: string;
+}
+
 /**
  * Callback bridge registered by `src/extension.ts` so `src/webview-panel.ts`
  * can invoke extension host services without importing `./extension`.
@@ -188,6 +199,7 @@ export interface IdePanelHostBridge {
     } | undefined;
     getCachedCliUsageDays(force?: boolean): CliDailyUsageRecord[];
     checkIdeReleaseUpdates(force?: boolean): Promise<UpdateCheckResult>;
+    applyIdeReleaseUpdate?(): Promise<IdeReleaseApplyResult>;
     getLastUpdateStatusView(): UpdateStatusView | null;
     flushDurableState(): Promise<DurableStateCommitReceipt>;
     markDisplayLanguageModified(): void;

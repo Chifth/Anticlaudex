@@ -1,10 +1,10 @@
-# Antigravity Context Window Monitor · Agent installation guide
+# Anticlaudex (Antigravity Context Window Monitor) · Agent installation guide
 
-[English](#english) · [中文](#中文) · [One command / 一行安装](#bootstrap) · [GitHub Releases](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases)
+[English](#english) · [中文](#中文) · [Release install / 发布安装](#bootstrap) · [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) · [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex)
 
 ## English
 
-> Read `AGENTS.md` in `https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor` and install or upgrade Antigravity Context Monitor for my Antigravity App.
+> Read `AGENTS.md` in `https://github.com/Chifth/Anticlaudex` and install or upgrade Anticlaudex for my Antigravity App or IDE.
 
 ### Safety boundaries
 
@@ -18,7 +18,7 @@
 
 Before switching versions, preserve the previous package and a [consistent copy of the local state and shards](docs/architecture.md#backup). Keep App and IDE on compatible builds. Replacing the package alone cannot restore the data.
 
-- **Published 2.0.0** — use the [pinned bootstrap](#bootstrap) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.0`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
+- **Published 2.0.1** — download from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.1`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
 - **Local v2 build** — use the [build and install commands](#local). If the local artifact is absent or invalid, stop. The App installs into `~/.gemini/config/plugins/antigravity-context-monitor`.
 - **IDE only when requested** — use the [VSIX steps](#ide). Keep optional overlays, launchers and CLI settings unchanged unless requested.
 
@@ -32,7 +32,7 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 ## 中文
 
-> 请阅读 `https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor` 中的 `AGENTS.md`，为我的 Antigravity App 安装或升级 Antigravity Context Monitor。
+> 请阅读 `https://github.com/Chifth/Anticlaudex` 中的 `AGENTS.md`，为我的 Antigravity App 或 IDE 安装或升级 Anticlaudex。
 
 ### 安全边界
 
@@ -46,7 +46,7 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 跨版本前保留旧安装包和[同一时点的状态与分片副本](docs/zh/architecture.md#backup)，两端应使用兼容的构建。只换回旧程序无法恢复数据。
 
-- **已发布的 2.0.0** 在标签和发布资产齐备后可用[一行安装](#bootstrap)。在可信 v2 代码目录也可运行 `node scripts/install-app-plugin.mjs --from-github --version 2.0.0`。未锁定版本的 `--upgrade` 和 `--from-github` 跟随 GitHub Release，不能代替指定的本地构建。
+- **已发布的 2.0.1** 在标签和发布资产齐备后可从 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 获取，也可在可信 v2 代码目录运行 `node scripts/install-app-plugin.mjs --from-github --version 2.0.1`。未锁定版本的 `--upgrade` 和 `--from-github` 跟随 GitHub Release，不能代替指定的本地构建。
 - **本地 v2 构建** 按[本地安装](#local)执行，缺失或无效即停止。App 安装目录为 `~/.gemini/config/plugins/antigravity-context-monitor`。
 - **IDE** 按用户要求执行 [VSIX 安装](#ide)。未经要求不要启用悬浮层、创建启动器或配置 CLI。
 
@@ -60,14 +60,16 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 <a id="bootstrap"></a>
 
-## One command for App 2.0.0 · App 一行安装 2.0.0
+## Release install for App 2.0.1 · 发布版安装 2.0.1
 
-**Use only after the v2.0.0 tag and release assets are published.** This [GitHub API](https://docs.github.com/en/rest/repos/contents#get-repository-content) bootstrap checks the installer digest, executes it from a temporary directory, then prints status. Run with Node in a trusted directory after backing up. Never fall back to a different branch on failure.
+**Use only after the `v2.0.1` tag and release assets are published on [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases).** Back up your state first, then run from a trusted checkout or download `install-app-plugin.mjs` from the verified release tag:
 
-**仅在 v2.0.0 标签和发布资产齐备后使用。** 先备份，再在可信目录运行。下方命令适用于 Windows、macOS 和 Ubuntu，通过 GitHub API 获取固定标签的安装器，核对摘要后在临时目录执行并输出状态。失败时不要改用其他分支。
+**仅在 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 的 `v2.0.1` 标签和发布资产齐备后使用。** 先备份，再在可信目录执行：
 
 ```sh
-node -e "const fs=require('node:fs'),p=require('node:path'),run=require('node:child_process').execFileSync;fetch('https://api.github.com/repos/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/contents/scripts/install-app-plugin.mjs?ref=v2.0.0',{headers:{Accept:'application/vnd.github.raw+json'},redirect:'error',signal:AbortSignal.timeout(30000)}).then(async r=>{if(r.ok===false)throw Error('GitHub HTTP '+r.status);const b=Buffer.from(await r.arrayBuffer());if(require('node:crypto').createHash('sha256').update(b).digest('hex')==='d604597c44b21b6abc3772d576e5314da1f04d7f8ad2d9fb5e845259dc179cd7'){const d=fs.mkdtempSync(p.join(require('node:os').tmpdir(),'acm-')),f=p.join(d,'install.mjs');try{fs.writeFileSync(f,b,{flag:'wx',mode:0o600});for(const args of [['--status','--json'],['--from-github','--version','2.0.0'],['--status','--json']])run(process.execPath,[f,...args],{stdio:'inherit'})}finally{fs.rmSync(d,{recursive:true,force:true})}}else throw Error('Installer checksum mismatch')}).catch(e=>{console.error(e.message);process.exitCode=1})"
+node scripts/install-app-plugin.mjs --status --json
+node scripts/install-app-plugin.mjs --from-github --version 2.0.1
+node scripts/install-app-plugin.mjs --status --json
 ```
 
 <a id="local"></a>
@@ -96,7 +98,7 @@ For a local build, use `npm ci`, `npm run package` and `node scripts/package-app
 本地构建在同一代码目录依次执行 `npm ci`、`npm run package`、`node scripts/package-app-plugin.mjs --require-all` 并核对 `dist/SHA256SUMS.txt`。已发布的 VSIX 从同版 Release 获取清单，按文件名逐一核对 SHA-256。切换到已校验的包所在目录执行下方命令。
 
 ```sh
-antigravity-ide --install-extension antigravity-context-monitor-2.0.0.vsix --force
+antigravity-ide --install-extension anticlaudex-2.0.1.vsix --force
 ```
 
 Save work and ask the user to run **Developer: Reload Window**. Open **Show Context Window Details** with `Cmd+Alt+M` on macOS or `Ctrl+Alt+M` on Windows/Linux. Verify the version under **ⓘ About**.

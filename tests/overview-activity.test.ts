@@ -113,7 +113,7 @@ describe('Overview activity and navigation', () => {
         expect(buildOverviewActivity([{ ...bare, uncachedInput: 20, cacheTelemetryAvailable: true }], now)).toContain('>0.0%<');
     });
 
-    it('distinguishes the full directory in the header from the scoped session count', () => {
+    it('distinguishes context drill in active header from scoped session count in activity', () => {
         const stamp = new Date(now).toISOString();
         const html = buildOverviewTabContent({
             cascadeId: 'active', title: 'Panel', model: 'M', modelDisplayName: 'M',
@@ -124,7 +124,7 @@ describe('Overview activity and navigation', () => {
             hasGaps: false, checkpointModel: '', createdTime: stamp, lastUserInputTime: stamp,
             lastUserInputStepIndex: 0, repositoryName: '', gitOriginUrl: '', branchName: '', gitRootUri: '',
         }, [], null, 0, { state: 'active' }, now, { requests: [row('one', now)] });
-        expect(html).toMatch(/class="ov-header-controls">\s*<button[^>]*data-overview-drill="directory"/);
+        expect(html).toMatch(/class="overview-header">[\s\S]*?<button[^>]*data-navigate-tab="context"/);
         expect(html).toMatch(/data-overview-drill="sessions"[^>]*data-req-from=/);
     });
 

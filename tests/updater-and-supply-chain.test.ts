@@ -24,6 +24,7 @@ import {
     compareSemver,
     computeSha256Hex,
     DEFAULT_UPDATE_CHECK_THROTTLE_MS,
+    downloadAndVerifyIdeVsixUpdate,
     EXPECTED_PLUGIN_NAME,
     extractZipSafe,
     fetchAllowedHttps,
@@ -1675,6 +1676,89 @@ describe('[w1a-release-identity-and-rollback]', () => {
                 expect(fs.existsSync(lockPath)).toBe(true);
                 expect(fs.readFileSync(lockPath, 'utf8')).toBe(newOwnerPayload);
                 fs.rmSync(lockPath, { force: true });
+            });
+
+            it('downloads and SHA-256-verifies IDE VSIX updates fail-closed from approved Chifth/Anticlaudex releases', async () => {
+                const vsixTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vsix-updater-test-'));
+                try {
+                    const targetVersion = '2.0.2';
+                    const vsixName = `anticlaudex-${targetVersion}.vsix`;
+                    const validVsix = buildTestZip([
+                        {
+                            name: 'extension/package.json',
+                            data: JSON.stringify({ name: 'anticlaudex', version: targetVersion, publisher: 'chifty' }),
+                            method: 8,
+                        },
+                        {
+                            name: 'extension/dist-stage/ide/extension.js',
+                            data: 'module.exports = { activate() {} };\n',
+                            method: 8,
+                        },
+                    ]);
+                    const validSha = computeSha256Hex(validVsix);
+                    const sumsBody = `${validSha}  ${vsixName}\n`;
+                    const releaseUrl = `https://github.com/${APPROVED_GITHUB_REPO_SLUG}/releases/tag/v${targetVersion}`;
+                    const vsixUrl = `https://github.com/${APPROVED_GITHUB_REPO_SLUG}/releases/download/v${targetVersion}/${vsixName}`;
+                    const checksumsUrl = `https://github.com/${APPROVED_GITHUB_REPO_SLUG}/releases/download/v${targetVersion}/SHA256SUMS.txt`;
+
+                    const mockTransport: HttpsRequestTransport = async (url) => {
+                        const urlStr = url.toString();
+                        if (urlStr === vsixUrl) {
+                            return { statusCode: 200, headers: {}, body: validVsix };
+                        }
+                        if (urlStr === checksumsUrl) {
+                            return { statusCode: 200, headers: {}, body: Buffer.from(sumsBody, 'utf8') };
+                        }
+                        throw new Error(`Unexpected URL: ${urlStr}`);
+                    };
+
+                    const releaseInfo: PluginReleaseInfo = makeSharedApprovedReleaseInfo(targetVersion, {
+                        releaseUrl,
+                        checksumsUrl,
+                        vsixAssetName: vsixName,
+                        vsixAssetUrl: vsixUrl,
+                        vsixAssetSize: validVsix.length,
+                    });
+
+                    const okRes = await downloadAndVerifyIdeVsixUpdate({
+                        currentVersion: '2.0.1',
+                        releaseInfo,
+                        stagingParentDir: vsixTmpDir,
+                        reResolveRelease: false,
+                        transport: mockTransport,
+                    });
+                    expect(okRes.ok).toBe(true);
+                    expect(okRes.checksumVerified).toBe(true);
+                    expect(okRes.installedVersion).toBe(targetVersion);
+                    expect(okRes.vsixPath && fs.existsSync(okRes.vsixPath)).toBe(true);
+                    if (okRes.cleanupDir) {
+                        fs.rmSync(okRes.cleanupDir, { recursive: true, force: true });
+                    }
+
+                    // Tampered checksum must fail closed
+                    const tamperedTransport: HttpsRequestTransport = async (url) => {
+                        const urlStr = url.toString();
+                        if (urlStr === vsixUrl) {
+                            return { statusCode: 200, headers: {}, body: validVsix };
+                        }
+                        if (urlStr === checksumsUrl) {
+                            return { statusCode: 200, headers: {}, body: Buffer.from(`${'f'.repeat(64)}  ${vsixName}\n`, 'utf8') };
+                        }
+                        throw new Error(`Unexpected URL: ${urlStr}`);
+                    };
+                    const badRes = await downloadAndVerifyIdeVsixUpdate({
+                        currentVersion: '2.0.1',
+                        releaseInfo,
+                        stagingParentDir: vsixTmpDir,
+                        reResolveRelease: false,
+                        transport: tamperedTransport,
+                    });
+                    expect(badRes.ok).toBe(false);
+                    expect(badRes.checksumVerified).toBe(false);
+                    expect(badRes.error).toMatch(/checksum mismatch/i);
+                } finally {
+                    fs.rmSync(vsixTmpDir, { recursive: true, force: true });
+                }
             });
         });
     });

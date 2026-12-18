@@ -42,7 +42,7 @@ Bound local App and IDE panels show cleaned session titles and project short nam
 
 - **From a trusted checkout**, choose the requested source. Before switching versions keep the previous packages and a private, consistent backup of `state-v1.json` and the entire `telemetry-v2/` directory, including `installation.key` if present. App and IDE can share these files. Downgrading requires matching data and packages.
   - `node scripts/install-app-plugin.mjs --status --json` before and after. Verify version, buildId, enabled state, sidecar health and running build.
-  - `node scripts/install-app-plugin.mjs --upgrade` selects a GitHub Release (HTTPS 443, required `SHA256SUMS.txt`). Add `--version 2.0.0` only for that specific published version.
+  - `node scripts/install-app-plugin.mjs --upgrade` selects a GitHub Release (HTTPS 443, required `SHA256SUMS.txt`). Add `--version 2.0.1` only for that specific published version.
   - `node scripts/install-app-plugin.mjs --install --local-dir dist/antigravity-context-monitor-app --no-remote-fallback` requires a verified local build.
 - **Safe reload rule:** Never kill the host, patch its binaries or overwrite `config.json`. If `agy plugin enable` fails, leave configuration untouched. Guide the user to open [Antigravity Context Monitor](customization://antigravity-context-monitor) and toggle **Off → On**.
 - **Opt-in read-only `agy` CLI `statusLine`:** Preserve other settings in `~/.gemini/antigravity-cli/settings.json`. Use `node` with the absolute path to the installed `bin/agy-statusline.mjs` (`--currency`, `--basis`, `--show-quota-value`, `--no-color`).

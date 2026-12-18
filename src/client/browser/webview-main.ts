@@ -635,6 +635,10 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
 
         const upgradeButton = byId('settingsUpgradeNowBtn');
         if (upgradeButton) { upgradeButton.hidden = statusCode !== 'update_available'; }
+        const reloadWindowBtn = byId('settingsReloadWindowBtn');
+        if (reloadWindowBtn) { reloadWindowBtn.hidden = statusCode !== 'applied'; }
+        const openCustomizationsLink = byId('settingsOpenCustomizationsLink');
+        if (openCustomizationsLink) { openCustomizationsLink.hidden = statusCode !== 'applied'; }
         const checkedAtLabel = byId('settingsUpdateCheckedAt');
         const checkedTime = updateStatus.checkedAt ? new Date(updateStatus.checkedAt) : null;
         if (checkedAtLabel && checkedTime && Number.isFinite(checkedTime.getTime()) && checkedTime.getTime() > 0) {
@@ -3455,6 +3459,17 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             announcePolite(bridgeText);
         }
         if (msg.command === 'pluginUpdateResult') {
+            if (msg.updateStatus) {
+                syncUpdateStatusUi(msg.updateStatus as UpdateStatusLike);
+            } else if (msg.ok && msg.requiresReload) {
+                syncUpdateStatusUi({
+                    status: 'applied',
+                    requiresReload: true,
+                    currentVersion: typeof msg.previousVersion === 'string' ? msg.previousVersion : undefined,
+                    latestVersion: typeof msg.installedVersion === 'string' ? msg.installedVersion : undefined,
+                    checkedAt: Date.now(),
+                });
+            }
             const applyMsg = msg.ok
                 ? (String(msg.message || '') || strings.upgradeDoneText)
                 : (String(msg.error || msg.message || '') || strings.checkFailedText);
@@ -4881,6 +4896,10 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (target.closest('[data-action="applyPluginUpdate"]')) {
             setFeedback('updatesFeedback', strings.upgradingText);
             vscode.postMessage({ command: 'applyPluginUpdate' });
+            return;
+        }
+        if (target.closest('[data-action="reloadIdeWindow"]')) {
+            vscode.postMessage({ command: 'reloadIdeWindow' });
             return;
         }
 

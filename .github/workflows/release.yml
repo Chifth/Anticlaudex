@@ -1,0 +1,170 @@
+name: Release & Open VSX Deploy
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (defaults to v<package.json version>)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Build and verify artifacts without publishing to GitHub Releases or Open VSX'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Verify & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Resolve and validate release version parity
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VERSION=$(node -e "console.log(require('./package.json').version)")
+          PLUGIN_VERSION=$(node -e "console.log(require('./app-plugin/plugin.json').version)")
+          if [ "$PKG_VERSION" != "$PLUGIN_VERSION" ]; then
+            echo "Version mismatch: package.json ($PKG_VERSION) != app-plugin/plugin.json ($PLUGIN_VERSION)" >&2
+            exit 1
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+
+          TAG_VERSION="${TAG#v}"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Release tag ($TAG) does not match package.json version ($PKG_VERSION)" >&2
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$PKG_VERSION" >> "$GITHUB_OUTPUT"
+          NOTES_PATH="docs/releases/${PKG_VERSION}.md"
+          if [ -f "$NOTES_PATH" ]; then
+            echo "notes_path=$NOTES_PATH" >> "$GITHUB_OUTPUT"
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and static gates
+        run: |
+          npm run typecheck
+          npm run typecheck:client
+          npm run typecheck:tests
+          npm run gate:tos
+          npm run gate:ast
+
+      - name: Build bundles
+        run: npm run build:bundles
+
+      - name: Run core, provider, updater & package unit tests
+        run: >
+          npx vitest run
+          tests/providers-scanners.test.ts
+          tests/updater-and-supply-chain.test.ts
+          tests/schema-and-package-hygiene.test.ts
+          tests/install-app-plugin.test.ts
+          tests/orchestrator-attribution-and-settings.test.ts
+          tests/overview-activity.test.ts
+          tests/models-catalog.test.ts
+          tests/discovery.test.ts
+          tests/ledger-reconciliation.test.ts
+          tests/quota-revision.test.ts
+          tests/quota-checkpoint-handoff.test.ts
+          tests/snapshot-publication.test.ts
+          tests/backend-connection.test.ts
+          tests/sidecar-security.test.ts
+
+      - name: Package VSIX, App Sidecar ZIP/TAR.GZ & SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          node scripts/package-app-plugin.mjs --package-vsix \
+            --baseImagesUrl "https://raw.githubusercontent.com/${{ github.repository }}/${TAG}" \
+            --baseContentUrl "https://github.com/${{ github.repository }}/blob/${TAG}"
+          node scripts/package-app-plugin.mjs --require-all
+          npm run test:dist
+          ls -lh dist/
+          test -f "dist/anticlaudex-${VERSION}.vsix"
+          test -f "dist/antigravity-context-monitor-app-${VERSION}.zip"
+          test -f "dist/antigravity-context-monitor-app-${VERSION}.tar.gz"
+          test -f "dist/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release (with release notes)
+        if: inputs.dry_run != true && steps.meta.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Anticlaudex ${{ steps.meta.outputs.tag }}
+          body_path: ${{ steps.meta.outputs.notes_path }}
+          files: |
+            dist/anticlaudex-${{ steps.meta.outputs.version }}.vsix
+            dist/antigravity-context-monitor-app-${{ steps.meta.outputs.version }}.zip
+            dist/antigravity-context-monitor-app-${{ steps.meta.outputs.version }}.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (generated notes)
+        if: inputs.dry_run != true && steps.meta.outputs.has_notes != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Anticlaudex ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/anticlaudex-${{ steps.meta.outputs.version }}.vsix
+            dist/antigravity-context-monitor-app-${{ steps.meta.outputs.version }}.zip
+            dist/antigravity-context-monitor-app-${{ steps.meta.outputs.version }}.tar.gz
+            dist/SHA256SUMS.txt
+
+      - name: Publish VSIX to Open VSX Registry
+        if: inputs.dry_run != true
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$OVSX_PAT" ]; then
+            echo "ERROR: OVSX_PAT repository secret is not configured in GitHub Actions Secrets." >&2
+            exit 1
+          fi
+          NAMESPACE=$(node -e "console.log(require('./package.json').publisher)")
+          if ! curl -fsS "https://open-vsx.org/api/${NAMESPACE}" >/dev/null 2>&1; then
+            npx --yes ovsx create-namespace "$NAMESPACE" -p "$OVSX_PAT"
+          fi
+          VERSION="${{ steps.meta.outputs.version }}"
+          npx --yes ovsx publish "dist/anticlaudex-${VERSION}.vsix" -p "$OVSX_PAT"

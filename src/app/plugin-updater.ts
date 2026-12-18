@@ -21,6 +21,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
 import type * as net from 'net';
+import * as os from 'os';
 import * as path from 'path';
 import * as tls from 'tls';
 import {
@@ -31,6 +32,7 @@ import {
     CHECKSUMS_ASSET_NAME,
     DEFAULT_UPDATE_LOCK_STALE_MS,
     DEFAULT_UPDATE_LOCK_TIMEOUT_MS,
+    EXPECTED_IDE_PACKAGE_NAME,
     EXPECTED_PLUGIN_NAME,
     MAX_API_BODY_BYTES,
     MAX_ARCHIVE_BYTES,
@@ -46,6 +48,7 @@ import {
     computeSha256Hex,
     crc32,
     expectedAppZipAssetName,
+    expectedVsixAssetName,
     extractZipSafe,
     getPluginUpdateLockPath,
     isApprovedReleaseRepo,
@@ -699,6 +702,13 @@ function parseApprovedReleasePayload(
     }
     const checksumAsset = matchingChecksums[0];
 
+    const expectedVsixName = expectedVsixAssetName(latestVersion);
+    const matchingVsix = assets.filter((a) => typeof a?.name === 'string' && a.name === expectedVsixName);
+    if (matchingVsix.length > 1) {
+        throw new Error(`Release ${tagName} contains duplicate ${expectedVsixName} assets`);
+    }
+    const vsixAsset = matchingVsix[0];
+
     let releaseInfo: PluginReleaseInfo | undefined;
     if (zipAsset && typeof zipAsset.name === 'string' && typeof zipAsset.browser_download_url === 'string') {
         // Strictly bind every asset URL to the approved repo, exact tag, and exact asset filename
@@ -722,6 +732,15 @@ function parseApprovedReleasePayload(
             );
         }
 
+        let validatedVsixUrl: string | undefined;
+        if (vsixAsset && typeof vsixAsset.browser_download_url === 'string') {
+            validatedVsixUrl = validateApprovedReleaseAssetUrl(vsixAsset.browser_download_url, {
+                repoSlug: APPROVED_GITHUB_REPO_SLUG,
+                tagName,
+                assetName: expectedVsixName,
+            }).toString();
+        }
+
         const rawHtmlUrl = typeof parsed.html_url === 'string' && parsed.html_url.trim()
             ? validateApprovedReleaseHtmlUrl(parsed.html_url, {
                 repoSlug: APPROVED_GITHUB_REPO_SLUG,
@@ -739,6 +758,13 @@ function parseApprovedReleasePayload(
             assetUrl: validatedZipUrl,
             assetSize: typeof zipAsset.size === 'number' && Number.isFinite(zipAsset.size) ? zipAsset.size : undefined,
             checksumsUrl: validatedChecksumsUrl,
+            ...(validatedVsixUrl && vsixAsset && typeof vsixAsset.name === 'string'
+                ? {
+                    vsixAssetName: vsixAsset.name,
+                    vsixAssetUrl: validatedVsixUrl,
+                    vsixAssetSize: typeof vsixAsset.size === 'number' && Number.isFinite(vsixAsset.size) ? vsixAsset.size : undefined,
+                }
+                : {}),
         };
     } else if (options.requireChecksums) {
         throw new Error(
@@ -760,7 +786,7 @@ export interface ResolveApprovedReleaseOptions {
 
 /**
  * Re-resolve an approved GitHub Release directly from the official repository API
- * (`AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor`) and bind its exact
+ * (`Chifth/Anticlaudex`) and bind its exact
  * tag, expected ZIP asset, and fail-closed `SHA256SUMS.txt` asset before Apply.
  */
 export async function resolveApprovedRelease(
@@ -1757,5 +1783,185 @@ export async function applyAppPluginUpdate(
         };
     } finally {
         lockHandle?.release();
+    }
+}
+
+export interface DownloadIdeVsixUpdateOptions {
+    currentVersion: string;
+    releaseInfo?: PluginReleaseInfo;
+    targetTagOrVersion?: string;
+    stagingParentDir?: string;
+    timeoutMs?: number;
+    now?: () => number;
+    transport?: HttpsRequestTransport;
+    env?: NodeJS.ProcessEnv;
+    ca?: string | Buffer | Array<string | Buffer>;
+    reResolveRelease?: boolean;
+}
+
+export interface DownloadIdeVsixUpdateResult {
+    ok: boolean;
+    vsixPath?: string;
+    cleanupDir?: string;
+    previousVersion: string;
+    installedVersion: string;
+    checksumVerified: boolean;
+    releaseUrl?: string;
+    message: string;
+    error?: string;
+}
+
+/**
+ * Download and strictly verify an approved GitHub Release IDE `.vsix` package
+ * (`SHA256SUMS.txt` + safe PKZIP extraction + `extension/package.json` parity)
+ * into a temporary directory ready for VS Code `workbench.extensions.installExtension`.
+ */
+export async function downloadAndVerifyIdeVsixUpdate(
+    options: DownloadIdeVsixUpdateOptions,
+): Promise<DownloadIdeVsixUpdateResult> {
+    const currentVersion = (options.currentVersion || '0.0.0').trim();
+    const nowFn = options.now ?? (() => Date.now());
+    const nowMs = nowFn();
+    const nonce = crypto.randomBytes(4).toString('hex');
+    const baseTmp = options.stagingParentDir ? path.resolve(options.stagingParentDir) : os.tmpdir();
+    const stageDir = path.join(baseTmp, `anticlaudex-vsix-${nowMs}-${nonce}`);
+    const verifyDir = path.join(stageDir, 'verify');
+    const downloadTimeoutMs = options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
+
+    try {
+        const shouldReResolve = options.reResolveRelease ?? (!options.transport);
+        let activeRelease: PluginReleaseInfo;
+        if (shouldReResolve) {
+            const targetTagOrVersion =
+                options.targetTagOrVersion
+                || options.releaseInfo?.tagName
+                || options.releaseInfo?.version;
+            activeRelease = await resolveApprovedRelease({
+                currentVersion,
+                tagOrVersion: targetTagOrVersion,
+                timeoutMs: DEFAULT_API_TIMEOUT_MS,
+                transport: options.transport,
+                env: options.env,
+                ca: options.ca,
+            });
+        } else {
+            if (!options.releaseInfo) {
+                throw new Error('Release metadata is required when reResolveRelease is disabled');
+            }
+            activeRelease = options.releaseInfo;
+        }
+
+        const expectedVsixName = expectedVsixAssetName(activeRelease.version);
+        if (!activeRelease.vsixAssetName || !activeRelease.vsixAssetUrl) {
+            throw new Error(`Release ${activeRelease.tagName} does not publish ${expectedVsixName}`);
+        }
+        if (activeRelease.vsixAssetName !== expectedVsixName) {
+            throw new Error(`Unexpected VSIX asset name "${activeRelease.vsixAssetName}" (expected "${expectedVsixName}")`);
+        }
+        if (!activeRelease.checksumsUrl) {
+            throw new Error(`SHA256SUMS.txt is required for IDE VSIX update (${activeRelease.tagName})`);
+        }
+
+        const validatedVsixUrl = validateApprovedReleaseAssetUrl(activeRelease.vsixAssetUrl, {
+            repoSlug: APPROVED_GITHUB_REPO_SLUG,
+            tagName: activeRelease.tagName,
+            assetName: expectedVsixName,
+        }).toString();
+        const validatedChecksumsUrl = validateApprovedReleaseAssetUrl(activeRelease.checksumsUrl, {
+            repoSlug: APPROVED_GITHUB_REPO_SLUG,
+            tagName: activeRelease.tagName,
+            assetName: CHECKSUMS_ASSET_NAME,
+            caseInsensitiveAssetName: true,
+        }).toString();
+        const releaseUrl = activeRelease.releaseUrl
+            ? validateApprovedReleaseHtmlUrl(activeRelease.releaseUrl, {
+                repoSlug: APPROVED_GITHUB_REPO_SLUG,
+                tagName: activeRelease.tagName,
+            }).toString()
+            : `https://github.com/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/releases/tag/${encodeURIComponent(activeRelease.tagName)}`;
+
+        const [vsixRes, sumRes] = await Promise.all([
+            fetchAllowedHttps(validatedVsixUrl, {
+                headers: {
+                    'User-Agent': `Anticlaudex/${currentVersion}`,
+                    'Accept': 'application/octet-stream',
+                },
+                timeoutMs: downloadTimeoutMs,
+                maxBytes: MAX_ARCHIVE_BYTES,
+                transport: options.transport,
+                env: options.env,
+                ca: options.ca,
+            }),
+            fetchAllowedHttps(validatedChecksumsUrl, {
+                headers: {
+                    'User-Agent': `Anticlaudex/${currentVersion}`,
+                    'Accept': 'text/plain',
+                },
+                timeoutMs: DEFAULT_API_TIMEOUT_MS,
+                maxBytes: MAX_CHECKSUMS_BYTES,
+                transport: options.transport,
+                env: options.env,
+                ca: options.ca,
+            }),
+        ]);
+
+        if (vsixRes.statusCode < 200 || vsixRes.statusCode >= 300) {
+            throw new Error(`Failed to download VSIX package (HTTP ${vsixRes.statusCode})`);
+        }
+        if (sumRes.statusCode < 200 || sumRes.statusCode >= 300) {
+            throw new Error(`Failed to download SHA256SUMS.txt (HTTP ${sumRes.statusCode})`);
+        }
+
+        const sums = parseSha256Sums(sumRes.body.toString('utf8'));
+        const expectedDigest = lookupSha256Sum(sums, expectedVsixName);
+        if (!expectedDigest) {
+            throw new Error(`SHA256SUMS.txt did not contain an entry for ${expectedVsixName}`);
+        }
+        if (!verifyBufferSha256(vsixRes.body, expectedDigest)) {
+            throw new Error(`SHA-256 checksum mismatch for ${expectedVsixName}`);
+        }
+
+        await fs.promises.mkdir(verifyDir, { recursive: true });
+        extractZipSafe(vsixRes.body, verifyDir);
+
+        const extPkgPath = path.join(verifyDir, 'extension', 'package.json');
+        if (!fs.existsSync(extPkgPath)) {
+            throw new Error('VSIX package validation failed: missing extension/package.json');
+        }
+        const extPkgRaw = fs.readFileSync(extPkgPath, 'utf8').replace(/^\uFEFF/, '');
+        const extPkg = JSON.parse(extPkgRaw) as { name?: unknown; version?: unknown };
+        if (typeof extPkg.name !== 'string' || extPkg.name.trim() !== EXPECTED_IDE_PACKAGE_NAME) {
+            throw new Error(`VSIX package name mismatch: expected "${EXPECTED_IDE_PACKAGE_NAME}", got "${String(extPkg.name ?? '')}"`);
+        }
+        const verifiedVersion = assertReleaseVersionMatches(
+            typeof extPkg.version === 'string' ? extPkg.version : '',
+            activeRelease.version,
+        );
+
+        await fs.promises.rm(verifyDir, { recursive: true, force: true }).catch(() => {});
+        const vsixPath = path.join(stageDir, expectedVsixName);
+        await fs.promises.writeFile(vsixPath, vsixRes.body, { mode: 0o600 });
+
+        return {
+            ok: true,
+            vsixPath,
+            cleanupDir: stageDir,
+            previousVersion: currentVersion,
+            installedVersion: verifiedVersion,
+            checksumVerified: true,
+            releaseUrl,
+            message: `Verified ${expectedVsixName} (v${verifiedVersion}) via SHA-256.`,
+        };
+    } catch (err) {
+        await fs.promises.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+            ok: false,
+            previousVersion: currentVersion,
+            installedVersion: currentVersion,
+            checksumVerified: false,
+            message: `IDE update verification failed: ${msg}`,
+            error: msg,
+        };
     }
 }

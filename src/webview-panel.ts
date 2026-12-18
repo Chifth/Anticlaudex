@@ -3205,17 +3205,45 @@ export function showMonitorPanel(p: PanelPayload): void {
                 postCurrentTabs();
             }
         } else if (msg.command === 'applyPluginUpdate') {
-            safePostMessage({
-                type: 'pluginUpdateResult',
-                command: 'pluginUpdateResult',
-                ok: false,
-                requiresReload: false,
-                openVsxUrl: OPEN_VSX_EXTENSION_URL,
-                message: tBi(
-                    'In Antigravity IDE, update the extension via Open VSX Marketplace (AGI-is-going-to-arrive.antigravity-context-monitor) or Extensions view.',
-                    '在 Antigravity IDE 中，请通过 Open VSX 商店（AGI-is-going-to-arrive.antigravity-context-monitor）或扩展面板更新扩展。',
-                ),
-            });
+            const bridge = getIdePanelHostBridge();
+            if (typeof bridge.applyIdeReleaseUpdate === 'function') {
+                const res = await bridge.applyIdeReleaseUpdate();
+                lastUpdateStatus = bridge.getLastUpdateStatusView();
+                safePostMessage({
+                    type: 'pluginUpdateResult',
+                    command: 'pluginUpdateResult',
+                    ok: res.ok,
+                    previousVersion: res.previousVersion,
+                    installedVersion: res.installedVersion,
+                    requiresReload: res.requiresReload,
+                    checksumVerified: res.checksumVerified,
+                    openVsxUrl: OPEN_VSX_EXTENSION_URL,
+                    releaseUrl: res.releaseUrl ?? null,
+                    updateStatus: lastUpdateStatus,
+                    message: res.message,
+                    ...(res.error ? { error: res.error } : {}),
+                });
+                if (panel) {
+                    postSettingsControlSync();
+                    postCurrentTabs();
+                }
+            } else {
+                safePostMessage({
+                    type: 'pluginUpdateResult',
+                    command: 'pluginUpdateResult',
+                    ok: false,
+                    requiresReload: false,
+                    openVsxUrl: OPEN_VSX_EXTENSION_URL,
+                    message: tBi(
+                        'In Antigravity IDE, update the extension via Open VSX Marketplace (chifty.anticlaudex) or Extensions view.',
+                        '在 Antigravity IDE 中，请通过 Open VSX 商店（chifty.anticlaudex）或扩展面板更新扩展。',
+                    ),
+                });
+            }
+        } else if (msg.command === 'reloadIdeWindow') {
+            if (typeof vscode.commands?.executeCommand === 'function') {
+                await vscode.commands.executeCommand('workbench.action.reloadWindow');
+            }
         } else if (msg.command === 'openExternalUrl') {
             const safeUrl = validateExternalUrl(msg.url);
             if (safeUrl && typeof vscode.env?.openExternal === 'function') {

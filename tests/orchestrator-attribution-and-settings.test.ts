@@ -1932,10 +1932,9 @@ describe('[webview-orchestrator-ui]', () => {
                     todayCostUsd: 1.25,
                 },
             );
-            expect(html).toContain('class="orch-route-pill"');
-            expect(html).toContain('data-cross-pool="true"');
-            expect(html).toContain('Claude Opus 5.5 (Medium)');
-            expect(html).toContain(lang === 'zh' ? 'Gemini 4 Hydrogen (超高)' : 'Gemini 4 Hydrogen (Extra High');
+            expect(route!.plannerLabel).toContain('Claude Opus 5.5 (Medium)');
+            expect(route!.executorLabel).toContain('Gemini 4 Hydrogen');
+            expect(html).toContain('antigravity-claude');
             expect(html).toContain('$0.45');
             expect(html).toContain('$1.25');
             expect(html).not.toMatch(/[\u00a5\uffe5]/);
@@ -2100,25 +2099,21 @@ describe('[webview-orchestrator-ui]', () => {
             expect(extremeHtml).not.toContain('NaN');
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('renders the current About tab version, Extra High, and full Gemini 4 512K disclaimer in %s', async lang => {
+        it.each(['en', 'zh', 'both'] as Language[])('renders the current About tab version, provider chips, links, and disclaimer in %s', async lang => {
             await setLanguageToState(lang, memState);
             const html = buildAboutTabContent();
             expect(html).toContain(`<span class="about-version-pill">v${packageManifest.version}</span>`);
-            expect(html).toContain('USD');
-            expect(html).not.toMatch(/USD\s*\/\s*[A-Z]{3}|[\u00a5\uffe5]/);
             expect(html).toContain(`v${packageManifest.version}`);
-            expect(html).toContain('Extra High');
-            expect(html).toContain('512K');
-            expect(html).toContain('Gemini 4 Neon');
-            expect(html).toContain('Carbon');
-            expect(html).toContain('Argon');
-            expect(html).toContain('Hydrogen');
-            expect(html).toContain('Orchestrator Neon/Carbon/Argon');
+            expect(html).toContain('Anticlaudex');
+            expect(html).toContain('Chifth/Anticlaudex');
+            expect(html).toContain('open-vsx.org/extension/chifty/anticlaudex');
+            expect(html).toContain('Antigravity IDE');
+            expect(html).toContain('Codex (ChatGPT)');
+            expect(html).toContain('Claude Code');
+            expect(html).toContain('Antigravity App (Sidecar)');
+            expect(html).toContain('Disclaimer');
             expect(html).not.toContain('v1.17.2');
             expect(html).not.toContain('令牌');
-            if (lang === 'both') {
-                expect(html).toContain(tBiHtml('Context Window Limitation:', '上下文窗口限制：'));
-            }
             // Blank or whitespace version must fall back cleanly (never render bare 'v')
             expect(buildAboutTabContent('')).toContain(`<span class="about-version-pill">v${packageManifest.version}</span>`);
             expect(buildAboutTabContent('   ')).toContain(`<span class="about-version-pill">v${packageManifest.version}</span>`);

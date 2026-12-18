@@ -391,6 +391,7 @@ import {
 import {
     applyAppPluginUpdate,
     checkForUpdates,
+    DEFAULT_UPDATE_CHECK_THROTTLE_MS,
     EXPECTED_PLUGIN_NAME,
     type ApplyAppPluginUpdateOptions,
     type CheckForUpdatesOptions,
@@ -1764,6 +1765,7 @@ export function createSidecarRuntimeProvider(
     let lastUpdateStatusView: UpdateStatusView | null = null;
     let lastCachedReleaseInfo: PluginReleaseInfo | null = null;
     let autoUpdateCheckInFlight = false;
+    let updateCheckTimer: ReturnType<typeof setInterval> | undefined;
 
     // ── Opt-In CDP Ambient Overlays & Authenticated Bridge State ─────────────
     const overlayBridgeToken = (options.overlayBridgeToken && options.overlayBridgeToken.length >= 32)
@@ -5523,6 +5525,10 @@ export function createSidecarRuntimeProvider(
             clearTimeout(pollTimer);
             pollTimer = undefined;
         }
+        if (updateCheckTimer) {
+            clearInterval(updateCheckTimer);
+            updateCheckTimer = undefined;
+        }
         if (disposed || isPaused || options.autoStart === false || !hasActiveConsumer(deps.now())) {
             scheduledPollDelayMs = 0;
             return;
@@ -8631,6 +8637,10 @@ export function createSidecarRuntimeProvider(
             clearTimeout(pollTimer);
             pollTimer = undefined;
         }
+        if (updateCheckTimer) {
+            clearInterval(updateCheckTimer);
+            updateCheckTimer = undefined;
+        }
         scheduledPollDelayMs = 0;
         abortController.abort();
         workspaceController.abort();
@@ -8665,6 +8675,14 @@ export function createSidecarRuntimeProvider(
     if (options.autoStart !== false) {
         scheduleNextPoll();
         triggerBackgroundUpdateCheck();
+        if (!(process.env.VITEST && options.enableAutoUpdateCheck !== true && !options.deps?.checkForUpdates)) {
+            updateCheckTimer = setInterval(() => {
+                if (!disposed) { triggerBackgroundUpdateCheck(); }
+            }, DEFAULT_UPDATE_CHECK_THROTTLE_MS);
+            if (typeof updateCheckTimer.unref === 'function') {
+                updateCheckTimer.unref();
+            }
+        }
     }
 
     return {

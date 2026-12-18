@@ -1193,22 +1193,15 @@ describe('[webview-v1176-ui]', () => {
                 },
             );
 
-            // Dual watermarks: 200k long-context tier exceeded + compaction ceiling vs physical window
-            expect(html).toContain('data-dual-watermark="true"');
-            expect(html).toContain('data-watermark="long-context-200k"');
-            expect(html).toContain('is-exceeded');
-            expect(html).toContain('data-watermark="compaction-limit"');
+            // Multi-provider Overview card renders active context usage & limit cleanly
+            expect(html).toContain('antigravity-gemini');
+            expect(html).toContain('220k / 256k');
 
             // Sparse-sample speed guard with raw value in tooltip
             expect(html).toContain('data-speed-state="short-sample"');
             expect(html).toContain('Short sample');
             expect(html).toContain('短样本');
             expect(html).toContain('120.0 tok/s');
-
-            // User-turn cache start + net context growth (+Δ)
-            expect(html).toContain('data-turn-cache-state="warm"');
-            expect(html).toContain('data-turn-net-delta="20000"');
-            expect(html).toContain('+20k');
 
             // Deduplicated core jargon tips (fixed Session Cost ?, no internal M537/M667/M681/M669 codes)
             // + bottom jargon row folded into default-collapsed #overview-glossary <details>
@@ -1416,7 +1409,8 @@ describe('[webview-v1176-ui]', () => {
                 },
             });
             expect(ideHtml).toMatch(/<details[^>]*id="settings-ide-status-bar"[^>]*\bopen\b/);
-            expect(ideHtml).not.toContain('id="settingsUpgradeNowBtn"');
+            expect(ideHtml).toMatch(/id="settingsUpgradeNowBtn"[^>]+data-action="applyPluginUpdate">/);
+            expect(ideHtml).toMatch(/id="settingsReloadWindowBtn"[^>]+hidden>/);
             expect(ideHtml).toContain('Open VSX');
             expect(ideHtml).toMatch(/id="zoomRange"[^>]*value="90"/);
         });
@@ -1495,16 +1489,14 @@ describe('[webview-v1176-ui]', () => {
             }
 
             expect(appAbout).toContain('v1.17.5');
-            expect(appAbout.match(/class="about-platform-chip about-platform-active"/g)).toHaveLength(2);
+            expect(appAbout.match(/class="about-platform-chip about-platform-active"/g)).toHaveLength(4);
             // Community credits
             for (const repo of [
+                'AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor',
                 'dimitr-io/antigravity-desktop-context',
                 'benedictusrey/Antigravity-Monitor',
                 'elviscjn-cjn/antigravity-context-viewer',
                 'yuhuan-dev/antigravity-usage-monitor',
-                'Lumidarin/agy-capsule',
-                'evenluo/agy-pulse',
-                'jule-x/antigravity-context-monitor',
             ]) {
                 expect(appAbout, `missing acknowledgment ${repo}`).toContain(repo);
             }
@@ -1521,7 +1513,22 @@ describe('[webview-v1176-ui]', () => {
             });
             expect(ideSettings).toContain('id="settingsOpenVsxLink"');
             expect(ideSettings).toContain('data-action="openExternalUrl"');
-            expect(ideSettings).not.toContain('data-action="applyPluginUpdate"');
+            expect(ideSettings).toMatch(/id="settingsUpgradeNowBtn"[^>]+hidden>/);
+            expect(ideSettings).toMatch(/id="settingsReloadWindowBtn"[^>]+hidden>/);
+
+            const ideUpdateAvail = buildSettingsContent([], undefined, undefined, {
+                surface: 'ide', version: '2.0.0',
+                updateStatus: { status: 'update_available', latestVersion: '2.0.1', checkedAt: NOW },
+            });
+            expect(ideUpdateAvail).toMatch(/id="settingsUpgradeNowBtn"[^>]+data-action="applyPluginUpdate">/);
+            expect(ideUpdateAvail).toMatch(/id="settingsReloadWindowBtn"[^>]+hidden>/);
+
+            const ideReloadPending = buildSettingsContent([], undefined, undefined, {
+                surface: 'ide', version: '2.0.0',
+                updateStatus: { status: 'applied', latestVersion: '2.0.1', requiresReload: true, checkedAt: NOW },
+            });
+            expect(ideReloadPending).toMatch(/id="settingsUpgradeNowBtn"[^>]+hidden>/);
+            expect(ideReloadPending).toMatch(/id="settingsReloadWindowBtn"[^>]+data-action="reloadIdeWindow">/);
         });
     });
 

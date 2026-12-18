@@ -2,9 +2,19 @@
 
 [1.18.4 and earlier · 历史记录与早期 v2 草案](docs/CHANGELOG_ARCHIVE.md)
 
+## [2.0.1]
+
+[GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) lists published versions and dates (VSIX builds are also published to [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex)).
+
+[English](docs/releases/2.0.1.md#english) · [中文](docs/releases/2.0.1.md#中文) · [Upgrade and rollback](docs/architecture.md#backup) · [升级与回退](docs/zh/architecture.md#backup)
+
+- **Multi-Provider Support (Anticlaudex).** Added Claude Code (`~/.claude`) and ChatGPT/Codex (`~/.codex`) scanners, unified status bar indicators, 1-click Claude `statusLine` bridge, and cross-AI context transfer.
+- **Polling & Ledger Fixes (upstream `v2.0.1`).** Bounded stalled snapshot reads, reduced idle polling overhead, and preserved rolling quota checkpoints and account separation.
+- **Automated Releases & In-App Updater.** Added GitHub Actions CI & tag-triggered Open VSX / GitHub Release publishing plus periodic 6-hour update checks with SHA-256 verification and IDE **Update & Reload** / Sidecar **Upgrade Now** actions.
+
 ## [2.0.0]
 
-[GitHub Releases](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases) lists published versions and dates. 正式发布版本与日期以 GitHub Releases 为准。
+[GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) lists published versions and dates. 正式发布版本与日期以 GitHub Releases 为准。
 
 [English](docs/releases/2.0.0.md#english) · [中文](docs/releases/2.0.0.md#中文) · [Upgrade and rollback](docs/architecture.md#backup) · [升级与回退](docs/zh/architecture.md#backup)
 

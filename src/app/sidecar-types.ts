@@ -455,6 +455,9 @@ export interface PluginReleaseInfo {
     assetUrl: string;
     assetSize?: number;
     checksumsUrl?: string | null;
+    vsixAssetName?: string;
+    vsixAssetUrl?: string;
+    vsixAssetSize?: number;
 }
 
 export interface UpdateCheckResult {
