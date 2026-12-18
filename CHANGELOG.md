@@ -2,30 +2,24 @@
 
 [1.18.4 and earlier · 历史记录与早期 v2 草案](docs/CHANGELOG_ARCHIVE.md)
 
-## [2.0.1]
-
-[GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) lists published versions and dates (VSIX builds are also published to [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex)).
-
-[English](docs/releases/2.0.1.md#english) · [中文](docs/releases/2.0.1.md#中文) · [Upgrade and rollback](docs/architecture.md#backup) · [升级与回退](docs/zh/architecture.md#backup)
-
-- **Multi-Provider Support (Anticlaudex).** Added Claude Code (`~/.claude`) and ChatGPT/Codex (`~/.codex`) scanners, unified status bar indicators, 1-click Claude `statusLine` bridge, and cross-AI context transfer.
-- **Polling & Ledger Fixes (upstream `v2.0.1`).** Bounded stalled snapshot reads, reduced idle polling overhead, and preserved rolling quota checkpoints and account separation.
-- **Automated Releases & In-App Updater.** Added GitHub Actions CI & tag-triggered Open VSX / GitHub Release publishing plus periodic 6-hour update checks with SHA-256 verification and IDE **Update & Reload** / Sidecar **Upgrade Now** actions.
-
 ## [2.0.0]
 
-[GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) lists published versions and dates. 正式发布版本与日期以 GitHub Releases 为准。
+[GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) lists published versions and dates (VSIX builds are also published to [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex)). 正式发布版本与日期以 GitHub Releases 和 Open VSX 为准。
 
 [English](docs/releases/2.0.0.md#english) · [中文](docs/releases/2.0.0.md#中文) · [Upgrade and rollback](docs/architecture.md#backup) · [升级与回退](docs/zh/architecture.md#backup)
 
+- **Multi-Provider Support (Anticlaudex).** Added Claude Code (`~/.claude`) and ChatGPT/Codex (`~/.codex`) scanners, unified status bar indicators, 1-click Claude `statusLine` bridge, and cross-AI context transfer.
+- **Automated Releases & In-App Updater.** Added GitHub Actions CI & tag-triggered Open VSX / GitHub Release publishing plus periodic 6-hour update checks with SHA-256 verification and IDE **Update & Reload** / Sidecar **Upgrade Now** actions.
 - **App and IDE** share seven tabs. Trace a time range from Overview to Requests or Sessions, compare context history with a call, and inspect the daily ledger separately. Local history can span accounts.
-- **Storage** separates the state file from history shards, combines idle timestamp updates ([#94](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues/94)) and reads eligible live SQLite databases in place ([#95](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues/95)). Keep the state file and the entire `telemetry-v2/` directory together.
+- **Storage** separates the state file from history shards, combines idle timestamp updates ([#94](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues/94)), reads eligible live SQLite databases in place ([#95](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues/95)), and bounds stalled snapshot reads. Keep the state file and the entire `telemetry-v2/` directory together.
 - **Display** adds a privacy shield, 36 palettes and custom colors. App panels pause independently. IDE status readings follow the selected conversation. App overlays prioritize current metrics when space is tight.
 
 <a id="200-中文"></a>
 
 ### 中文
 
+- **多提供商支持（Anticlaudex）。** 新增 Claude Code（`~/.claude`）与 ChatGPT / Codex（`~/.codex`）扫描器、统一状态栏指示器、一键式 Claude `statusLine` 桥接及跨 AI 上下文转移。
+- **自动发布与内置更新。** 新增 GitHub Actions CI 与 Open VSX / GitHub Release 自动发布，以及每 6 小时自动检查更新（附带 `SHA256SUMS.txt` 校验和 IDE **Update & Reload** / Sidecar **Upgrade Now** 动作）。
 - **App 和 IDE** 共用七个标签。可从概览按时段查看请求或会话，从上下文历史定位一次请求，并单独核对每日账本。本机历史可能覆盖多个账号。
 - **存储**将历史分片保存，合并空闲时的时间戳更新（#94），对符合条件的活动 SQLite 库直接只读查询（#95）。请一起保留状态文件和完整的 `telemetry-v2/` 目录。
 - **显示**新增隐私盾牌、36 套配色和自定义颜色。App 两个面板可独立暂停。IDE 状态栏跟随所选会话。App 悬浮层空间不足时优先保留当前读数。

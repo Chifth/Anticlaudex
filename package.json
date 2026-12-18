@@ -2,7 +2,7 @@
   "name": "anticlaudex",
   "displayName": "Anticlaudex",
   "description": "Antigravity, Claude Code and Codex usage monitor.",
-  "version": "2.0.1",
+  "version": "2.0.0",
   "publisher": "chifty",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -590,7 +590,7 @@
     "test:ide": "node tests/installed-ide-ui.cjs",
     "gate:tos": "node scripts/gate-tos-audit.mjs",
     "gate:ast": "node scripts/gate-ast.mjs",
-    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v2.0.1 --baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v2.0.1"
+    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v2.0.0 --baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v2.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

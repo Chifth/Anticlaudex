@@ -18,7 +18,7 @@
 
 Before switching versions, preserve the previous package and a [consistent copy of the local state and shards](docs/architecture.md#backup). Keep App and IDE on compatible builds. Replacing the package alone cannot restore the data.
 
-- **Published 2.0.1** — download from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.1`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
+- **Published 2.0.0** — download from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.0`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
 - **Local v2 build** — use the [build and install commands](#local). If the local artifact is absent or invalid, stop. The App installs into `~/.gemini/config/plugins/antigravity-context-monitor`.
 - **IDE only when requested** — use the [VSIX steps](#ide). Keep optional overlays, launchers and CLI settings unchanged unless requested.
 
@@ -46,7 +46,7 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 跨版本前保留旧安装包和[同一时点的状态与分片副本](docs/zh/architecture.md#backup)，两端应使用兼容的构建。只换回旧程序无法恢复数据。
 
-- **已发布的 2.0.1** 在标签和发布资产齐备后可从 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 获取，也可在可信 v2 代码目录运行 `node scripts/install-app-plugin.mjs --from-github --version 2.0.1`。未锁定版本的 `--upgrade` 和 `--from-github` 跟随 GitHub Release，不能代替指定的本地构建。
+- **已发布的 2.0.0** 在标签和发布资产齐备后可从 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 获取，也可在可信 v2 代码目录运行 `node scripts/install-app-plugin.mjs --from-github --version 2.0.0`。未锁定版本的 `--upgrade` 和 `--from-github` 跟随 GitHub Release，不能代替指定的本地构建。
 - **本地 v2 构建** 按[本地安装](#local)执行，缺失或无效即停止。App 安装目录为 `~/.gemini/config/plugins/antigravity-context-monitor`。
 - **IDE** 按用户要求执行 [VSIX 安装](#ide)。未经要求不要启用悬浮层、创建启动器或配置 CLI。
 
@@ -60,15 +60,15 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 <a id="bootstrap"></a>
 
-## Release install for App 2.0.1 · 发布版安装 2.0.1
+## Release install for App 2.0.0 · 发布版安装 2.0.0
 
-**Use only after the `v2.0.1` tag and release assets are published on [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases).** Back up your state first, then run from a trusted checkout or download `install-app-plugin.mjs` from the verified release tag:
+**Use only after the `v2.0.0` tag and release assets are published on [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases).** Back up your state first, then run from a trusted checkout or download `install-app-plugin.mjs` from the verified release tag:
 
-**仅在 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 的 `v2.0.1` 标签和发布资产齐备后使用。** 先备份，再在可信目录执行：
+**仅在 [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) 的 `v2.0.0` 标签和发布资产齐备后使用。** 先备份，再在可信目录执行：
 
 ```sh
 node scripts/install-app-plugin.mjs --status --json
-node scripts/install-app-plugin.mjs --from-github --version 2.0.1
+node scripts/install-app-plugin.mjs --from-github --version 2.0.0
 node scripts/install-app-plugin.mjs --status --json
 ```
 
@@ -98,7 +98,7 @@ For a local build, use `npm ci`, `npm run package` and `node scripts/package-app
 本地构建在同一代码目录依次执行 `npm ci`、`npm run package`、`node scripts/package-app-plugin.mjs --require-all` 并核对 `dist/SHA256SUMS.txt`。已发布的 VSIX 从同版 Release 获取清单，按文件名逐一核对 SHA-256。切换到已校验的包所在目录执行下方命令。
 
 ```sh
-antigravity-ide --install-extension anticlaudex-2.0.1.vsix --force
+antigravity-ide --install-extension anticlaudex-2.0.0.vsix --force
 ```
 
 Save work and ask the user to run **Developer: Reload Window**. Open **Show Context Window Details** with `Cmd+Alt+M` on macOS or `Ctrl+Alt+M` on Windows/Linux. Verify the version under **ⓘ About**.

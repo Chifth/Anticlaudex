@@ -1,8 +1,12 @@
 # Anticlaudex
 
-**Antigravity, Claude Code and Codex usage monitor** (v2.0.1) — a unified IDE status bar, hover tooltip, and analytics dashboard for monitoring **Gemini (Antigravity)**, **Claude (Claude Code)**, and **ChatGPT (Codex CLI)** side by side.
+**Antigravity, Claude Code and Codex usage monitor** (v2.0.0) — a unified IDE status bar, hover tooltip, and analytics dashboard for monitoring **Gemini (Antigravity)**, **Claude (Claude Code)**, and **ChatGPT (Codex CLI)** side by side.
 
 Track active context window headroom, session & daily token cost, cache efficiency, and 5-hour / weekly (7-day) quota reset timers without leaving your editor.
+
+![Anticlaudex multi-provider Overview showing Antigravity Gemini, Antigravity Claude, Codex, and Claude Code cards, 7-day request activity, and quota pools](docs/images/en/v2-overview.png)
+
+![Anticlaudex Usage & Cost dashboard and live multi-provider IDE status bar](docs/images/en/v2-usage-cost.png)
 
 ---
 
@@ -43,8 +47,8 @@ No manual JSON editing required:
 
 ## Installation & Releases
 
-- **Antigravity IDE (Open VSX):** Install [`chifty.anticlaudex`](https://open-vsx.org/extension/chifty/anticlaudex) directly from Open VSX Marketplace, or download `anticlaudex-2.0.1.vsix` from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) ([Latest Release](https://github.com/Chifth/Anticlaudex/releases/latest)).
-- **Antigravity App (Sidecar):** Install or upgrade via `node scripts/install-app-plugin.mjs --from-github --version 2.0.1` (see [AGENTS.md](AGENTS.md#english) and [Release 2.0.1 Notes](docs/releases/2.0.1.md)).
+- **Antigravity IDE (Open VSX):** Install [`chifty.anticlaudex`](https://open-vsx.org/extension/chifty/anticlaudex) directly from Open VSX Marketplace, or download `anticlaudex-2.0.0.vsix` from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) ([Latest Release](https://github.com/Chifth/Anticlaudex/releases/latest)).
+- **Antigravity App (Sidecar):** Install or upgrade via `node scripts/install-app-plugin.mjs --from-github --version 2.0.0` (see [AGENTS.md](AGENTS.md#english) and [Release 2.0.0 Notes](docs/releases/2.0.0.md)).
 - **Automatic Updates:** Anticlaudex periodically checks [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) (every 6 hours) and verifies downloads against `SHA256SUMS.txt`:
   - In **Antigravity IDE**, click **Update & Reload** in the update notification (or **Upgrade Now** → **Reload Window** in **Settings → Version & Updates**).
   - In **Antigravity App (Sidecar)**, click **Upgrade Now** in **Settings → Version & Updates** and toggle the plugin **Off → On** in **Customizations**.
@@ -80,4 +84,4 @@ No manual JSON editing required:
 
 ## License
 
-[MIT License](LICENSE) · [Release 2.0.1 Notes](docs/releases/2.0.1.md) · [Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) · [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex) · [Source Repository](https://github.com/Chifth/Anticlaudex)
+[MIT License](LICENSE) · [Release 2.0.0 Notes](docs/releases/2.0.0.md) · [Changelog](CHANGELOG.md) · [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) · [Open VSX](https://open-vsx.org/extension/chifty/anticlaudex) · [Source Repository](https://github.com/Chifth/Anticlaudex)
