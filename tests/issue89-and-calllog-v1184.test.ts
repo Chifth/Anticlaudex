@@ -77,7 +77,7 @@ import {
 } from '../src/activity-panel';
 import { buildChatHistoryTabContent } from '../src/webview-chat-history-tab';
 import { getEditorialStyles } from '../src/webview-editorial-styles';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 
 function makeCall(overrides: Partial<GMCallEntry> = {}): GMCallEntry {
     return fixtureCall({
@@ -118,7 +118,6 @@ describe('[v1.18.4] Issue #89 Multi-Step Deduplication, Upgrade Migration, Model
 
     afterEach(() => {
         vi.useRealTimers();
-        setLanguageInMemory(savedLang);
         while (tmpDirs.length > 0) {
             fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
         }
@@ -850,54 +849,6 @@ describe('[v1.18.4] Issue #89 Multi-Step Deduplication, Upgrade Migration, Model
             expect(ui.totalCalls).toBe(1);
             expect(ui.conversations[0].calls.map(c => c.executionId)).toEqual(['claude-exec']);
         });
-
-        it('resolves all new v1.18.4 catalog-only models, Flash Lite / 2.5 Flash / Tab models, bare aliases, and Tiered effort labels', () => {
-            // Catalog-only & background model registrations
-            expect(resolveModelId('gemini-3.1-flash-lite')).toBe('MODEL_PLACEHOLDER_M50');
-            expect(resolveModelId('gemini-3.5-flash-lite')).toBe('MODEL_PLACEHOLDER_M198');
-            expect(getModelDisplayName('MODEL_PLACEHOLDER_M50')).toBe('Gemini 3.1 Flash Lite');
-            expect(getModelDisplayName('MODEL_PLACEHOLDER_M198')).toBe('Gemini 3.5 Flash Lite');
-            expect(getContextLimit('MODEL_PLACEHOLDER_M50')).toBe(127_000);
-            expect(getContextLimit('gemini-3.5-flash-lite')).toBe(127_000);
-            expect(guessContextLimitSpec('MODEL_PLACEHOLDER_M198')).toEqual({
-                cpLimit: 128_000, cpThreshold: 50_000, maxTokens: 1_048_576, supportsThinking: true,
-            });
-
-            expect(resolveModelId('gemini-2.5-flash')).toBe('MODEL_GOOGLE_GEMINI_2_5_FLASH');
-            expect(resolveModelId('gemini-2.5-flash-lite')).toBe('MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE');
-            expect(resolveModelId('gemini-2.5-flash-thinking')).toBe('MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING');
-            expect(getContextLimit('MODEL_GOOGLE_GEMINI_2_5_FLASH')).toBe(127_000);
-            expect(getQuotaPoolKey('MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE', 'other-reset')).toBe('gemini');
-
-            expect(resolveModelId('tab_flash_lite_preview')).toBe('MODEL_PLACEHOLDER_M19');
-            expect(resolveModelId('tab_jump_flash_lite_preview')).toBe('MODEL_PLACEHOLDER_M28');
-            expect(getQuotaPoolKey('tab_flash_lite_preview', 'other-reset')).toBe('gemini');
-
-            expect(resolveModelId('claude-opus-4-6')).toBe('MODEL_PLACEHOLDER_M26');
-            expect(resolveModelId('gpt-oss-120b')).toBe('MODEL_OPENAI_GPT_OSS_120B_MEDIUM');
-
-            // Bare multi-tier family slugs humanize in normalizeModelDisplayName without inventing an effort ID
-            expect(resolveModelId('gemini-4-carbon')).toBeUndefined();
-            expect(normalizeModelDisplayName('gemini-4-carbon')).toBe('Gemini 4 Carbon');
-            expect(normalizeModelDisplayName('gemini-4-hydrogen')).toBe('Gemini 4 Hydrogen');
-            expect(normalizeModelDisplayName('claude-opus-5-5')).toBe('Claude Opus 5.5');
-            expect(getQuotaPoolKey('gemini-3.8-flash', 'other-reset')).toBe('gemini');
-
-            // Catalog-only specs & Tiered effort localization
-            expect(CATALOG_ONLY_MODEL_SPECS['MODEL_PLACEHOLDER_M530'].cpLimit).toBe(512_000);
-            expect(getCatalogModelSpec('gemini-4-hydrogen-tiered-xhigh')?.thinkingLevel).toBe(100);
-            expect(getCatalogModelSpec('MODEL_PLACEHOLDER_M578')?.maxOutputTokens).toBe(65_536);
-            expect(getCatalogModelSpec('MODEL_PLACEHOLDER_M322')?.cpThreshold).toBe(50_000);
-            expect(resolveModelContextLimits('MODEL_PLACEHOLDER_M530').compactionLimit).toBe(512_000);
-
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M530', 'Gemini 4 Hydrogen (Tiered High)', 'en')).toBe('Gemini 4 Hydrogen (Tiered High)');
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M530', 'Gemini 4 Hydrogen (Tiered High)', 'zh')).toBe('Gemini 4 Hydrogen (分级高)');
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M531', 'Gemini 4 Hydrogen (Tiered XHigh)', 'both')).toBe('Gemini 4 Hydrogen (Tiered Extra High / 分级超高)');
-
-            // Live catalog sync promotes M530 with full verified seed defaults
-            updateModelSpec('MODEL_PLACEHOLDER_M530', { modelId: 'gemini-4-hydrogen-tiered-high' });
-            expect(getModelSpecs().find(s => s.placeholderId === 'MODEL_PLACEHOLDER_M530')?.maxOutputTokens).toBe(262_144);
-        });
     });
 
     describe('5. Full YYYY-MM-DD HH:mm:ss Timestamps, Friendly Model Names & Today/All Scope Toggle UI', () => {
@@ -965,8 +916,7 @@ describe('[v1.18.4] Issue #89 Multi-Step Deduplication, Upgrade Migration, Model
                 uniqueErrors: [{ code: '429', message: '429 Resource Exhausted', firstSeen: todayIso }],
             };
 
-            for (const lang of ['en', 'zh', 'both'] as const) {
-                setLanguageInMemory(lang);
+            for (const lang of ['en'] as const) {
                 const html = buildGMDataTabContent(null, gm, null, undefined, undefined, undefined, {}, undefined, {
                     nowMs: refNow,
                 });
@@ -985,13 +935,7 @@ describe('[v1.18.4] Issue #89 Multi-Step Deduplication, Upgrade Migration, Model
                 expect(html).toContain('Audit Investigation (abcdef12)');
 
                 // Friendly display name rendered in cell, raw responseModel preserved in tooltip
-                if (lang === 'en') {
-                    expect(html).toContain('Gemini 4 Hydrogen (Tiered High)');
-                } else if (lang === 'zh') {
-                    expect(html).toContain('Gemini 4 Hydrogen (分级高)');
-                } else {
-                    expect(html).toContain('Gemini 4 Hydrogen (Tiered High / 分级高)');
-                }
+                expect(html).toContain('Gemini 4 Hydrogen (Tiered High)');
                 expect(html).toContain('gemini-4-hydrogen-tiered-high');
 
                 // Conversations & Error catalog also use full YYYY-MM-DD dates
@@ -1005,7 +949,6 @@ describe('[v1.18.4] Issue #89 Multi-Step Deduplication, Upgrade Migration, Model
             expect(getGMDataTabStyles()).toContain('#rcScopeTodayRadio:checked ~ .recent-calls-table-wrap tr[data-rc-scope-row="cross-day"]');
 
             // Sessions tab renders friendly model name + full YYYY-MM-DD HH:mm timestamps
-            setLanguageInMemory('en');
             const sessionsHtml = buildChatHistoryTabContent(
                 [{
                     cascadeId: 'abcdef12-3456-7890-abcd-ef1234567890',

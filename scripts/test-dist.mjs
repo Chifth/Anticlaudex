@@ -902,8 +902,12 @@ Module._load = function (request, parent, isMain) {
                     }
                 }
                 assert.ok(probe.statusBarCreated >= 1);
-                for (const cmd of ['showDetails', 'refresh', 'switchLanguage', 'showActivityPanel']) {
-                    assert.ok(probe.commands.includes(`${pkgName}.${cmd}`), `Missing registered command: ${cmd}`);
+                const declared = pkg.contributes.commands.map(({ command }) => command);
+                for (const cmd of ['showDetails', 'refresh', 'showActivityPanel']) {
+                    assert.ok(declared.includes(`${pkgName}.${cmd}`), `Missing declared command: ${cmd}`);
+                }
+                for (const command of declared) {
+                    assert.ok(probe.commands.includes(command), `Missing registered command: ${command}`);
                 }
             }
         });

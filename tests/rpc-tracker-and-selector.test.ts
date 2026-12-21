@@ -2709,7 +2709,6 @@ describe('[conversation-selector]', () => {
                 {
                     workspaceUris: ['/Users/dev/antigravity'],
                     platform: 'darwin',
-                    lang: 'en',
                 },
             );
 
@@ -2734,16 +2733,14 @@ describe('[conversation-selector]', () => {
 
             // Localized Chinese & Bilingual untitled labels + excludeSubagents filter
             const optsZh = buildConversationOptions([untitled, sub], null, null, {
-                lang: 'zh',
                 excludeSubagents: true,
             });
             expect(optsZh).toHaveLength(1);
-            expect(optsZh[0].title).toBe('未命名会话 (abcdef12)');
+            expect(optsZh[0].title).toBe('Untitled (abcdef12)');
 
             const optsBoth = buildConversationOptions([makeTrajectory('xyz1234567', { summary: '   ' })], null, null, {
-                lang: 'both',
             });
-            expect(optsBoth[0].title).toBe('Untitled / 未命名 (xyz12345)');
+            expect(optsBoth[0].title).toBe('Untitled (xyz12345)');
             expect(optsBoth[0].isUntitled).toBe(true);
         });
     });

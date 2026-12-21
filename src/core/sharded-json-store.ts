@@ -298,7 +298,15 @@ export function applySettings(global: JsonMap, disk: JsonMap, overlay: Overlay, 
     return result;
 }
 
-const KEYED_ARRAY_FIELDS = ['id', 'email', 'model', 'cascadeId', 'activityId', 'stepFingerprint', 'name'] as const;
+// Two single-event timelines can each have a unique model or cascade while
+// describing different steps. Prefer their projected event identities.
+const ARRAY_IDENTITIES: ((row: JsonMap) => unknown)[] = [
+    ...['id', 'email', 'activityId', 'model', 'cascadeId', 'stepFingerprint', 'name'].map(field => (row: JsonMap) => row[field]),
+    // An archive has two nested timelines and no id of its own.
+    row => object(row.summary) && Array.isArray(row.summary.recentSteps)
+        && typeof row.startTime === 'string' && row.startTime && typeof row.endTime === 'string' && row.endTime
+        ? canonical([row.startTime, row.endTime]) : undefined,
+];
 
 export function mergeLegacyDelta(committed: unknown, base: unknown, incoming: unknown): unknown {
     if (canonical(base) === canonical(incoming) || canonical(committed) === canonical(incoming)) { return committed; }
@@ -326,14 +334,19 @@ export function mergeLegacyDelta(committed: unknown, base: unknown, incoming: un
         if ((!base || prefix(base, shorter)) && prefix(shorter, longer)) { return longer; }
 
         const present = [base, committed, incoming].filter((a): a is JsonMap[] => Array.isArray(a) && a.length > 0);
-        const idField = present.length && present.every(a => a.every(object))
-            ? KEYED_ARRAY_FIELDS.find(f => present.every(a => {
+        const identity = present.length && present.every(a => a.every(object))
+            ? ARRAY_IDENTITIES.find(getId => present.every(a => {
                 const seen = new Set<string>();
-                return a.every(x => typeof x[f] === 'string' && (x[f] as string).trim() && !seen.has(x[f] as string) && Boolean(seen.add(x[f] as string)));
+                return a.every(row => {
+                    const id = getId(row);
+                    if (typeof id !== 'string' || !id.trim() || seen.has(id)) { return false; }
+                    seen.add(id);
+                    return true;
+                });
             }))
             : undefined;
-        if (idField) {
-            const toMap = (a?: unknown[]) => new Map(((a as JsonMap[] | undefined) ?? []).map(x => [String(x[idField]), x]));
+        if (identity) {
+            const toMap = (a?: unknown[]) => new Map(((a as JsonMap[] | undefined) ?? []).map(x => [String(identity(x)), x]));
             const bMap = base ? toMap(base) : undefined, cMap = toMap(committed), iMap = toMap(incoming);
             const out: unknown[] = [];
             for (const id of new Set([...cMap.keys(), ...iMap.keys()])) {
@@ -439,28 +452,21 @@ function shardMapDigest(shardDigests: Record<string, string>): string {
     return digest(canonical(shardDigests));
 }
 
-function parseVerifiedReceipt(root: string, generation: number): Receipt | undefined {
-    let chosen: Receipt | undefined;
-    for (const stream of streamNames) {
-        const raw = readOptional(path.join(root, stream, `${generation}.json`));
-        if (!raw) { continue; }
-        let record: Receipt;
-        try { record = JSON.parse(raw.toString('utf8')); } catch { continue; }
-        if (!record || record.generation !== generation || !hashPattern.test(record.primary) || !hashPattern.test(record.image)
-            || record.checksum !== receipt(generation, record.predecessor, record.primary, record.image).checksum) { continue; }
-        if (chosen && chosen.checksum !== record.checksum) { throw storageError(); }
-        chosen = record;
-    }
-    return chosen;
+function parseReceipt(raw: string | undefined, generation: number): Receipt | undefined {
+    if (!raw) { return undefined; }
+    let record: Receipt;
+    try { record = JSON.parse(raw); } catch { return undefined; }
+    if (!record || record.generation !== generation || !hashPattern.test(record.primary) || !hashPattern.test(record.image)
+        || record.checksum !== receipt(generation, record.predecessor, record.primary, record.image).checksum) { return undefined; }
+    return record;
 }
 
-function readHistory(root: string, cached?: Generation | null): Receipt[] {
+function readHistory(root: string, repairs?: Receipt[]): Receipt[] {
+    const directories = streamNames.map(stream => path.join(root, stream));
     let highest = 0;
-    const present = new Set<number>();
-    const perStream = new Map<string, number[]>();
-    for (const stream of streamNames) {
+    for (const directory of directories) {
         let names: string[];
-        try { names = fs.readdirSync(path.join(root, stream)); } catch (error) {
+        try { names = fs.readdirSync(directory); } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
             throw error;
         }
@@ -469,52 +475,24 @@ function readHistory(root: string, cached?: Generation | null): Receipt[] {
             if (/\.tmp\.\d+\.[\da-f-]+$/.test(name)) { continue; }
             if (!/^[1-9]\d*\.json$/.test(name)) { throw storageError(); }
             const generation = Number(name.slice(0, -5));
+            if (!Number.isSafeInteger(generation)) { throw storageError(); }
             highest = Math.max(highest, generation);
-            present.add(generation);
-            gens.push(generation);
-        }
-        perStream.set(stream, gens);
-    }
-    if (highest === 0) { return []; }
-    if (present.size !== highest) { throw storageError(); }
-
-    if (cached && cached.receipt.generation >= 1 && cached.receipt.generation <= highest) {
-        const startGen = cached.receipt.generation;
-        const base = parseVerifiedReceipt(root, startGen);
-        if (base
-            && base.checksum === cached.receipt.checksum
-            && base.predecessor === cached.receipt.predecessor
-            && base.primary === cached.receipt.primary
-            && base.image === cached.receipt.image) {
-            const tail: Receipt[] = [base];
-            let prevChecksum = base.checksum;
-            for (let gen = startGen + 1; gen <= highest; gen++) {
-                const rec = parseVerifiedReceipt(root, gen);
-                if (!rec || rec.predecessor !== prevChecksum) { throw storageError(); }
-                tail.push(rec);
-                prevChecksum = rec.checksum;
-            }
-            return tail;
         }
     }
-
-    const records = new Map<number, Receipt>();
-    for (const [stream, gens] of perStream.entries()) {
-        for (const generation of gens) {
-            const raw = readOptional(path.join(root, stream, `${generation}.json`));
-            if (!raw) { continue; }
-            let record: Receipt;
-            try { record = JSON.parse(raw.toString('utf8')); } catch { continue; }
-            if (!record || record.generation !== generation || !hashPattern.test(record.primary) || !hashPattern.test(record.image)
-                || record.checksum !== receipt(generation, record.predecessor, record.primary, record.image).checksum) { continue; }
-            if (records.has(generation) && records.get(generation)!.checksum !== record.checksum) { throw storageError(); }
-            records.set(generation, record);
-        }
-    }
-    if (highest !== records.size) { throw storageError(); }
-    const history = [...records.values()].sort((left, right) => left.generation - right.generation);
-    for (const [index, record] of history.entries()) {
-        if (record.generation !== index + 1 || record.predecessor !== (history[index - 1]?.checksum ?? '')) { throw storageError(); }
+    // Read both copies at every verification boundary. Only identical copies
+    // can share parsing and checksum work, and only within this one scan.
+    const history: Receipt[] = [];
+    for (let generation = 1; generation <= highest; generation++) {
+        const name = `${generation}.json`;
+        const a = readOptional(path.join(directories[0], name))?.toString('utf8');
+        const b = readOptional(path.join(directories[1], name))?.toString('utf8');
+        const first = parseReceipt(a, generation);
+        const second = a === b ? first : parseReceipt(b, generation);
+        if (first && second && first.checksum !== second.checksum) { throw storageError(); }
+        const record = second ?? first;
+        if (!record || record.predecessor !== (history.at(-1)?.checksum ?? '')) { throw storageError(); }
+        if (repairs && (a !== b || a !== JSON.stringify(record))) { repairs.push(record); }
+        history.push(record);
     }
     return history;
 }
@@ -634,7 +612,7 @@ function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Ma
 }
 
 export function loadGeneration(root: string, minimum = 0, cached?: Generation | null): Generation | null {
-    const record = readHistory(root, cached).at(-1);
+    const record = readHistory(root).at(-1);
     if ((record?.generation ?? 0) < minimum) { throw storageError(); }
     if (!record) {
         if (readOptional(path.join(root, 'manifest.prev.json')) || readOptional(path.join(root, 'v1-rollback.json.gz'))) {
@@ -681,12 +659,10 @@ export async function repairGeneration(root: string, generation: Generation, fen
     }
     if (rootTouched) { syncDirectory(root); }
     readAllShards(root, manifest, generation);
-    for (const entry of readHistory(root)) {
-        const bytes = JSON.stringify(entry);
-        if (streamNames.some(name => readOptional(path.join(root, name, `${entry.generation}.json`))?.toString('utf8') !== bytes)) {
-            await publishReceipts(root, entry, fence);
-        }
-    }
+    // Validate the entire chain before publishing any repair.
+    const repairs: Receipt[] = [];
+    readHistory(root, repairs);
+    for (const entry of repairs) { await publishReceipts(root, entry, fence); }
 }
 
 export async function commitGeneration(
@@ -795,12 +771,22 @@ export async function commitGeneration(
     return { manifest, shards: stagedShards, receipt: record, primaryOK: true, imageOK: true };
 }
 
-export async function retireGenerations(root: string, current: Generation, fence: Fence, now = Date.now()): Promise<void> {
-    const history = readHistory(root);
+async function planRetirement(root: string, current: Generation, now: number) {
+    if (!fs.lstatSync(root).isDirectory()) { throw storageError(); }
+    const repairs: Receipt[] = [];
+
+    const history = readHistory(root, repairs);
+    if (repairs.length || digest(readOptional(path.join(root, 'manifest.json')) ?? '') !== current.receipt.primary) {
+        throw storageError();
+    }
     if (history.at(-1)?.checksum !== current.receipt.checksum) { throw storageError(); }
     const currentBytes = JSON.stringify(current.receipt);
     if (streamNames.some(name => readOptional(path.join(root, name, `${current.receipt.generation}.json`))?.toString('utf8') !== currentBytes)) {
         throw storageError();
+    }
+    for (const dir of ['conversations', 'records', 'daily-archive', ...streamNames]) {
+        const stat = fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false });
+        if (stat && !stat.isDirectory()) { throw storageError(); }
     }
     const journal = path.join(root, 'gc-retirements.json');
     const raw = readOptional(journal);
@@ -812,30 +798,101 @@ export async function retireGenerations(root: string, current: Generation, fence
     const times: Record<string, number> = { ...(stored?.times ?? {}) };
     const retired = new Set<number>(stored?.collected ?? []);
     const pinned = new Set<string>();
-    const expired: Array<{ record: Receipt; manifest: Manifest }> = [];
+    const protectedFiles = new Set<string>();
+    const waiting = new Set<string>();
+    const expired: Array<{ record: Receipt; paths: string[] }> = [];
+    const candidates = new Set<string>();
+    const roots = new Set(fs.readdirSync(root));
+    const conflicts: Array<{ file: string; hash: string }> = [];
+    const protectedRoot = (gen: number) => gen >= current.receipt.generation - 1
+        || gen === current.manifest.overlay.lastObservedWriterFence;
+    if ([...retired].some(gen => !Number.isSafeInteger(gen) || gen < 1 || protectedRoot(gen))) {
+        throw storageError();
+    }
     let timesChanged = false;
 
     for (const record of history) {
         const gen = record.generation;
-        const data = readOptional(path.join(root, rootName(gen)));
+        const file = path.join(root, rootName(gen));
+        // Yield between batches of large historical manifests so host events can run.
+        if (gen % 32 === 0 && !retired.has(gen)) { await new Promise<void>(resolve => setImmediate(resolve)); }
+        const data = roots.has(rootName(gen)) ? readOptional(file) : null;
         if (!data) {
-            if (!retired.has(gen)) { return; }
+            if (!retired.has(gen)) { throw storageError(); }
             if (Object.hasOwn(times, gen)) { delete times[gen]; timesChanged = true; }
             continue;
         }
+        // An import into a nonempty folder may leave foreign roots for
+        // generations already collected by the source. Never follow their paths.
+        if (retired.has(gen) && digest(data) !== record.primary) {
+            conflicts.push({ file, hash: digest(data) });
+            continue;
+        }
         const manifest = manifestFrom(data.toString('utf8'), record);
+        if (protectedRoot(gen)) {
+            readAllShards(root, manifest, current);
+            for (const name of Object.values(manifest.shardPaths)) { protectedFiles.add(name); }
+        }
         if (gen < current.receipt.generation && !Object.hasOwn(times, gen)) {
             times[gen] = now;
             timesChanged = true;
         }
-        if (gen >= current.receipt.generation - 1
-            || gen === current.manifest.overlay.lastObservedWriterFence
+        if (protectedRoot(gen)
             || !Number.isFinite(times[gen])
             || now - times[gen] < 60_000) {
-            for (const name of Object.values(manifest.shardPaths)) { pinned.add(name); }
+            if (!protectedRoot(gen)) { waiting.add(rootName(gen)); }
+            for (const name of Object.values(manifest.shardPaths)) {
+                pinned.add(name);
+                if (!protectedRoot(gen)) { waiting.add(name); }
+            }
         } else {
-            expired.push({ record, manifest });
+            // Keep the first reference only. Its root is retired after its
+            // shards, so an interrupted batch can be retried from that root.
+            const paths: string[] = [];
+            for (const name of Object.values(manifest.shardPaths)) {
+                if (candidates.has(name)) { continue; }
+                candidates.add(name);
+                paths.push(name);
+            }
+            if (roots.has(legacyImageName(gen))) { paths.push(legacyImageName(gen)); }
+            expired.push({ record, paths });
         }
+    }
+
+    return { journal, raw, retired, times, timesChanged, expired, conflicts, pinned, protectedFiles, waiting };
+}
+
+export async function measureGenerations(root: string, current: Generation, now = Date.now()) {
+    const { expired, pinned, waiting, protectedFiles } = await planRetirement(root, current, now);
+    const ready = new Set<string>();
+    for (const { record, paths } of expired) {
+        ready.add(rootName(record.generation));
+        for (const name of paths) { if (!pinned.has(name)) { ready.add(name); } }
+    }
+    let totalBytes = 0, reclaimableBytes = 0, pendingBytes = 0;
+    function visit(folder: string, prefix: string) {
+        for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+            const full = path.join(folder, entry.name);
+            const name = prefix + entry.name;
+            if (entry.isDirectory() && !prefix) { visit(full, name + '/'); }
+            if (!entry.isFile()) { continue; }
+            const size = fs.lstatSync(full).size;
+            totalBytes += size;
+            if (ready.has(name)) { reclaimableBytes += size; }
+            else if (waiting.has(name) && !protectedFiles.has(name)) { pendingBytes += size; }
+        }
+    }
+    visit(root, '');
+    return { totalBytes, reclaimableBytes, pendingBytes };
+}
+
+export async function retireGenerations(root: string, current: Generation, fence: Fence, now = Date.now()): Promise<void> {
+    const { journal, raw, retired, times, timesChanged, expired, conflicts, pinned } = await planRetirement(root, current, now);
+    for (const { file, hash } of conflicts) {
+        await fence();
+        if (!fs.lstatSync(file).isFile() || digest(fs.readFileSync(file)) !== hash) { throw storageError(); }
+        await fs.promises.rename(file, file + '.quarantine-' + crypto.randomUUID());
+        syncDirectory(root);
     }
 
     // Record the retirement decision before unlinking anything. If the host
@@ -847,20 +904,25 @@ export async function retireGenerations(root: string, current: Generation, fence
         if (raw?.toString('utf8') !== journalBytes) { await publish(journal, [journalBytes], fence); }
     }
 
-    if (!expired.length) { return; }
+    if (!expired.length && !conflicts.length) { return; }
     const touchedDirs = new Set<string>();
-    for (const { record, manifest } of expired) {
+    for (const { record, paths } of expired) {
         const obsoleteFiles = [
-            ...Object.values(manifest.shardPaths).filter(name => !pinned.has(name)),
-            legacyImageName(record.generation),
+            ...paths.filter(name => !pinned.has(name)),
             rootName(record.generation),
         ];
         for (const name of obsoleteFiles) {
-            await fence();
             const fullPath = path.join(root, name);
-            await fs.promises.rm(fullPath, { force: true });
+            await fence();
+            const parent = path.dirname(fullPath);
+            if (parent !== root && !fs.lstatSync(parent).isDirectory()) { throw storageError(); }
+            const entry = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+            if (!entry) { continue; }
+            if (!entry.isFile()) { throw storageError(); }
+            await fs.promises.unlink(fullPath);
             touchedDirs.add(path.dirname(fullPath));
         }
     }
     for (const dir of touchedDirs) { syncDirectory(dir); }
+    await publish(path.join(root, 'gc-success.json'), [JSON.stringify({ at: now })], fence);
 }

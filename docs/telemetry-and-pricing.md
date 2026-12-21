@@ -1,6 +1,6 @@
 # Read usage, pricing and quota
 
-[简体中文](zh/telemetry-and-pricing.md) · [Home](../README.md) · [CLI status line](#cli)
+[Home](../README.md) · [CLI status line](#cli)
 
 ## Start with the scope
 
@@ -18,12 +18,15 @@ A request may appear in live data instead of local history to prevent double cou
 
 - **Input** includes fresh input, cache reads and cache writes. **Output** includes thinking. For 600 fresh input, 300 read, 100 written and 200 output tokens including 50 thinking tokens, the total is 1,200. Reuse is 300 ÷ 1,000, or 30%.
 - **Cache creation** counts toward input. Without an explicit write lifetime (TTL), the monitor excludes those tokens from estimated write fees and the uncached comparison amount. If the only usage is an unpriced cache write, the amount is unknown.
+- **Write lifetimes** use separate 5-minute and 1-hour counters. For 100,000 tokens written, with 60,000 reported as 1-hour writes and no 5-minute measurement, only the 60,000 receive a write fee. If a total and both counters are present, the total contributes no additional fee. A missing hourly rate never inherits the 5-minute rate.
 - **Cache reuse** uses input tokens from calls with cache evidence. A measured zero and an unavailable reading have different meanings. Retention compares reads against the previous context. A model switch, compaction or altered prefix can change reuse. A [cache warmth estimate](../src/core/empirical-cache.ts) cannot prove the next request will hit.
 - **First-token latency** measures the wait before streaming. **Decode speed** divides output tokens by streaming seconds. **End-to-end speed** also includes the first-token wait. Short samples can fluctuate. Compare the sample count, latest versus weighted average, and speed mode before comparing two surfaces. See [timing calculations](../src/telemetry-metrics.ts).
 
 ## Costs, rates and exports
 
 The [pricing catalog](../src/pricing-store.ts) estimates equivalent API spend in USD. Historical request pricing requires a valid call time, exact response model and applicable rate. An unpriced call can still contribute tokens. A dash indicates missing data, a trailing `+` means a partial total and an explicit zero means a measured or computed zero. Selecting the estimated cost in Overview opens all matching calls, including unpriced ones.
+
+The pricing editor preserves existing lifetime rates when you edit other fields. With the privacy shield enabled, the editor stays hidden if saving the form could replace a private model key. Switch the shield off only in a private view to edit those overrides.
 
 The daily ledger can preserve historical totals where individual rates cannot be reconstructed. Check custom prices and any mapped orchestrator model. Strict pricing leaves calls without an applicable rate unpriced. The [display currency](../src/core/currency.ts) can be USD, CNY, EUR, JPY, GBP, KRW, HKD, TWD, CAD or AUD. A custom exchange rate applies to its selected currency. Confirm the currency again after switching panels.
 

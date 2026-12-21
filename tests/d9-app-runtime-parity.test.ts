@@ -452,7 +452,7 @@ function renderOverlaysInFakeDom(payload: ReturnType<SidecarRuntimeProvider['bui
 
 function createBaseDeps(overrides: Partial<SidecarRuntimeDeps> = {}): Partial<SidecarRuntimeDeps> {
     const disabled: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-        platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+        platformGuide: { platform: 'linux', command: '', en: '' } };
     return {
         createCdpOverlayManager: () => ({ getStatus: () => disabled, setToggles: async () => disabled,
             updatePayload: async () => disabled, dispose: async () => {} }),

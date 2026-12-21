@@ -34,9 +34,9 @@ export function bands(light: PaletteColors, dark: PaletteColors) {
 
 export type Scene = 'meter' | 'warning' | 'critical' | 'unknown';
 export type Period = 'short' | 'week';
-export const scenes = { meter: '正常|Normal', warning: '预警|Warning', critical: '接近上限|Near limit', unknown: '暂无数据|No data' };
-export const periods = { short: '5 小时|5 h', week: '每周|Weekly' };
-export const modes = { light: '浅色|Light', dark: '深色|Dark' };
+export const scenes = { meter: 'Normal', warning: 'Warning', critical: 'Near limit', unknown: 'No data' };
+export const periods = { short: '5 h', week: 'Weekly' };
+export const modes = { light: 'Light', dark: 'Dark' };
 
 export function currentMode(): PaletteMode {
     return /dark|ink/.test(document.body.dataset.acmTheme || '') ? 'dark' : 'light';
@@ -52,7 +52,7 @@ export function projected(draft: PaletteDraft, side: PaletteMode, period: Period
 
 // Synthetic readings only. Bars show quota left, the outer ring shows quota used.
 export function sample(
-    t: (s: string) => string, p: PaletteColors, scene: Scene, period: Period, pattern: boolean, expanded = false,
+    p: PaletteColors, scene: Scene, period: Period, pattern: boolean, expanded = false,
 ) {
     const box = element('div', 'pe-sample' + (expanded ? ' pe-large' : ''));
     box.style.backgroundColor = p.paper;
@@ -82,9 +82,9 @@ export function sample(
     };
     const ring = element('div', 'pe-ring', pct);
     ring.role = 'img';
-    const used = t('已用|Used');
-    const outer = t(periods[period]) + ' ' + used + ' ' + quota + '%';
-    ring.ariaLabel = t('内环|Inner') + ' ' + used + ' ' + pct + ' · ' + t('外环|Outer') + ' ' + outer;
+    const used = 'Used';
+    const outer = periods[period] + ' ' + used + ' ' + quota + '%';
+    ring.ariaLabel = 'Inner' + ' ' + used + ' ' + pct + ' · ' + 'Outer' + ' ' + outer;
     const inner = scene === 'meter' ? p.inner : p[scene];
     for (const [color, n] of [[p.outer, quota], [inner, pc]] as const) {
         const arc = element('i');
@@ -92,9 +92,9 @@ export function sample(
         ring.append(arc);
     }
     // Warning/critical are graphical fills. Print themes have separate text colors.
-    const status = strong(t(scenes[scene]), { meter: p.ok, warning: p.retry, critical: p.fail, unknown: p.unknown }[scene]);
+    const status = strong(scenes[scene], { meter: p.ok, warning: p.retry, critical: p.fail, unknown: p.unknown }[scene]);
     const remaining = strong(number(100 - pc), p.highlight);
-    const reading = row(expanded || scene === 'meter' ? t('还可用|Left') : status, remaining, t('词元|tokens'));
+    const reading = row(expanded || scene === 'meter' ? 'Left' : status, remaining, 'tokens');
     reading.classList.add('pe-read');
     const main = element('div', 'pe-fill');
     main.append(reading, track(p[scene], pc, 39));
@@ -113,7 +113,7 @@ export function sample(
     quotas.classList.add('pe-quotas');
     for (const key of ['short', 'week'] as const) {
         const n = key === 'short' ? 84 : 37;
-        const line = row(t(periods[key]), track(p[key], n, key === 'short' ? 60 : 57), strong(n + '%'));
+        const line = row(periods[key], track(p[key], n, key === 'short' ? 60 : 57), strong(n + '%'));
         line.classList.add('pe-fill');
         quotas.append(line);
     }
@@ -124,14 +124,14 @@ export function sample(
         return box;
     }
     const chart = element('div', 'pe-fill');
-    chart.append(strong(t('最近一周|Last week')), row(element('b', 'pe-count', '3'), t('次请求|requests')),
-        row(strong(t('失败 1|1 failed'), p.fail), strong(t('重试后成功 1|1 retried'), p.retry)), bars);
+    chart.append(strong('Last week'), row(element('b', 'pe-count', '3'), 'requests'),
+        row(strong('1 failed', p.fail), strong('1 retried', p.retry)), bars);
     const breakdown = element('div', 'pe-fill');
-    breakdown.append(strong(t('剩余配额|Quota left')), quotas);
+    breakdown.append(strong('Quota left'), quotas);
     const footer = row(ring);
     footer.classList.add('pe-foot');
     const parts = element('div', 'pe-parts pe-fill');
-    parts.ariaLabel = t('上下文构成|Context mix');
+    parts.ariaLabel = 'Context mix';
     parts.role = 'img';
     if (pc) {
         [8, 12, 32, 16, 19, 7, 6].forEach((width, i) => {
@@ -148,15 +148,15 @@ export function sample(
     const details = element('div');
     details.append(row(hud, used + ' ' + pct), outer);
     const mix = element('div', 'pe-fill');
-    mix.append(strong(t('上下文构成|Context mix')), parts);
+    mix.append(strong('Context mix'), parts);
     footer.append(details, mix);
-    main.append(row(used + ' ' + number(pc) + ' · ' + pct, element('span', '', t('参考线|Limit') + ' 512,000')));
-    const badge = row(t('主会话|Main session'), element('span', '', t('示例数据|Sample data')));
+    main.append(row(used + ' ' + number(pc) + ' · ' + pct, element('span', '', 'Limit' + ' 512,000')));
+    const badge = row('Main session', element('span', '', 'Sample data'));
     badge.style.backgroundColor = p.pane;
     badge.style.padding = '6px 9px';
     const columns = row(chart, breakdown);
     columns.classList.add('pe-columns');
-    box.append(row(strong(t('会话|Session') + ' #5AB002'), status),
+    box.append(row(strong('Session' + ' #5AB002'), status),
         main, badge, columns, footer);
     return box;
 }

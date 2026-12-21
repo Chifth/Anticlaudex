@@ -13,12 +13,12 @@ import {
 import { MONITOR_COLORS } from '../src/core/monitor-colors';
 import { QuotaCapEstimator } from '../src/core/quota-cap-estimator';
 import { StatusBarManager } from '../src/statusbar';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { formatQuotaLevelPercent, formatQuotaWindowPercent } from '../src/quota-runway';
 import * as overview from '../src/monitor-overview';
 
 const sample: CdpOverlayExtendedPayload = {
-    updatedAt: '2026-12-12T10:00:00Z', language: 'both', theme: 'auto', autoThemePair: 'paper-ink',
+    updatedAt: '2026-12-12T10:00:00Z', language: 'en', theme: 'auto', autoThemePair: 'paper-ink',
     modelName: '体'.repeat(2400), privacyMasked: true, highContrast: true, fontSizePreset: 'large',
     contextUsedTokens: 84000, contextEffectiveLimit: 200000, contextPct: 42, compactionCount: 12,
     outputSpeedTps: null, avgOutputSpeedTps: null, isShortSample: false, ttftMs: null,
@@ -79,7 +79,6 @@ describe('B35 ambient readings and bounds', () => {
 
     it.each(['remaining', 'used'] as const)('uses only supported IDE windows and resets in %s mode', quotaDirectionMode => {
         const oldLanguage = getLanguage();
-        setLanguageInMemory('en');
         const create = vi.spyOn(vscode.window, 'createStatusBarItem');
         const bar = new StatusBarManager();
         const item = create.mock.results[0].value as vscode.StatusBarItem;
@@ -130,7 +129,6 @@ describe('B35 ambient readings and bounds', () => {
         } finally {
             bar.dispose();
             create.mockRestore();
-            setLanguageInMemory(oldLanguage);
         }
     });
 

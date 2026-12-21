@@ -371,6 +371,38 @@ describe('[app-plugin-updater]', () => {
                 };
             }
 
+            it.each(['2.0.1', '2.0.2'])('leaves disk version %s intact before downloading', async version => {
+                const targetPluginDir = path.join(tempDir, 'plugins', EXPECTED_PLUGIN_NAME);
+                seedInstalledPlugin(targetPluginDir, version);
+                const transport = vi.fn<HttpsRequestTransport>();
+                const result = await applyAppPluginUpdate({
+                    targetPluginDir, releaseInfo: makeReleaseInfo('2.0.1'), currentVersion: '2.0.0', transport,
+                });
+                expect(result.ok).toBe(false);
+                expect(result.message).toContain('already installed');
+                expect(transport).not.toHaveBeenCalled();
+                expect(fs.readdirSync(path.dirname(targetPluginDir))).toEqual([EXPECTED_PLUGIN_NAME]);
+            });
+
+            it('rechecks the disk version after staging under the update lock', async () => {
+                const targetPluginDir = path.join(tempDir, 'plugins', EXPECTED_PLUGIN_NAME);
+                seedInstalledPlugin(targetPluginDir, '2.0.0');
+                const releaseInfo = makeReleaseInfo('2.0.1');
+                const result = await applyAppPluginUpdate({
+                    targetPluginDir, releaseInfo, currentVersion: '2.0.0',
+                    transport: makeVerifiedTransport(makeValidPluginZip('2.0.1'), releaseInfo.assetName),
+                    onBeforeSwap: () => {
+                        expect(fs.existsSync(getPluginUpdateLockPath(targetPluginDir))).toBe(true);
+                        seedInstalledPlugin(targetPluginDir, '2.0.2');
+                    },
+                });
+                expect(result.ok).toBe(false);
+                expect(result.message).toContain('already installed');
+                expect(fs.readFileSync(path.join(targetPluginDir, 'sidecars/context_monitor/main.mjs'), 'utf8'))
+                    .toContain('// old 2.0.2');
+                expect(fs.readdirSync(path.dirname(targetPluginDir))).toEqual([EXPECTED_PLUGIN_NAME]);
+            });
+
             it('verifies SHA-256, swaps atomically, cleans up backup, and returns requiresReload=true', async () => {
                 const targetDir = path.join(tempDir, 'plugins', EXPECTED_PLUGIN_NAME);
                 seedInstalledPlugin(targetDir, '1.17.5');

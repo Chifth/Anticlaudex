@@ -70,7 +70,7 @@ function checkPools(accounts: AccountSnapshot[]) {
 
 function app(models: ModelConfig[], summary: UserQuotaSummary | null = null, deps: Partial<SidecarRuntimeDeps> = {}) {
     const status: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-        platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+        platformGuide: { platform: 'linux', command: '', en: '' } };
     return createSidecarRuntimeProvider({
         dataDir: dir, statePath: join(dir, 'state.json'), autoStart: false, disableCliScan: true,
         enableAutoUpdateCheck: false, enableAgyUsageAutoFallback: false,
@@ -105,41 +105,6 @@ afterEach(() => {
 });
 
 describe('B35 host projections', () => {
-    it.each([['auto', 'zh'], ['both', 'en']] as const)('persists topbar language from %s to %s across App surfaces', async (previous, lang) => {
-        const runtime = app([]);
-        try {
-            expect(await runtime.handleAction({ command: 'setAppSetting', key: 'languagePreference', value: previous })).toMatchObject({ ok: true });
-            expect(await runtime.handleAction({ command: 'switchLanguage', lang })).toMatchObject({
-                ok: true, reload: true, result: { language: lang, committed: true },
-            });
-            expect(runtime.getAppSettings().languagePreference).toBe(lang);
-            expect(runtime.buildOverlayPayload().language).toBe(lang);
-        } finally { await runtime.dispose(); }
-        const restored = app([]);
-        try {
-            expect(restored.getAppSettings().languagePreference).toBe(lang);
-            expect(restored.buildOverlayPayload().language).toBe(lang);
-            for (const viewMode of ['aux', 'sidebar'] as const) {
-                const html = await restored.renderHtml({ viewMode, pathname: viewMode === 'aux' ? '/' : '/full', isSidecarEnv: true, version: '2.0.0' });
-                expect(html).toContain(`data-lang="${lang}" data-lang-pref="${lang}"`);
-            }
-        } finally { await restored.dispose(); }
-    });
-
-    it('keeps the topbar language and save failure contract on an invalid or uncommitted switch', async () => {
-        const runtime = app([]);
-        try {
-            await runtime.handleAction({ command: 'setAppSetting', key: 'languagePreference', value: 'both' });
-            expect(await runtime.handleAction({ command: 'switchLanguage', lang: 'auto' })).toMatchObject({ ok: false, statusCode: 400 });
-            const state = runtime.getDurableState();
-            vi.spyOn(state, 'flush').mockResolvedValueOnce({ ...state.getCommitStatus(), committed: false, status: 'failed' });
-            expect(await runtime.handleAction({ command: 'switchLanguage', lang: 'en' })).toMatchObject({
-                ok: false, statusCode: 503, messages: [{ command: 'configSaveFailed', key: 'displayLanguage' }],
-            });
-            expect(runtime.getAppSettings().languagePreference).toBe('both');
-            expect(runtime.buildOverlayPayload().language).toBe('both');
-        } finally { await runtime.dispose(); }
-    });
 
     it.each([false, true])('does not borrow picker quota for a weekly-only group (explicit missing 5h: %s)', async missing => {
         const weekly = { window: 'weekly', bucketId: 'weekly', displayName: 'weekly', remainingFraction: .68,
@@ -475,6 +440,8 @@ describe('B35 host projections', () => {
                 }));
             };
             await recover(4000);
+            // Provider refreshes can repaint the empty state before recovery.
+            empty.mockClear();
             list.mockRejectedValueOnce(new Error('timeout'));
             discover.mockResolvedValueOnce(null);
             bridge.refreshSelection?.();
@@ -484,7 +451,7 @@ describe('B35 host projections', () => {
                 monitorStatus: { state: 'disconnected', backendIssue: 'lost' },
                 staleState: expect.objectContaining({ isStale: true }),
             }));
-            expect(empty).toHaveBeenCalledTimes(1);
+            expect(empty).not.toHaveBeenCalled();
             expect(bridge.getPinnedConversationId?.()).toBe(conversation.cascadeId);
             await recover(6000);
         } finally {

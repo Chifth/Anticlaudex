@@ -285,7 +285,9 @@ function normalizeTurnItem(
             (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0,
         );
         if (validSteps.length > 0) {
-            stepIndex = Math.min(...validSteps);
+            let minS = validSteps[0];
+            for (let i = 1; i < validSteps.length; i++) { if (validSteps[i] < minS) { minS = validSteps[i]; } }
+            stepIndex = minS;
         }
     } else if (csm && csm.startStepIndex !== undefined) {
         const parsedStart = parseNonNegNumber(csm.startStepIndex);

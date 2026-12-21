@@ -2,7 +2,7 @@
 
 <!-- impeccable:product-schema 1 -->
 
-[简体中文](docs/zh/product.md) · [Home](README.md) · [Design](DESIGN.md) · [Architecture](docs/architecture.md)
+[Home](README.md) · [Design](DESIGN.md) · [Architecture](docs/architecture.md)
 
 ## Platform
 

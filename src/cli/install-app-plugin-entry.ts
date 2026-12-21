@@ -2636,7 +2636,7 @@ export async function runInstallerAsync(options: Record<string, any> = {}): Prom
 }
 
 // Keep the standalone CLI response stable while sharing all filesystem operations with the App.
-function launcherStatusForCli({ noteEn, noteZh, ...status }: CdpLauncherStatus) {
+function launcherStatusForCli({ noteEn, ...status }: CdpLauncherStatus) {
     return status;
 }
 
@@ -2683,37 +2683,28 @@ export function formatCdpGuide(): string {
     const macSafeCmd = getSafeCdpLaunchCommand('darwin');
     return `
 Antigravity Context Monitor — Optional CDP Launch Guide (Zero Binary Patching)
-Antigravity Context Monitor — 可选 CDP 启动指南（零二进制 / 零 app.asar 修改）
 
 NOTE: The core Context Monitor Sidecar (AUX_PANE + SIDEBAR) and Native Panel Compact HUD
 work 100% natively without CDP. Only enable --remote-debugging-port=0 if you opt in to
 ambient in-chrome overlays (Composer Ring & Top-Right Status Bar) on Antigravity Desktop 2.33+.
-提示：核心 Context Monitor 侧栏/主视图与面板顶部紧凑 HUD 完全原生运行，无需 CDP。
-仅当你主动开启 Antigravity 2.33+ 的对话框悬浮环与右上角常驻状态栏时，才需要附带 --remote-debugging-port=0 启动。
 
 RECOMMENDED — 1-Command Persistent Launcher (Zero Terminal After Setup, Auto-Update Proof)
-推荐 — 一键创建持久化启动器（创建后无需终端，自动更新后依然有效，零二进制修改）：
-  Create / 创建: node scripts/install-app-plugin.mjs --setup-cdp-launcher
-  Remove / 移除: node scripts/install-app-plugin.mjs --remove-cdp-launcher
+  Create: node scripts/install-app-plugin.mjs --setup-cdp-launcher
+  Remove: node scripts/install-app-plugin.mjs --remove-cdp-launcher
   - macOS  : /Applications/Antigravity (CDP).app (fallback ~/Applications/Antigravity (CDP).app; CDP-badged icon; waits for 5s Cmd+Q teardown!)
   - Windows: Direct Desktop (OneDrive-aware) & Start Menu "Antigravity (CDP).lnk" -> Antigravity.exe --remote-debugging-port=0 (CDP-badged icon, native Pin to Taskbar, zero CMD flash)
   - Linux  : ~/.local/share/applications/antigravity-cdp.desktop + ~/.local/bin/antigravity-cdp + ~/.local/share/icons/hicolor/scalable/apps/antigravity-cdp.svg
 
-IMPORTANT / 重要提示 (Dock / Taskbar Pinning Pitfall & macOS 5-Second Teardown):
+IMPORTANT (Dock / Taskbar Pinning Pitfall & macOS 5-Second Teardown):
   - macOS Dock: Drag "Antigravity (CDP).app" from Finder into your Dock. NEVER right-click
     the running Antigravity Dock icon and choose "Keep in Dock" — that pins argless Antigravity.app!
-    macOS 程序坞：请直接从访达将「Antigravity (CDP).app」拖入程序坞；切勿右键运行中的图标选「在程序坞中保留」（否则固定的是无参原版 Antigravity.app）！
   - Windows Taskbar: Right-click the "Antigravity (CDP)" shortcut -> "Pin to taskbar" (avoid pinning the running taskbar icon).
-    Windows 任务栏：请右键「Antigravity (CDP)」快捷方式选「固定到任务栏」（勿直接右键运行中的任务栏图标固定）。
   - Ubuntu / Linux Dock: Search "Antigravity (CDP)" in Show Apps / Application Launcher -> "Pin to Dash" / "Add to Favorites" (avoid pinning the running Dock window icon).
-    Ubuntu 停靠栏：请在「显示应用」中搜索「Antigravity (CDP)」并选「固定到停靠栏 / 添加到收藏夹」（勿右键运行中的窗口图标固定）。
-  - macOS 5-Second Background Teardown / macOS 5 秒后台退出陷阱:
+  - macOS 5-Second Background Teardown:
     Always quit Antigravity App COMPLETELY first before relaunching with --remote-debugging-port=0.
     On macOS, pressing Cmd+Q closes all windows immediately, but Antigravity stays alive in the background
     for up to ~5 seconds while terminating language_server. Running "open -a" during those 5 seconds
     silently ignores --args! Wait until the Dock indicator dot disappears, or use the race-free command below.
-    请务必先完全退出 Antigravity App 再重启：macOS 按 Cmd+Q 后窗口会立刻消失，但后台仍需约 5 秒清理 language_server；
-    在此 5 秒内运行 open -a 会静默丢弃 --args。请等待程序坞指示灯彻底消失，或直接使用下方防竞态等待命令。
 
 [macOS]
   1. Recommended persistent Dock/Spotlight launcher (zero binary patching, survives auto-updates):
@@ -2742,21 +2733,18 @@ IMPORTANT / 重要提示 (Dock / Taskbar Pinning Pitfall & macOS 5-Second Teardo
        DevToolsActivePort lives under ~/.var/app/${LINUX_FLATPAK_APP_ID}/config/Antigravity/ —
        set AGY_BROWSER_ACTIVE_PORT_FILE if your host runtime cannot read that sandbox path.)
 
-Auto-Update Note / 自动更新提示:
+Auto-Update Note:
   Antigravity auto-updates restart the app without CLI flags. After an update, simply open
   "Antigravity (CDP)" (your persistent launcher) or quit completely and relaunch with
   --remote-debugging-port=0, then click Recheck CDP.
-  Antigravity 自动更新重启后会丢弃命令行参数；更新后直接点击持久化启动器「Antigravity (CDP)」
-  （或完全退出后按上述命令重启），再点击「重新检测」即可。
 
-Verify CDP is active / 验证 CDP 状态:
+Verify CDP is active:
   node scripts/install-app-plugin.mjs --status
 `.trim();
 }
 
 function printHelp(): void {
     console.log(`Antigravity Context Monitor — App Plugin Installer & Upgrader
-Antigravity Context Monitor — 应用插件安装与升级脚本
 
 Usage:
   node scripts/install-app-plugin.mjs [mode] [options]
@@ -2798,7 +2786,7 @@ function formatStatusText(status: Record<string, any>): string {
     const runningBuildSuffix = sc.runningBuildId ? `, buildId=${sc.runningBuildId}` : '';
 
     const lines = [
-        'Antigravity Context Monitor — Status / 运行状态',
+        'Antigravity Context Monitor — Status',
         '',
         `App Plugin : ${app.installed ? `Installed v${app.version || 'unknown'}${buildIdSuffix}` : 'Not installed'}`,
         `  Path     : ${app.path}`,
@@ -2845,13 +2833,13 @@ function printCliResult(result: Record<string, any>, asJson: boolean): void {
             return;
         }
         const pinTip = result.platform === 'darwin'
-            ? '\n  Dock Tip / 程序坞提示: Drag "Antigravity (CDP).app" from Finder into your Dock — NEVER right-click the running icon to choose "Keep in Dock".\n  请从访达将「Antigravity (CDP).app」拖入程序坞固定，切勿右键运行中图标选「在程序坞中保留」。'
+            ? '\n  Dock Tip: Drag "Antigravity (CDP).app" from Finder into your Dock — NEVER right-click the running icon to choose "Keep in Dock".'
             : (result.platform === 'win32'
-                ? '\n  Taskbar Tip / 任务栏提示: Right-click "Antigravity (CDP)" shortcut -> Pin to taskbar (avoid pinning the running taskbar icon directly).'
+                ? '\n  Taskbar Tip: Right-click "Antigravity (CDP)" shortcut -> Pin to taskbar (avoid pinning the running taskbar icon directly).'
                 : (result.platform === 'linux'
-                    ? '\n  Dock Tip / 停靠栏提示: Pin "Antigravity (CDP)" from Show Apps / Application Launcher (avoid pinning the running Dock window icon).'
+                    ? '\n  Dock Tip: Pin "Antigravity (CDP)" from Show Apps / Application Launcher (avoid pinning the running Dock window icon).'
                     : ''));
-        console.log(`✓ Created zero-patch persistent CDP launcher (${result.platform}):\n  ${result.launcherPath}\n已创建零侵入持久化 CDP 启动器。${pinTip}`);
+        console.log(`✓ Created zero-patch persistent CDP launcher (${result.platform}):\n  ${result.launcherPath}${pinTip}`);
         return;
     }
 
@@ -2863,8 +2851,8 @@ function printCliResult(result: Record<string, any>, asJson: boolean): void {
         console.log(result.dryRun
             ? `[dry-run] Would remove persistent CDP launcher: ${result.launcherPath}`
             : (result.existed
-                ? `Removed persistent CDP launcher:\n  ${result.launcherPath}\n已移除持久化 CDP 启动器。`
-                : `Persistent CDP launcher was not installed:\n  ${result.launcherPath}\n未检测到已安装的持久化 CDP 启动器。`));
+                ? `Removed persistent CDP launcher:\n  ${result.launcherPath}`
+                : `Persistent CDP launcher was not installed:\n  ${result.launcherPath}`));
         return;
     }
 
@@ -2877,8 +2865,8 @@ function printCliResult(result: Record<string, any>, asJson: boolean): void {
         console.log(result.dryRun
             ? `[dry-run] Would remove: ${result.targetDir}`
             : (result.existed
-                ? `Uninstalled Antigravity Context Monitor plugin from:\n  ${result.targetDir}\n已卸载 Antigravity Context Monitor 插件。`
-                : `Plugin was not installed at:\n  ${result.targetDir}\n未在目标目录发现已安装的插件。`));
+                ? `Uninstalled Antigravity Context Monitor plugin from:\n  ${result.targetDir}`
+                : `Plugin was not installed at:\n  ${result.targetDir}`));
         return;
     }
 
@@ -2901,9 +2889,9 @@ function printCliResult(result: Record<string, any>, asJson: boolean): void {
 ✓ Installed Antigravity Context Monitor App Plugin (v${result.version})${upgradeNote}
   Path: ${result.targetDir}
   Method: ${result.installMethod}${buildNote}${checksumNote}
-${result.registration?.method === 'manual-enable-required' ? '  Manual enable required: toggle the plugin in Customizations. 未修改宿主配置，请在自定义面板手动启用。\n' : ''}
+${result.registration?.method === 'manual-enable-required' ? '  Manual enable required: toggle the plugin in Customizations.\n' : ''}
 
-Next steps (English):
+Next steps:
   1. In Antigravity App, open Customizations > Installed (or click:
      customization://antigravity-context-monitor) and confirm the plugin & Context Monitor sidecar are enabled.
   2. Open the monitor from the side panel '+' menu (AUX_PANE), from Plugins in the left sidebar (SIDEBAR),
@@ -2911,13 +2899,6 @@ Next steps (English):
   3. Upgrading an existing install? Do NOT force-quit an active agent session — toggle the plugin Off -> On
      in Customizations (or restart Antigravity App when convenient) so the sidecar loads v${result.version}.
 
-后续步骤（中文）：
-  1. 在 Antigravity App 中打开「自定义 > 已安装」（或访问 customization://antigravity-context-monitor），
-     确认插件及 Context Monitor Sidecar 已启用。
-  2. 可通过侧边栏「+」菜单（AUX_PANE）、左侧导航「Plugins」（SIDEBAR 宽屏视图）
-     或对话中点击 sidecar://antigravity-context-monitor/context_monitor/ 打开监控面板。
-  3. 若为覆盖升级，切勿在对话期间强杀 Antigravity 主进程——请在自定义页面关闭再重新开启插件
-     （或在方便时重启 Antigravity App）以加载 v${result.version} 新运行时。
 `.trim());
 }
 

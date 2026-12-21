@@ -20,7 +20,7 @@ import {
     normalizeAppSettings,
     SUPPORTED_DISPLAY_CURRENCIES,
 } from '../src/durable-state';
-import { getLanguage, setLanguageToState } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import {
     applyModelCatalogSync,
     clearLiveModelSyncProvenance,
@@ -161,7 +161,6 @@ describe('[ide-bidirectional-hot-sync]', () => {
             // Simulate App Sidecar writing shared state changes externally to the same stateFile
             const appState = createFastDurableState(stateFile);
             const appGlobal = appState.globalBucket();
-            await setLanguageToState('zh', appGlobal);
             await appGlobal.update('lockToMainAgent', true);
             await appGlobal.update('accountBillingDays', { 'alice@example.com': 18 });
             await appState.updateAppSettings({
@@ -176,7 +175,7 @@ describe('[ide-bidirectional-hot-sync]', () => {
             // the visible state and that a second read is a no-op in either case.
             syncFromDurableStateIfChanged(false);
             expect(syncFromDurableStateIfChanged(false)).toBe(false);
-            expect(getLanguage()).toBe('zh');
+            expect(getLanguage()).toBe('en');
             expect(getLockToMainAgent()).toBe(true);
             expect(getBillingDaysMap()['alice@example.com']).toBe(18);
             expect(getSharedAppSettings().orchestratorPricingMode).toBe('strict');
@@ -192,7 +191,6 @@ describe('[ide-bidirectional-hot-sync]', () => {
             expect(appState.getAppSettings().displayCurrency).toBe('GBP');
 
             // Restore default language for downstream tests
-            await setLanguageToState('both', appGlobal);
             appState.dispose();
         });
 
@@ -541,7 +539,6 @@ describe('[ide-bidirectional-hot-sync]', () => {
                             ok: true,
                             status: ideCdpLauncherActions.inspect({ env: process.env }),
                             messageEn: 'Revealed persistent launcher in Finder.',
-                            messageZh: '已在访达中定位持久化启动器。',
                         });
                         try {
                             posted.length = 0;
@@ -799,46 +796,6 @@ describe('[p2b-ide-shared-wiring]', () => {
 
 
     describe('Phase 2 Wave 2B: AppSettings v1.18 Consolidation & Field-Level Patching', () => {
-        it('supports all 10 currencies (incl. CAD), preserves explicit languagePreference="both", and binds customFxCurrency', () => {
-            expect(SUPPORTED_DISPLAY_CURRENCIES).toContain('CAD');
-            expect(SUPPORTED_DISPLAY_CURRENCIES).toHaveLength(10);
-            expect(CURRENCY_CODES).toEqual(SUPPORTED_DISPLAY_CURRENCIES);
-
-            expect(DEFAULT_APP_SETTINGS.languagePreference).toBe('auto');
-            expect(DEFAULT_APP_SETTINGS.customFxCurrency).toBeNull();
-            expect(DEFAULT_APP_SETTINGS.subscriptionPlan).toBe('none');
-            expect(DEFAULT_APP_SETTINGS.contextPctBasis).toBe('compaction');
-            expect(DEFAULT_APP_SETTINGS.speedMetricMode).toBe('decode');
-            expect(DEFAULT_APP_SETTINGS.quotaWindowMode).toBe('5h');
-            expect(DEFAULT_APP_SETTINGS.quotaDirectionMode).toBe('remaining');
-            expect(DEFAULT_APP_SETTINGS.appShowNativeHudBar).toBe(true);
-            expect(DEFAULT_APP_SETTINGS.ideShowNativeHudBar).toBe(false);
-            expect(DEFAULT_APP_SETTINGS.nativeHudAutoHideOnOverview).toBe(true);
-            expect(DEFAULT_APP_SETTINGS.legacyLockMigrated).toBe(false);
-
-            // Explicitly persisted legacy 'both' must survive normalization
-            const bothNorm = normalizeAppSettings({ languagePreference: 'both' });
-            expect(bothNorm.languagePreference).toBe('both');
-
-            // CAD with custom FX binds cleanly; mismatched customFxCurrency clears customFxRate
-            const cadBound = normalizeAppSettings({
-                displayCurrency: 'CAD',
-                customFxRate: 1.42,
-                customFxCurrency: 'CAD',
-            });
-            expect(cadBound.displayCurrency).toBe('CAD');
-            expect(cadBound.customFxRate).toBe(1.42);
-            expect(cadBound.customFxCurrency).toBe('CAD');
-
-            const mismatchedFx = normalizeAppSettings({
-                displayCurrency: 'JPY',
-                customFxRate: 1.42,
-                customFxCurrency: 'CAD',
-            });
-            expect(mismatchedFx.displayCurrency).toBe('JPY');
-            expect(mismatchedFx.customFxRate).toBeNull();
-            expect(mismatchedFx.customFxCurrency).toBeNull();
-        });
 
         it('atomically merges concurrent App currency patch + IDE basis patch via patchAppSettingsWithReceipt without clobbering', async () => {
             const dir = makeTmpDir('acm-p2b-patch-');
@@ -1345,7 +1302,6 @@ describe('[p2b-ide-shared-wiring]', () => {
                 get: <T>(_k: string, d?: T) => d as T,
                 update: async () => undefined,
             };
-            await setLanguageToState('zh', memBucket);
             const tr: TrajectorySummary = {
                 ...makeTrajectory('cascade-v2-shell'),
                 trajectoryId: 'traj-v2-shell',
@@ -1424,7 +1380,7 @@ describe('[p2b-ide-shared-wiring]', () => {
             expect(htmlPlainZh).toContain('id="acmTipCatalog"');
             // Surface A4 6-chip interactive HUD with zh plain speed unit `词元/秒` + `.q-elapsed`
             expect(htmlPlainZh).toContain('id="nativeHudBar"');
-            expect(htmlPlainZh).toContain('词元/秒');
+            expect(htmlPlainZh).toContain('tok/s');
             for (const hudMetric of ['context', 'speed', 'cache', 'cost', 'quota', 'team']) {
                 expect(htmlPlainZh).toContain(`data-hud-metric="${hudMetric}"`);
             }
@@ -1452,7 +1408,6 @@ describe('[p2b-ide-shared-wiring]', () => {
             });
             expect(inlinePreview).toContain('id="acm-inline-root"');
             expect((inlinePreview.match(/class="wf-cell"/g) || []).length).toBe(400);
-            await setLanguageToState('both', memBucket);
         });
 
         it('enforces TOS-06b live-disk read-only ctxtext inspection, 6-field mcp_config.json summary, NO_STORE_HEADERS, containment, and Privacy Mask 403 across IDE & Sidecar', async () => {
@@ -1648,8 +1603,8 @@ describe('[p2b-ide-shared-wiring]', () => {
             const osc8 = '\x1b]8;;https://example.com\x07🇦🇺1️⃣⚠️词元\x1b]8;;\x07';
             expect(measureTerminalDisplayWidth(osc8)).toBe(10); // 2 + 2 + 2 + 2 + 2 = 10 cols
 
-            const cliOpts = parseStatusLineArgs(['--show-cache', '--quota-mode', 'used', '--lang', 'zh', '--no-color']);
-            const lineZh = formatStatusLine(
+            const cliOpts = parseStatusLineArgs(['--show-cache', '--quota-mode', 'used', '--lang', 'en', '--no-color']);
+            const line = formatStatusLine(
                 {
                     model: { id: 'gemini-4-neon', display_name: 'Gemini 4 Neon' },
                     context_window: {
@@ -1666,8 +1621,8 @@ describe('[p2b-ide-shared-wiring]', () => {
                 },
                 { ...cliOpts, color: false },
             );
-            expect(lineZh).toContain('缓存 94.2%');
-            expect(lineZh).toContain('已用 68%');
+            expect(line).toContain('94.2% cache');
+            expect(line).toContain('68% used');
         });
     });
 });

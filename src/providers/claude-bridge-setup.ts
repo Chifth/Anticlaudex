@@ -21,7 +21,6 @@ export interface ClaudeBridgeActionResult {
     conflict?: boolean;
     existingCommand?: string | null;
     messageEn: string;
-    messageZh: string;
     error?: string;
     status: ClaudeBridgeInstallStatus;
 }
@@ -189,7 +188,6 @@ export function setupClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions = 
             ok: false,
             error: parsed.error,
             messageEn: `Could not read Claude settings.json: ${parsed.error}`,
-            messageZh: `无法读取 Claude settings.json：${parsed.error}`,
             status: current,
         };
     }
@@ -200,7 +198,6 @@ export function setupClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions = 
             conflict: true,
             existingCommand: current.command,
             messageEn: 'Another custom statusLine is already set in ~/.claude/settings.json. Click again to replace it (a backup will be saved).',
-            messageZh: '~/.claude/settings.json 中已配置其他 statusLine 命令。再次点击将备份原配置并替换为本插件桥接。',
             status: current,
         };
     }
@@ -227,7 +224,6 @@ export function setupClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions = 
         return {
             ok: true,
             messageEn: 'Claude Code statusLine bridge connected. Live 5h/7d quotas will appear on your next Claude Code prompt.',
-            messageZh: '已连接 Claude Code statusLine 桥接。下次在 Claude Code 对话后将显示实时 5h/7d 配额。',
             status: nextStatus,
         };
     } catch (err) {
@@ -236,7 +232,6 @@ export function setupClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions = 
             ok: false,
             error: msg,
             messageEn: `Failed to configure Claude Code bridge: ${msg}`,
-            messageZh: `配置 Claude Code 桥接失败：${msg}`,
             status: inspectClaudeBridgeStatus(options),
         };
     }
@@ -254,7 +249,6 @@ export function removeClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions =
             ok: false,
             error: parsed.error,
             messageEn: `Could not read Claude settings.json: ${parsed.error}`,
-            messageZh: `无法读取 Claude settings.json：${parsed.error}`,
             status: current,
         };
     }
@@ -283,9 +277,6 @@ export function removeClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions =
             messageEn: nextStatus.state === 'custom_existing'
                 ? 'Removed Anticlaudex bridge and restored your previous statusLine.'
                 : 'Removed Anticlaudex statusLine bridge from ~/.claude/settings.json.',
-            messageZh: nextStatus.state === 'custom_existing'
-                ? '已移除 Anticlaudex 桥接并恢复原有的 statusLine 配置。'
-                : '已从 ~/.claude/settings.json 移除 Anticlaudex statusLine 桥接。',
             status: nextStatus,
         };
     } catch (err) {
@@ -294,7 +285,6 @@ export function removeClaudeStatuslineBridge(options: ClaudeBridgeSetupOptions =
             ok: false,
             error: msg,
             messageEn: `Failed to remove Claude Code bridge: ${msg}`,
-            messageZh: `移除 Claude Code 桥接失败：${msg}`,
             status: inspectClaudeBridgeStatus(options),
         };
     }

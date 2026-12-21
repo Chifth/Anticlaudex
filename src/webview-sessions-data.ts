@@ -33,6 +33,14 @@ export interface SessionItem {
     workspace: string;
     attributed: boolean;
     parent?: string;
+    /** Optional provider identity (`antigravity` | `claude-code` | `codex`) for colored badge highlighting. */
+    provider?: 'antigravity' | 'claude-code' | 'codex';
+    /** Optional linked plan/task status pill (`todo` | `in_progress` | `review` | `changes_requested` | `done` | `blocked`). */
+    taskStatus?: 'todo' | 'in_progress' | 'review' | 'changes_requested' | 'done' | 'blocked';
+    /** Safe DOM handles of direct child/subagent sessions for hotlink navigation. */
+    childKeys?: string[];
+    /** IDs of `.agents/plans/*.md` tasks linked to this session. */
+    linkedPlanIds?: string[];
     updated: number | null;
     model: string;
     current: boolean;
@@ -99,9 +107,10 @@ export interface SessionFilters {
     bucket: string;
     hour: string;
     tool: string;
+    provider?: string;
 }
 export function defaultSessionFilters(): SessionFilters {
-    return { span: 0, overview: null, project: '', model: '', scope: '', query: '', sort: 'recent', bucket: '', hour: '', tool: '' };
+    return { span: 0, overview: null, project: '', model: '', scope: '', query: '', sort: 'recent', bucket: '', hour: '', tool: '', provider: '' };
 }
 
 export interface SessionTotals {
@@ -226,6 +235,7 @@ export function selectSessions(source: SessionsSource, filters: SessionFilters) 
 
     for (const item of source.items) {
         if (filters.project && item.workspace !== filters.project) { continue; }
+        if (filters.provider && (item.provider || 'antigravity') !== filters.provider) { continue; }
         if (filters.scope === 'current' && !item.here || filters.scope === 'currentrepo' && !item.repo
             || filters.scope === 'running' && !item.running || filters.scope === 'recordable' && !item.saved) { continue; }
         const matches = (c: SessionCall) => inTime(c.at)

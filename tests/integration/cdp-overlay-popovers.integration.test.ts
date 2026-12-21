@@ -26,7 +26,7 @@ function update(payload: CdpOverlayBoundedEnvelope) {
         { expectedBuildId: CDP_OVERLAY_BUILD_ID });
 }
 
-function fixture(language: 'en' | 'zh') {
+function fixture(language: 'en') {
     const live = makeSwarmOverlayPayload({ language, topBarCostScope: 'session' });
     const refreshed = makeSwarmOverlayPayload({ language, dataRevision: 33, displaySpeedTps: 186.5, outputSpeedTps: 186.5,
         speedSampleScope: 'conversation_weighted', speedMode: 'e2e', speedMetricMode: 'e2e', topBarCostScope: 'today',
@@ -121,17 +121,17 @@ function fixture(language: 'en' | 'zh') {
                 check(menu?.querySelector('strong')?.textContent === amount, 'overflow cost: ' + scope);
             };
             const model = '${live.modelName}';
-            const brief = '${language === 'zh' ? '精简显示' : 'Summary only'}';
-            const refreshSelector = '[aria-label="${language === 'zh' ? '刷新' : 'Refresh'}"]';
+            const brief = '${'Summary only'}';
+            const refreshSelector = '[aria-label="${'Refresh'}"]';
             const speed = [model, '248.3 tok/s', '156.8 tok/s', '5.55s', '97.1%', '96.2%',
-                '${language === 'zh' ? '最近一次调用' : 'Latest call'}'];
-            const next = ['186.5 tok/s', '840ms', '0%', 'E2E', '${language === 'zh' ? '会话加权' : 'Chat weighted'}'];
+                '${'Latest call'}'];
+            const next = ['186.5 tok/s', '840ms', '0%', 'E2E', '${'Chat weighted'}'];
             const checkSamples = popover => {
                 show(waiting);
-                visible(popover, '${language === 'zh' ? '等待首字' : 'Waiting'}');
+                visible(popover, '${'Waiting'}');
                 absent(popover, '223.4', '248.3');
                 show(short);
-                visible(popover, '${language === 'zh' ? '短样本' : 'Short sample'}');
+                visible(popover, '${'Short sample'}');
                 absent(popover, '223.4', '248.3');
                 show(missing);
                 for (const host of [bar.host, ring.host]) {
@@ -195,7 +195,7 @@ function fixture(language: 'en' | 'zh') {
             visible(composer, brief, '45.3%', '7/9');
             absent(composer, '暂无活跃模型', 'No active model', '186.5', '$0.00');
             show(legacy, true);
-            visible(composer, '${language === 'zh' ? '7 活跃' : '7 active'}');
+            visible(composer, '${'7 active'}');
             absent(composer, '7/7', '7/9');
             show(live);
             visible(composer, ...speed, ...context);
@@ -213,7 +213,7 @@ function fixture(language: 'en' | 'zh') {
 }
 
 describe.skipIf(!chrome)('Offline Chromium overlay updates', () => {
-    it.each([[1366, 'zh'], [360, 'en']] as const)('shows bounded swarm telemetry at %i px (%s)', (width, language) => {
+    it.each([[1366, 'en'], [360, 'en']] as const)('shows bounded swarm telemetry at %i px (%s)', (width, language) => {
         const result = renderOffline(fixture(language), width);
         expect(result.slice(-250)).toContain('<body>popovers-ok</body>');
     });

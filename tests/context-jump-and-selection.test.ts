@@ -231,7 +231,7 @@ describe('[context-jump-regression]', () => {
             topBarEnabled: true,
             targetUrl: 'https://127.0.0.1:49999/',
             targetTitle: 'Antigravity',
-            platformGuide: { platform: 'darwin', command: 'open', en: 'en', zh: 'zh' },
+            platformGuide: { platform: 'darwin', command: 'open', en: 'en' },
         };
         return {
             getStatus: () => ({ ...status }),

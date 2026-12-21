@@ -1,5 +1,5 @@
-import { type CopyRegister, getCopyRegister, t, tBi } from './i18n';
-import { CDP_DIAG_SHARED, STG_SHARED_PAIRS } from './webview-settings-tab';
+import { type CopyRegister, getCopyRegister, t } from './i18n';
+import { CDP_DIAG_SHARED, STG_SHARED } from './webview-settings-tab';
 import {
     SUBSCRIPTION_PLAN_PRESET_ORDER,
     SUBSCRIPTION_PLAN_PRESETS,
@@ -56,72 +56,72 @@ function safeJsonForInlineScript(value: unknown): string {
         .replace(/\u2029/g, '\\u2029');
 }
 
-const WEBVIEW_STRINGS_CATALOG = `copiedText\t✓\tCopied\t已复制
-savedText\t✓\tSaved\t已保存
-resetText\t✓\tReset\t已重置
-openingText\t\tOpening...\t正在打开...
-revealingText\t\tRevealing...\t正在定位...
-openedText\t✓\tOpened\t已打开
-revealedText\t✓\tRevealed\t已定位
-openFailedText\t\tOpen failed\t打开失败
-revealFailedText\t\tReveal failed\t定位失败
-invalidBillingDayText\t\tCheck the value\t请核对输入值
-invalidPricingText\t\tEnter a non-negative price in every field of each row, or clear the entire row.\t请为每行的所有字段填写非负价格，或清空整行。
-checkingUpdatesText\t\tChecking...\t正在检查...
-upgradingText\t\tUpgrading...\t正在升级...
-upToDateText\t✓\tUp to date\t已是最新
-updateAvailableText\t\tUpdate available\t有可用更新
-upgradeDoneText\t✓\tFiles updated. Reload the plugin.\t文件已更新，请重新加载插件
-exportedText\t\tExport requested\t已请求导出
-cdpCheckingText\t\tChecking CDP...\t正在检测 CDP...
-cdpLauncherCreatingText\t\tCreating launcher...\t正在生成启动器...
-cdpLauncherRemovingText\t\tRemoving launcher...\t正在移除启动器...
-cdpLauncherActionFailedText\t\tLauncher action failed\t启动器操作失败
-closeTipAriaText\t\tClose tip\t关闭说明
-grLoadedText\t✓\tLoaded\t已加载
-grFailedText\t\tAction failed\t操作失败
-grStandaloneBlockedText\t\tRequires App sidecar or IDE window (blocked in standalone browser).\t仅限 App 侧栏或 IDE 窗口内操作（独立预览已禁用）。
-privacyRemaskingText\t\tHiding private details…\t正在隐藏隐私信息…
-privacyRemaskFailedText\t\tRefresh failed. Private details remain hidden.\t隐私遮罩刷新失败，敏感数据已保持隐藏。
-privacyRetryBtnText\t\tRetry\t重试
-handoffStaleRevisionText\t\tContext changed. Reopen the handoff preview.\t上下文已变动，请重新打开交接预览。`;
+const WEBVIEW_STRINGS_CATALOG = `copiedText\t✓\tCopied
+savedText\t✓\tSaved
+resetText\t✓\tReset
+openingText\t\tOpening...
+revealingText\t\tRevealing...
+openedText\t✓\tOpened
+revealedText\t✓\tRevealed
+openFailedText\t\tOpen failed
+revealFailedText\t\tReveal failed
+invalidBillingDayText\t\tCheck the value
+invalidPricingText\t\tEnter a non-negative price in every field of each row, or clear the entire row.
+checkingUpdatesText\t\tChecking...
+upgradingText\t\tUpgrading...
+upToDateText\t✓\tUp to date
+updateAvailableText\t\tUpdate available
+upgradeDoneText\t✓\tFiles updated. Reload the plugin.
+exportedText\t\tExport requested
+cdpCheckingText\t\tChecking CDP...
+cdpLauncherCreatingText\t\tCreating launcher...
+cdpLauncherRemovingText\t\tRemoving launcher...
+cdpLauncherActionFailedText\t\tLauncher action failed
+closeTipAriaText\t\tClose tip
+grLoadedText\t✓\tLoaded
+grFailedText\t\tAction failed
+grStandaloneBlockedText\t\tRequires App sidecar or IDE window (blocked in standalone browser).
+privacyRemaskingText\t\tHiding private details…
+privacyRemaskFailedText\t\tRefresh failed. Private details remain hidden.
+privacyRetryBtnText\t\tRetry
+handoffStaleRevisionText\t\tContext changed. Reopen the handoff preview.`;
 
 function buildWebviewClientConfig({ buildId, copyRegister = getCopyRegister() }: WebviewScriptOptions): WebviewClientConfigPayload {
     const d = CDP_DIAG_SHARED;
     const stringsMap: Record<string, string> = {};
-    for (const [k, [en, zh]] of Object.entries(STG_SHARED_PAIRS)) {
-        stringsMap[k] = tBi(en, zh);
+    for (const [k, en] of Object.entries(STG_SHARED)) {
+        stringsMap[k] = en;
     }
     for (const line of WEBVIEW_STRINGS_CATALOG.split('\n')) {
         if (!line) { continue; }
-        const [k, pfx, en, zh] = line.split('\t');
-        if (k) { stringsMap[k] = pfx ? `${pfx} ${tBi(en, zh)}` : tBi(en, zh); }
+        const [k, pfx, en] = line.split('\t');
+        if (k) { stringsMap[k] = pfx ? `${pfx} ${en}` : en; }
     }
-    stringsMap.cdpDiagHostMissingText = tBi(`${d.hostMissingPrefixEn}${d.stepsEn}`, `${d.hostMissingPrefixZh}${d.stepsZh}`);
-    stringsMap.cdpDiagMissingText = tBi(`${d.missingPrefixEn}${d.hostMissingPrefixEn}${d.stepsEn}`, `${d.missingPrefixZh}${d.hostMissingPrefixZh}${d.stepsZh}`);
-    stringsMap.cdpDiagInstalledDarwinText = tBi(`${d.instPrefixEn}${d.darwinTailEn}, then click Recheck CDP.`, `${d.instPrefixZh}${d.darwinTailZh}启动，再点「重新检测」。`);
-    stringsMap.cdpDiagInstalledWinText = tBi(`${d.instPrefixEn}${d.winTailEn}, then click Recheck CDP.`, `${d.instPrefixZh}${d.winTailZh}启动，再点「重新检测」。`);
-    stringsMap.cdpDiagInstalledLinuxText = tBi(`${d.instPrefixEn}${d.linuxTailEn}, then click Recheck CDP.`, `${d.instPrefixZh}${d.linuxTailZh}启动，再点「重新检测」。`);
-    stringsMap.cdpDiagMissingPortPrefixText = tBi(d.missingPrefixEn, d.missingPrefixZh);
-    stringsMap.cdpDiagUnreachableTpl = tBi(d.unreachableEn, d.unreachableZh);
-    stringsMap.cdpDiagNoHubTpl = tBi(d.noHubEn, d.noHubZh);
-    stringsMap.cdpDiagWsErrorTpl = tBi(d.wsErrorEn, d.wsErrorZh);
-    stringsMap.cdpDiagEvalErrorTpl = tBi(d.evalErrorEn, d.evalErrorZh);
-    stringsMap.cdpDiagConnectedTpl = tBi(d.connectedEn, d.connectedZh);
-    stringsMap.emptyAccountPopoverHtml = `<p class="empty-msg">${tBi('No account data yet.', '暂无账号数据。')}</p>`;
+    stringsMap.cdpDiagHostMissingText = `${d.hostMissingPrefixEn}${d.stepsEn}`;
+    stringsMap.cdpDiagMissingText = `${d.missingPrefixEn}${d.hostMissingPrefixEn}${d.stepsEn}`;
+    stringsMap.cdpDiagInstalledDarwinText = `${d.instPrefixEn}${d.darwinTailEn}, then click Recheck CDP.`;
+    stringsMap.cdpDiagInstalledWinText = `${d.instPrefixEn}${d.winTailEn}, then click Recheck CDP.`;
+    stringsMap.cdpDiagInstalledLinuxText = `${d.instPrefixEn}${d.linuxTailEn}, then click Recheck CDP.`;
+    stringsMap.cdpDiagMissingPortPrefixText = d.missingPrefixEn;
+    stringsMap.cdpDiagUnreachableTpl = d.unreachableEn;
+    stringsMap.cdpDiagNoHubTpl = d.noHubEn;
+    stringsMap.cdpDiagWsErrorTpl = d.wsErrorEn;
+    stringsMap.cdpDiagEvalErrorTpl = d.evalErrorEn;
+    stringsMap.cdpDiagConnectedTpl = d.connectedEn;
+    stringsMap.emptyAccountPopoverHtml = `<p class="empty-msg">${'No account data yet.'}</p>`;
     // A register change can arrive before the next full shell render.
     stringsMap.quotaCopyRegister = copyRegister;
     const quotaCopy = (key: string, plain: string, technical: string) => {
         stringsMap[key] = copyRegister === 'technical' ? technical : plain;
         stringsMap[key + 'Alt'] = copyRegister === 'technical' ? plain : technical;
     };
-    quotaCopy('pinBaselineText', tBi('Save as reference', '保存为参考值'), t('quota.action.pinBaseline'));
-    quotaCopy('unpinBaselineText', tBi('Unpin reference', '取消固定参考值'), t('quota.action.unpinBaseline'));
-    quotaCopy('baselinePinnedText', tBi('Reference saved', '已保存参考值'), t('quota.provenance.pinned'));
-    quotaCopy('baselineUnpinnedText', tBi('Reference unpinned', '已取消固定参考值'), tBi('Unpinned baseline', '已取消固定基线'));
-    quotaCopy('agyCalibrateBtnText', tBi('Check latest quota', '核对最新配额'), t('quota.agyUsage.calibrate'));
-    quotaCopy('agyCalibratingText', tBi('Checking…', '正在核对…'), t('quota.agyUsage.calibrating'));
-    quotaCopy('agyCalibratedText', tBi('Quota checked', '已核对'), t('quota.agyUsage.calibrated'));
+    quotaCopy('pinBaselineText', 'Save as reference', t('quota.action.pinBaseline'));
+    quotaCopy('unpinBaselineText', 'Unpin reference', t('quota.action.unpinBaseline'));
+    quotaCopy('baselinePinnedText', 'Reference saved', t('quota.provenance.pinned'));
+    quotaCopy('baselineUnpinnedText', 'Reference unpinned', 'Unpinned baseline');
+    quotaCopy('agyCalibrateBtnText', 'Check latest quota', t('quota.agyUsage.calibrate'));
+    quotaCopy('agyCalibratingText', 'Checking…', t('quota.agyUsage.calibrating'));
+    quotaCopy('agyCalibratedText', 'Quota checked', t('quota.agyUsage.calibrated'));
     stringsMap.agyNotFoundText = t('quota.agyUsage.notFound');
     stringsMap.agyCooldownText = t('quota.agyUsage.cooldown');
     return {
@@ -143,10 +143,10 @@ function buildWebviewClientConfig({ buildId, copyRegister = getCopyRegister() }:
             settingsSaveFailed: t('a11y.settingsSaveFailed'),
             privacyMasked: t('a11y.privacyMasked'),
             privacyRevealed: t('a11y.privacyRevealed'),
-            backupImported: tBi('Settings backup imported', '设置备份已导入'),
-            backupImportFailed: tBi('Settings backup import failed', '设置备份导入失败'),
-            handoffLoading: tBi('Preparing handoff preview…', '正在生成交接预览…'),
-            handoffFailed: tBi('Could not prepare handoff preview', '无法生成交接预览'),
+            backupImported: 'Settings backup imported',
+            backupImportFailed: 'Settings backup import failed',
+            handoffLoading: 'Preparing handoff preview…',
+            handoffFailed: 'Could not prepare handoff preview',
         },
         strings: stringsMap as unknown as WebviewClientBootstrapConfig['strings'],
     };

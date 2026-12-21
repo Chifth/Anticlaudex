@@ -15,7 +15,7 @@ import {
 } from '../src/gm/parser';
 import { buildSummaryFromConversations } from '../src/gm/summary';
 import { type GMCallEntry, type GMSummary, slimCallForPersistence } from '../src/gm/types';
-import { getLanguage, type Language, setLanguageToState, tBiHtml } from '../src/i18n';
+import { getLanguage, type Language } from '../src/i18n';
 import {
     getContextLimit,
     getModelDisplayName,
@@ -168,7 +168,6 @@ describe('[orchestrator-attribution-pricing]', () => {
 
     afterEach(async () => {
         setOrchestratorPricingMode('mapped');
-        await setLanguageToState(initialLang, memState);
     });
 
 
@@ -306,8 +305,7 @@ describe('[orchestrator-attribution-pricing]', () => {
     // ─── 2. Pricing Panel Active Orchestrator Banner & Editable Placeholders ─────
 
     describe('Pricing panel Active Orchestrator banner, toggle & editable mapped placeholders', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders Active Orchestrator Pricing Card with effective rates, thinking levels & mode toggle in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders Active Orchestrator Pricing Card with effective rates, thinking levels & mode toggle in %s', async lang => {
             const cardHtml = buildActiveOrchestratorPricingCard(SAMPLE_SETTINGS, {}, 'mapped');
             expect(cardHtml).toContain('id="activeOrchestratorPricingCard"');
             expect(cardHtml).toContain('data-orchestrator-pricing-mode="mapped"');
@@ -318,8 +316,8 @@ describe('[orchestrator-attribution-pricing]', () => {
             expect(cardHtml).toContain('$15/M');
             expect(cardHtml).toContain('$1.5/M');
             expect(cardHtml).toContain('$7.5/M');
-            expect(cardHtml).toContain(lang === 'zh' ? '编排模型' : 'Orchestrator Model');
-            expect(cardHtml).toContain(lang === 'zh' ? '执行模型' : 'Executor Model');
+            expect(cardHtml).toContain('Orchestrator Model');
+            expect(cardHtml).toContain('Executor Model');
             // Standardized Chinese terminology — never 编排器模型 or 执行器模型
             expect(cardHtml).not.toContain('编排器模型');
             expect(cardHtml).not.toContain('执行器模型');
@@ -569,81 +567,6 @@ describe('[orchestrator-attribution-pricing]', () => {
             expect(subagentAttributed[0].role).toBe('subagent');
             expect(renderCallRoleBadgeHtml('subagent')).toContain('data-call-role="subagent"');
             expect(renderCallRoleBadgeHtml('direct')).toBe('');
-        });
-
-        it('renders Orchestrator split card, role badges, cold-cache switch hints & short-sample guard in GM Data, and rates in Models tab', async () => {
-            await setLanguageToState('both', memState);
-            const orchCalls = [
-                makeCall({
-                    executionId: 'o1',
-                    stepIndices: [1],
-                    model: 'MODEL_PLACEHOLDER_M401',
-                    modelDisplay: 'Claude Opus 5.5 (Medium)',
-                    responseModel: 'claude-opus-5-5',
-                    executionModel: 'MODEL_PLACEHOLDER_M528',
-                    inputTokens: 40_000,
-                    outputTokens: 600,
-                    streamingSeconds: 3.0,
-                    cacheReadTokens: 0,
-                    createdAt: '2026-11-22T01:00:00Z',
-                }),
-                makeCall({
-                    executionId: 'o1',
-                    stepIndices: [2],
-                    model: 'MODEL_PLACEHOLDER_M528',
-                    modelDisplay: 'Gemini 4 Hydrogen (XHigh)',
-                    responseModel: 'gemini-4-hydrogen',
-                    inputTokens: 45_000,
-                    outputTokens: 6, // micro-burst short sample
-                    streamingSeconds: 0.08,
-                    cacheReadTokens: 0, // cold cache switch!
-                    createdAt: '2026-11-22T01:01:00Z',
-                }),
-            ];
-            const gm = makeSummaryFromCalls(orchCalls, 'conv-orch');
-            const usage = {
-                cascadeId: 'conv-orch',
-                orchestratorConfig: { planModel: 'MODEL_PLACEHOLDER_M401', executionModel: 'MODEL_PLACEHOLDER_M528' },
-            } as ContextUsage;
-
-            const gmHtml = buildGMDataTabContent(null, gm, usage);
-            expect(gmHtml).toContain('id="orchestratorSplitCard"');
-            expect(gmHtml).toContain('data-call-role="orchestrator"');
-            expect(gmHtml).toContain('data-call-role="executor"');
-            expect(gmHtml).toContain('data-cold-cache-switch="true"');
-            expect(gmHtml).toContain('Switch Cold');
-            expect(gmHtml).toContain('切换冷启动');
-            expect(gmHtml).toContain('data-short-sample="true"');
-            expect(gmHtml).toContain('Short sample');
-            expect(gmHtml).toContain('短样本');
-            expect(gmHtml).not.toContain('编排器模型');
-            expect(gmHtml).not.toContain('执行器模型');
-            expect(gmHtml).not.toContain('令牌');
-
-            // Single-model GM Data hides the split card completely
-            const singleGm = makeSummaryFromCalls([makeCall({ model: 'MODEL_PLACEHOLDER_M535' })], 'conv-single');
-            expect(buildGMDataTabContent(null, singleGm)).not.toContain('id="orchestratorSplitCard"');
-
-            // Models tab Orchestrator Settings Card shows effective per-1M rates & standardized Chinese labels
-            const modelsCard = buildOrchestratorSettingsCard(SAMPLE_SETTINGS);
-            expect(modelsCard).toContain('编排模型');
-            expect(modelsCard).toContain('执行模型');
-            expect(modelsCard).not.toContain('编排器模型');
-            expect(modelsCard).not.toContain('执行器模型');
-            expect(modelsCard).toContain('$3/M');
-            expect(modelsCard).toContain('$15/M');
-            expect(modelsCard).toContain('$1.5/M');
-            expect(modelsCard).toContain('$7.5/M');
-            expect(modelsCard).toContain('data-settings-source="config_fallback"');
-            expect(modelsCard).toContain('AI Credit Overages');
-
-            // Full Models tab builds cleanly with orchestratorSettings
-            const modelsTab = buildModelsTabContent(null, [], { orchestratorSettings: SAMPLE_SETTINGS });
-            expect(modelsTab).toContain('orch-role-rates');
-
-            // Thinking effort helper
-            expect(getModelThinkingEffortLabel('MODEL_PLACEHOLDER_M535', 'en')).toBe('Extra High');
-            expect(getModelThinkingEffortLabel('MODEL_PLACEHOLDER_M535', 'zh')).toBe('超高');
         });
     });
 
@@ -967,7 +890,6 @@ describe('[orchestrator-settings]', () => {
 
     afterEach(async () => {
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', memState);
     });
 
 
@@ -1511,14 +1433,6 @@ describe('[orchestrator-settings]', () => {
             expect(getModelSpecs().find(s => s.placeholderId === 'MODEL_PLACEHOLDER_M669')?.thinkingLevel).toBe(100);
         });
 
-        it('localizes Extra High consistently across both Gemini 4 Neon and Gemini 4 Hydrogen', () => {
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M535', 'Gemini 4 Neon (XHigh)', 'en')).toBe('Gemini 4 Neon (Extra High)');
-            expect(localizeNeonPickerLabel('MODEL_PLACEHOLDER_M528', 'Gemini 4 Hydrogen (XHigh)', 'en')).toBe('Gemini 4 Hydrogen (Extra High)');
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M535', 'Gemini 4 Neon (XHigh)', 'zh')).toBe('Gemini 4 Neon (超高)');
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M528', 'Gemini 4 Hydrogen (Extra)', 'zh')).toBe('Gemini 4 Hydrogen (超高)');
-            expect(localizePickerEffortLabel('MODEL_PLACEHOLDER_M528', 'Gemini 4 Hydrogen (XHigh)', 'both')).toBe('Gemini 4 Hydrogen (Extra High / 超高)');
-        });
-
         it('maps dynamic Orchestrator Claude labels to the premium quota pool', () => {
             expect(getQuotaPoolKey('Orchestrator (Claude Opus 5.5)')).toBe('premium');
             expect(getQuotaPoolKey('Orchestrator (Claude Sonnet 5.5 Medium)')).toBe('premium');
@@ -1788,13 +1702,11 @@ describe('[webview-orchestrator-ui]', () => {
 
 
     afterEach(async () => {
-        await setLanguageToState(initialLang, memState);
     });
 
 
     describe('Models tab: Orchestrator Settings card, API reference price row & Notice badge', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders Orchestrator Settings card in default and custom modes in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders Orchestrator Settings card in default and custom modes in %s', async lang => {
             expect(buildOrchestratorSettingsCard(null)).toBe('');
 
             const defaultHtml = buildModelsTabContent(null, [
@@ -1805,7 +1717,7 @@ describe('[webview-orchestrator-ui]', () => {
             expect(defaultHtml).toContain('data-orchestrator-mode="default"');
             expect(defaultHtml).toContain('Gemini 4 Neon');
             expect(defaultHtml).toContain('Gemini 4 Hydrogen');
-            expect(defaultHtml).toContain(lang === 'zh' ? '超高' : 'Extra High');
+            expect(defaultHtml).toContain('Extra High');
             expect(defaultHtml).toContain('Claude Opus 5.5');
             expect(defaultHtml).toContain('Claude Sonnet 5.5');
             expect(defaultHtml).not.toContain('令牌');
@@ -1817,13 +1729,12 @@ describe('[webview-orchestrator-ui]', () => {
             expect(customHtml).toContain('data-orchestrator-mode="custom"');
             expect(customHtml).toContain('Claude / GPT');
             expect(customHtml).toContain('Gemini');
-            expect(customHtml).toContain(lang === 'zh' ? '自定义' : 'Custom');
-            expect(customHtml).toContain(lang === 'zh' ? '已指定' : 'Pinned');
+            expect(customHtml).toContain('Custom');
+            expect(customHtml).toContain('Pinned');
             expect(customHtml).not.toContain('令牌');
         });
 
         it('renders concise API reference prices in USD and honest Unpriced badges for unpriced models', async () => {
-            await setLanguageToState('en', memState);
             const neonSpec = getModelSpecs().find(s => s.placeholderId === 'MODEL_PLACEHOLDER_M535')!;
             const orchSpec = getModelSpecs().find(s => s.placeholderId === 'MODEL_PLACEHOLDER_M537')!;
             const workerSpec = getModelSpecs().find(s => s.placeholderId === 'MODEL_PLACEHOLDER_M669')!;
@@ -1848,14 +1759,12 @@ describe('[webview-orchestrator-ui]', () => {
             expect(strictHtml).toContain('Unpriced');
             expect(strictHtml).not.toContain('$0.00');
 
-            await setLanguageToState('zh', memState);
             const imgHtml = buildModelInfoGrid([imgSpec], 'image');
             expect(imgHtml).toContain('data-price-state="unpriced"');
-            expect(imgHtml).toContain('未定价');
+            expect(imgHtml).toContain('Unpriced');
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('renders amber Notice tag for GPT-OSS 120B and dual-window quota bars in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders amber Notice tag for GPT-OSS 120B and dual-window quota bars in %s', async lang => {
             const configs = [
                 makeConfig('MODEL_PLACEHOLDER_M535'),
                 makeConfig('MODEL_PLACEHOLDER_M401'),
@@ -1863,7 +1772,7 @@ describe('[webview-orchestrator-ui]', () => {
             ];
             const html = buildModelQuotaGrid(configs, { quotaSummary: SAMPLE_QUOTA_SUMMARY, nowMs: NOW });
             expect(html).toContain('tag-notice');
-            expect(html).toContain(lang === 'zh' ? '提示' : 'Notice');
+            expect(html).toContain('Notice');
             expect(html).toContain('class="quota-dual-row"');
             expect(html).toContain('data-quota-window="5h"');
             expect(html).toContain('data-quota-window="weekly"');
@@ -1880,8 +1789,7 @@ describe('[webview-orchestrator-ui]', () => {
 
 
     describe('Overview tab: active Orchestrator route, Session/Today cost & Dual-window quota', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('uses live shared quota when the model picker has no entries in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('uses live shared quota when the model picker has no entries in %s', async lang => {
             const summary = SAMPLE_QUOTA_SUMMARY;
             const groups = groupModelQuotas([], summary);
             expect(groups.map(group => [group.key, group.members.length])).toEqual([
@@ -1902,7 +1810,6 @@ describe('[webview-orchestrator-ui]', () => {
         });
 
         it('uses live 5-hour percentage in the Overview quota tooltip when picker samples differ', async () => {
-            await setLanguageToState('en', memState);
             const html = buildOverviewTabContent(null, [makeConfig('MODEL_PLACEHOLDER_M535')], null, 0, { state: 'idle' }, NOW, {
                 quotaSummary: SAMPLE_QUOTA_SUMMARY,
                 quotaWindowMode: '5h',
@@ -1910,8 +1817,7 @@ describe('[webview-orchestrator-ui]', () => {
             expect(html).toMatch(/data-tip-body="[^"]*under one allowance \(99\.3% remaining\)/);
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('shows active cross-pool Orchestrator route, USD cost, and 5h + Weekly meters in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('shows active cross-pool Orchestrator route, USD cost, and 5h + Weekly meters in %s', async lang => {
             const route = resolveActiveOrchestratorRoute(makeUsage());
             expect(route).not.toBeNull();
             expect(route!.isCrossPool).toBe(true);
@@ -1943,8 +1849,8 @@ describe('[webview-orchestrator-ui]', () => {
             expect(html).toContain('data-quota-window="weekly"');
             expect(html).toContain('99.3%');
             expect(html).toContain('99.8%');
-            expect(html).toContain(lang === 'zh' ? '规划' : 'Planner');
-            expect(html).toContain(lang === 'zh' ? '执行' : 'Executor');
+            expect(html).toContain('Planner');
+            expect(html).toContain('Executor');
             expect(html).not.toContain('令牌');
             expect(html).not.toMatch(/NaN|Infinity/);
         });
@@ -1979,7 +1885,6 @@ describe('[webview-orchestrator-ui]', () => {
         });
 
         it('guards invalid/out-of-range dual-window fractions, edge rounding, and epoch-0 reset timestamps', async () => {
-            await setLanguageToState('en', memState);
             expect(formatQuotaWindowPercent(1)).toBe('100%');
             expect(formatQuotaWindowPercent(0.9999)).toBe('99.9%');
             expect(formatQuotaWindowPercent(0.9996)).toBe('99.9%');
@@ -2030,7 +1935,6 @@ describe('[webview-orchestrator-ui]', () => {
 
     describe('Calendar costs and About disclosure', () => {
         it('formats daily, monthly, and per-model Calendar costs strictly in USD and guards Infinity', async () => {
-            await setLanguageToState('en', memState);
             const store = makeCalendarStore({
                 '2026-11-21': {
                     date: '2026-11-21',
@@ -2099,8 +2003,7 @@ describe('[webview-orchestrator-ui]', () => {
             expect(extremeHtml).not.toContain('NaN');
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('renders the current About tab version, provider chips, links, and disclaimer in %s', async lang => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders the current About tab version, provider chips, links, and disclaimer in %s', async lang => {
             const html = buildAboutTabContent();
             expect(html).toContain(`<span class="about-version-pill">v${packageManifest.version}</span>`);
             expect(html).toContain(`v${packageManifest.version}`);

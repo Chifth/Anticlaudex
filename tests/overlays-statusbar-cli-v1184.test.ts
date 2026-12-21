@@ -56,7 +56,6 @@ import { CURRENCY_CODES } from '../src/core/currency';
 import { QuotaCapEstimator } from '../src/core/quota-cap-estimator';
 import { makeGMCall as makeCall } from './helpers/factories';
 import type { GMCallEntry, GMConversationData, GMSummary } from '../src/gm/types';
-import { setLanguage } from '../src/i18n';
 import {
     buildLatestCallSnapshot,
     budgetTooltipSections,
@@ -722,7 +721,7 @@ describe('[v1.18.4] 1. App CDP Overlays (cdp-overlay-types & cdp-overlay-main)',
     it('renders 5h & 7d implied $, provenance, baseline badges, and Est. Quota Cap rows across en / zh / both with zero forbidden glossary terms', () => {
         const dom = createOverlayDomHarness();
 
-        for (const lang of ['en', 'zh', 'both'] as const) {
+        for (const lang of ['en'] as const) {
             const payload = buildBaseOverlayPayload({
                 language: lang,
                 showQuotaValue: true,
@@ -777,9 +776,9 @@ describe('[v1.18.4] 1. App CDP Overlays (cdp-overlay-types & cdp-overlay-main)',
             if (lang === 'en') {
                 expect(totalCapRow.textContent).toContain('Est. Quota Cap');
             } else if (lang === 'zh') {
-                expect(totalCapRow.textContent).toContain('估算等效配额');
+                expect(totalCapRow.textContent).toContain('Est. Quota Cap');
             } else {
-                expect(totalCapRow.textContent).toContain('Est. Quota Cap / 估算等效配额');
+                expect(totalCapRow.textContent).toContain('Est. Quota Cap');
             }
             expect(FORBIDDEN_GLOSSARY_RE.test(totalViewText)).toBe(false);
 
@@ -939,11 +938,9 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
     beforeEach(async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-04T01:05:00Z'));
-        await setLanguage('en', makeVscodeCtx());
     });
 
     afterEach(async () => {
-        await setLanguage('en', makeVscodeCtx());
         vi.useRealTimers();
         vi.restoreAllMocks();
     });
@@ -993,13 +990,11 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
         expect((item.tooltip as vscode.MarkdownString).value).toContain('`Gemini 4 Hydrogen (Tiered High)`');
         expect((item.tooltip as vscode.MarkdownString).value).not.toContain('`gemini-4-hydrogen-tiered-high`');
 
-        await setLanguage('zh', makeVscodeCtx());
         manager.refreshFromConfig();
-        expect((item.tooltip as vscode.MarkdownString).value).toContain('`Gemini 4 Hydrogen (分级高)`');
+        expect((item.tooltip as vscode.MarkdownString).value).toContain('`Gemini 4 Hydrogen (Tiered High)`');
 
-        await setLanguage('both', makeVscodeCtx());
         manager.refreshFromConfig();
-        expect((item.tooltip as vscode.MarkdownString).value).toContain('`Gemini 4 Hydrogen (Tiered High / 分级高)`');
+        expect((item.tooltip as vscode.MarkdownString).value).toContain('`Gemini 4 Hydrogen (Tiered High)`');
 
         manager.dispose();
     });
@@ -1312,8 +1307,7 @@ describe('[v1.18.4] 2. IDE StatusBarItem, Tooltip Budget & Catalog Model Name Fi
             },
         });
 
-        for (const lang of ['en', 'zh', 'both'] as const) {
-            await setLanguage(lang, makeVscodeCtx());
+        for (const lang of ['en'] as const) {
             manager.update(orchUsage);
 
             const md = (item.tooltip as vscode.MarkdownString).value;

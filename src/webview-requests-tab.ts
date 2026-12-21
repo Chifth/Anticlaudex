@@ -9,7 +9,7 @@ import {
     type CurrencyInput,
 } from './core/currency';
 import type { DisplayIdentity } from './core/display-identity';
-import { getLanguage, tBi } from './i18n-core';
+import { getLanguage, escapeHtml } from './i18n-core';
 import {
     computeMedianNumber,
     esc,
@@ -19,7 +19,6 @@ import {
     richTipAttrs,
     sanitizeDurationMs,
     skeletonBar,
-    tBiHtml,
 } from './webview-helpers';
 
 export const REQUESTS_SAFE_TOK_CAP = 1_000_000_000_000; // 1e12 overflow guard
@@ -96,6 +95,7 @@ export interface RequestLedgerRow {
     readonly cacheCreationTokens?: number | null;
     readonly cacheCreation5mTokens?: number | null;
     readonly cacheCreation1hTokens?: number | null;
+    /** Legacy hint only. A lifetime hint cannot classify the unreported remainder. */
     readonly inferredWriteTtl?: '5m' | '1h';
     readonly cacheTelemetryAvailable?: boolean | null;
     readonly outputTokens?: number | null;
@@ -138,6 +138,7 @@ export interface RequestHistoryTable {
         id: string, model: number, response: number | null, at: number | null,
         input: number, output: number, thinking: number, read: number | null, write: number | null,
         ttft: number | null, stream: number | null, error: boolean | null, retries: number | null, rate?: number | null,
+        write5m?: number | null, write1h?: number | null,
     ][]][];
 }
 
@@ -149,9 +150,9 @@ export interface RequestRowsIsland {
 
 export function requestHistoryNotice(state: RequestRowsIsland['historyState'], live = 0): string | undefined {
     if (!state) { return; }
-    return (state === 'checking' ? tBi('Verifying history…', '正在核验历史…')
-        : tBi('History unavailable. Refresh to retry.', '历史暂不可用，请刷新重试。'))
-        + (live ? tBi(' Live requests only.', '仅显示实时请求。') : '');
+    return (state === 'checking' ? 'Verifying history…'
+        : 'History unavailable. Refresh to retry.')
+        + (live ? ' Live requests only.' : '');
 }
 
 /** Decode on both hosts and the client so SSR, filters and exports see the same rows. */
@@ -162,12 +163,14 @@ export function decodeRequestRows({ rows, history, historyState }: RequestRowsIs
     for (const [display, calls] of history.sessions) {
         const { sessionHandle, workspaceHandle } = display;
         for (const [id, model, response, timestampMs, uncachedInput, outputTokens, thinkingTokens, cacheReadTokens,
-            cacheCreationTokens, ttftSeconds, streamingSeconds, error, retries, rate] of calls) {
+            cacheCreationTokens, ttftSeconds, streamingSeconds, error, retries, rate, five, hour] of calls) {
             result.push({
                 id, callKey: id, source: 'history', display, sessionHandle, sessionId: sessionHandle, workspaceHandle,
                 model: history.models[model], responseModel: response == null ? undefined : history.models[response],
                 timestampMs, uncachedInput, outputTokens, thinkingTokens, cacheReadTokens, cacheCreationTokens,
-                cacheTelemetryAvailable: cacheReadTokens !== null || cacheCreationTokens !== null,
+                ...(five != null && { cacheCreation5mTokens: five }),
+                ...(hour != null && { cacheCreation1hTokens: hour }),
+                cacheTelemetryAvailable: cacheReadTokens != null || cacheCreationTokens != null || five != null || hour != null,
                 ttftSeconds, streamingSeconds, retries: retries ?? undefined,
                 status: error === true ? 'failed' : error === false ? (retries ? 'retried' : 'ok') : undefined,
                 tariff: rate == null || !timestampMs || response == null ? null : history.tariffs?.[rate] ?? null,
@@ -179,7 +182,7 @@ export function decodeRequestRows({ rows, history, historyState }: RequestRowsIs
 }
 
 export function requestSourceLabel(source?: RequestSourceSurface): string {
-    if (source === 'history') { return tBi('Local history', '本机历史'); }
+    if (source === 'history') { return 'Local history'; }
     if (source === 'claude-code') { return 'Claude Code'; }
     if (source === 'codex') { return 'Codex'; }
     return source?.toUpperCase() ?? '';
@@ -187,8 +190,7 @@ export function requestSourceLabel(source?: RequestSourceSurface): string {
 
 export function recordedScope(rows: readonly RequestLedgerRow[]): string {
     return rows.some(r => r.source === 'history')
-        ? tBi('Recorded locally · Includes local history across accounts. Costs are estimates, not charges.',
-            '本机已记录 · 含跨账号本机历史，费用为估算，非实际扣费。') : '';
+        ? 'Recorded locally · Includes local history across accounts. Costs are estimates, not charges.' : '';
 }
 
 export interface RequestFilterState {
@@ -342,18 +344,16 @@ const TOOL_CATEGORY_META: ReadonlyArray<{
     readonly id: RequestToolCategoryId;
     readonly pEn: string;
     readonly tEn: string;
-    readonly pZh: string;
-    readonly tZh: string;
 }> = [
-    { id: 'read', pEn: 'Read Files', tEn: 'read_file', pZh: '读文件', tZh: 'read_file (读取)' },
-    { id: 'exec', pEn: 'Run Commands', tEn: 'run_command', pZh: '跑命令', tZh: 'run_command (命令)' },
-    { id: 'edit', pEn: 'Edit Code', tEn: 'edit_file', pZh: '改代码', tZh: 'edit_file (编辑)' },
-    { id: 'grep', pEn: 'Search Content', tEn: 'grep_search', pZh: '搜内容', tZh: 'grep (内容检索)' },
-    { id: 'write', pEn: 'Write Files', tEn: 'write_file', pZh: '写文件', tZh: 'write_file (写入)' },
-    { id: 'glob', pEn: 'Find Paths', tEn: 'find_by_name', pZh: '找路径', tZh: 'glob / find (路径)' },
-    { id: 'subagent', pEn: 'Helper Tasks', tEn: 'subagent / swarm', pZh: '子任务', tZh: 'subagent (子代理)' },
-    { id: 'mcp', pEn: 'Plugin Tools', tEn: 'MCP tools', pZh: '扩展工具', tZh: 'MCP (外部服务)' },
-    { id: 'other', pEn: 'Other Tools', tEn: 'other', pZh: '其他', tZh: 'other (其他)' },
+    { id: 'read', pEn: 'Read Files', tEn: 'read_file' },
+    { id: 'exec', pEn: 'Run Commands', tEn: 'run_command' },
+    { id: 'edit', pEn: 'Edit Code', tEn: 'edit_file' },
+    { id: 'grep', pEn: 'Search Content', tEn: 'grep_search' },
+    { id: 'write', pEn: 'Write Files', tEn: 'write_file' },
+    { id: 'glob', pEn: 'Find Paths', tEn: 'find_by_name' },
+    { id: 'subagent', pEn: 'Helper Tasks', tEn: 'subagent / swarm' },
+    { id: 'mcp', pEn: 'Plugin Tools', tEn: 'MCP tools' },
+    { id: 'other', pEn: 'Other Tools', tEn: 'other' },
 ];
 
 function safeTok(value: unknown): number {
@@ -366,15 +366,13 @@ function regCopy(
     reg: CopyRegisterMode,
     plainEn: string,
     techEn: string,
-    plainZh: string,
-    techZh: string,
 ): string {
-    return reg === 'technical' ? tBi(techEn, techZh) : tBi(plainEn, plainZh);
+    return reg === 'technical' ? techEn : plainEn;
 }
 
-/** Resolve speed unit strictly honoring `词元/秒` in `zh-CN` plain mode vs `tok/s` in technical/English. */
+/** Resolve speed unit (always 'tok/s' in English-only build). */
 export function formatSpeedUnitLabel(copyRegister: CopyRegisterMode = 'plain'): string {
-    return copyRegister === 'technical' ? 'tok/s' : tBi('tok/s', '词元/秒');
+    return copyRegister === 'technical' ? 'tok/s' : 'tok/s';
 }
 
 export function formatCompactTokens(tokens: number): string {
@@ -434,18 +432,18 @@ export function classifyRequestToolCategory(
     return 'other';
 }
 
+function hasWriteMeasurement(row: RequestLedgerRow): boolean {
+    return row.cacheCreationTokens != null || row.cacheCreation5mTokens != null || row.cacheCreation1hTokens != null;
+}
+
 export function normalizeRequestTokens(row: RequestLedgerRow): NormalizedRequestTokens {
     const inNew = safeTok(row.uncachedInput);
     const cacheRead = safeTok(row.cacheReadTokens);
-    const aggCreate = safeTok(row.cacheCreationTokens);
-    const split5m = safeTok(row.cacheCreation5mTokens);
-    const split1h = safeTok(row.cacheCreation1hTokens);
-    const residualCreate = Math.max(0, aggCreate - split5m - split1h);
+    const w5m = safeTok(row.cacheCreation5mTokens);
+    const w1h = safeTok(row.cacheCreation1hTokens);
     // Unclassified cache creation contributes to volume and reuse. It cannot
     // establish a write tariff or a corresponding uncached list price.
-    const w5m = split5m + (row.inferredWriteTtl === '5m' ? residualCreate : 0);
-    const w1h = split1h + (row.inferredWriteTtl === '1h' ? residualCreate : 0);
-    const totalWrite = split5m + split1h + residualCreate;
+    const totalWrite = Math.max(safeTok(row.cacheCreationTokens), w5m + w1h);
     const outTotal = safeTok(row.outputTokens);
     const thinking = safeTok(row.thinkingTokens);
     const responseOut = Math.max(0, outTotal - thinking);
@@ -603,10 +601,10 @@ export function computeRequestWaterfall(
     const pct = (ms: number | null) => ms && Number.isSafeInteger(timeline) ? ms / timeline * 100 : 0;
 
     const fmtStageMs = (ms: number | null) => ms === null
-        ? tBi('Unavailable', '不可用') : `${(ms / 1000).toFixed(3)}s (${ms.toLocaleString()} ms)`;
+        ? 'Unavailable' : `${(ms / 1000).toFixed(3)}s (${ms.toLocaleString()} ms)`;
 
     const cacheEligible = isRequestCacheEligible(row, nt);
-    const hitStr = cacheEligible ? formatEndpointPreservingPct(nt.cacheRead, nt.totalPrompt, 2)! : tBi('Unreported', '未上报');
+    const hitStr = cacheEligible ? formatEndpointPreservingPct(nt.cacheRead, nt.totalPrompt, 2)! : 'Unreported';
     const costInfo = resolveRequestRowCost(row, options?.tariffs);
     const hasPricePair = costInfo.costWithCacheUsd !== null
         && costInfo.costWithoutCacheUsd !== null
@@ -616,30 +614,30 @@ export function computeRequestWaterfall(
         const diff = costInfo.costWithoutCacheUsd! - costInfo.costWithCacheUsd!;
         if (diff < -1e-12) {
             const pct = (((costInfo.costWithCacheUsd! - costInfo.costWithoutCacheUsd!) / costInfo.costWithoutCacheUsd!) * 100).toFixed(1);
-            cacheFinancialNote = tBi(`Net cache write +${pct}%`, `缓存写入净投入 +${pct}%`);
+            cacheFinancialNote = `Net cache write +${pct}%`;
         } else if (diff > 1e-12) {
             const pct = ((diff / costInfo.costWithoutCacheUsd!) * 100).toFixed(1);
             const savedFmt = formatCurrencyAmount(diff, options?.currency, { mode: diff < 0.1 ? 'call' : 'standard' });
-            cacheFinancialNote = tBi(`Cache saved ${savedFmt} (${pct}%)`, `缓存净省 ${savedFmt} (${pct}%)`);
+            cacheFinancialNote = `Cache saved ${savedFmt} (${pct}%)`;
         }
     }
 
     const stage1Detail = !cacheEligible
-        ? tBi('Cache data unavailable', '缺少缓存记录')
+        ? 'Cache data unavailable'
         : (nt.totalWrite > 0 && nt.cacheRead === 0)
-            ? `${cacheFinancialNote || tBi('Cache write warm-up', '缓存写入预热')} (${formatCompactTokens(nt.totalWrite)})`
-            : `${tBi('Reused', '上文复用')} ${hitStr} (${formatCompactTokens(nt.cacheRead)} / ${tBi('new', '新增')} ${formatCompactTokens(nt.inNew)})${cacheFinancialNote ? ` · ${cacheFinancialNote}` : ''}`;
+            ? `${cacheFinancialNote || 'Cache write warm-up'} (${formatCompactTokens(nt.totalWrite)})`
+            : `${'Reused'} ${hitStr} (${formatCompactTokens(nt.cacheRead)} / ${'new'} ${formatCompactTokens(nt.inNew)})${cacheFinancialNote ? ` · ${cacheFinancialNote}` : ''}`;
 
     const unit = formatSpeedUnitLabel(reg);
     const toolsText = row.source === 'history' ? '—' : privacyMasked
-        ? tBi('[Masked]', '[已打码]')
-        : ((row.toolNames && row.toolNames.length > 0) ? row.toolNames.join(', ') : tBi('None', '无'));
+        ? '[Masked]'
+        : ((row.toolNames && row.toolNames.length > 0) ? row.toolNames.join(', ') : 'None');
 
     let start = 0;
     const stages: WaterfallStageBreakdown[] = ([
         {
             key: 'idle_cache',
-            label: regCopy(reg, 'Pause and cache reuse', 'Idle gap & cache', '请求前停顿与缓存复用', 'Idle gap & cache'),
+            label: regCopy(reg, 'Pause and cache reuse', 'Idle gap & cache'),
             durationMs: idleMs,
             colorCss: !cacheEligible ? 'var(--ed-unknown)' : nt.cacheRead ? 'var(--ed-good)' : 'var(--ed-warn)',
             detailText: stage1Detail,
@@ -647,41 +645,41 @@ export function computeRequestWaterfall(
         },
         {
             key: 'ttft',
-            label: regCopy(reg, 'Wait for first output', 'TTFT', '等待首次输出', 'TTFT (首字延迟)'),
+            label: regCopy(reg, 'Wait for first output', 'TTFT'),
             durationMs: ttftMs,
             colorCss: isSlowWait(ttftMs) ? 'var(--ed-warn)' : 'var(--ed-bar)',
             detailText: ttftMs === null
-                ? tBi('No timing recorded', '缺少计时')
-                : tBi('From sending the request to the first output', '从发出请求到首次输出'),
+                ? 'No timing recorded'
+                : 'From sending the request to the first output',
         },
         {
             key: 'thinking_est',
-            label: regCopy(reg, 'Thinking (est.)', 'Thinking (proportional)', '思考（估算）', 'Thinking（按词元估算）'),
+            label: regCopy(reg, 'Thinking (est.)', 'Thinking (proportional)'),
             durationMs: thinkingMsEst,
             colorCss: 'var(--c3)',
             detailText: thinkingMsEst === null
-                ? tBi('No output timing', '缺少输出时长')
-                : `${nt.thinking.toLocaleString()} ${tBi('thinking tokens (time split by token share)', '个思考词元，按词元占比分摊输出时长')}`,
-            provenanceBadge: tBi('~Est. split', '~比例估算'),
+                ? 'No output timing'
+                : `${nt.thinking.toLocaleString()} ${'thinking tokens (time split by token share)'}`,
+            provenanceBadge: '~Est. split',
             isSolidNode: false,
         },
         {
             key: 'decode_est',
-            label: regCopy(reg, 'Reply (est.)', 'Decode (est.)', '正文输出（估算）', 'Decode（估算）'),
+            label: regCopy(reg, 'Reply (est.)', 'Decode (est.)'),
             durationMs: decodeMsEst,
             colorCss: 'var(--c2)',
             detailText: decodeMsEst === null
-                ? tBi('No output timing', '缺少输出时长')
-                : `${effectiveOutputTotal.toLocaleString()} ${tBi('output tokens', '输出词元')} · ${decodeSpeedTokPerSec !== null ? `${decodeSpeedTokPerSec.toFixed(1)} ${unit}` : '—'}`,
-            provenanceBadge: tBi('~Est. split', '~比例估算'),
+                ? 'No output timing'
+                : `${effectiveOutputTotal.toLocaleString()} ${'output tokens'} · ${decodeSpeedTokPerSec !== null ? `${decodeSpeedTokPerSec.toFixed(1)} ${unit}` : '—'}`,
+            provenanceBadge: '~Est. split',
         },
         {
             key: 'tool_gap_est',
-            label: regCopy(reg, 'Tool gap (est.)', 'Tool gap (est.)', '工具调用间隔（估算）', 'Tool gap（日志估算）'),
+            label: regCopy(reg, 'Tool gap (est.)', 'Tool gap (est.)'),
             durationMs: toolGapMs,
             colorCss: 'var(--c5)',
-            detailText: `${tBi('Tools: ', '调用工具：')}${toolsText}`,
-            provenanceBadge: tBi('~Transcript gap est.', '~本地日志估算'),
+            detailText: `${'Tools: '}${toolsText}`,
+            provenanceBadge: '~Transcript gap est.',
             isSolidNode: false,
         },
     ] as const).map((stage, i) => {
@@ -690,9 +688,9 @@ export function computeRequestWaterfall(
         start += barWidthPct;
         return {
             durationText: !i && isConcurrentOverlap
-                ? regCopy(reg, 'Calls overlap', 'concurrent_overlap', '请求有重叠', '并发重叠') : fmtStageMs(stage.durationMs),
+                ? regCopy(reg, 'Calls overlap', 'concurrent_overlap') : fmtStageMs(stage.durationMs),
             stageIndex: (i + 1) as WaterfallStageBreakdown['stageIndex'], barStartPct, barWidthPct, isSolidNode: true,
-            gapUnavailableReason: null, provenanceBadge: tBi('Exact', '精确'), ...stage,
+            gapUnavailableReason: null, provenanceBadge: 'Exact', ...stage,
         };
     });
 
@@ -726,7 +724,7 @@ function requestTimestamp(row: RequestLedgerRow, nowMs: number): number | null {
 function requestTimeLabel(row: RequestLedgerRow): string {
     if (row.timestampLabel) { return row.timestampLabel; }
     const ts = requestTimestamp(row, 0);
-    if (!ts) { return row.source === 'history' ? tBi('Undated', '时间未知') : '—'; }
+    if (!ts) { return row.source === 'history' ? 'Undated' : '—'; }
     return formatFullDateTime(new Date(ts).toISOString(), { escapeInvalid: false });
 }
 
@@ -777,16 +775,16 @@ function sessionLabel(row: RequestLedgerRow, masked: boolean): string {
     }
     const handle = resolveSessionOpaqueHandle(row);
     const suffix = handle === 's:0' ? '' : ` #${handle.slice(2, 8)}`;
-    return `${getLanguage() === 'zh' ? '会话' : 'Session'}${suffix}`;
+    return `Session${suffix}`;
 }
 
 function workspaceLabel(row: RequestLedgerRow, masked: boolean): string {
     if (row.display?.workspaceLabel) { return row.display.workspaceLabel; }
     const handle = resolveWorkspaceOpaqueHandle(row);
     if (masked && handle !== 'w:0') {
-        return `${tBi('Project', '项目')} #${handle.slice(2, 8)}`;
+        return `${'Project'} #${handle.slice(2, 8)}`;
     }
-    if (!row.workspace || masked) { return tBi('No project', '无项目'); }
+    if (!row.workspace || masked) { return 'No project'; }
     const path = row.workspace.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || row.workspace;
     try { return decodeURIComponent(path); } catch { return path; }
 }
@@ -1093,13 +1091,13 @@ type RequestChartOptions = Pick<RequestsTabRenderOptions,
 
 function metricLabel(metric: RequestMetricMode, reg: CopyRegisterMode = 'plain'): string {
     switch (metric) {
-        case 'tokens': return regCopy(reg, 'Tokens', 'Tokens', '词元', 'Tokens');
-        case 'cost': return tBi('Est. cost', '估算费用');
-        case 'requests': return tBi('Requests', '请求数');
-        case 'speed': return tBi('Speed', '速度');
-        case 'ttft': return regCopy(reg, 'First output', 'TTFT', '首次输出', 'TTFT');
-        case 'ctxDelta': return regCopy(reg, 'Context change (est.)', 'Est. ctx Δ', '上下文变化估算', '上下文 Δ 估算');
-        case 'cache': return tBi('Cache reuse', '缓存复用');
+        case 'tokens': return 'Tokens';
+        case 'cost': return 'Est. cost';
+        case 'requests': return 'Requests';
+        case 'speed': return 'Speed';
+        case 'ttft': return regCopy(reg, 'First output', 'TTFT');
+        case 'ctxDelta': return regCopy(reg, 'Context change (est.)', 'Est. ctx Δ');
+        case 'cache': return 'Cache reuse';
     }
 }
 
@@ -1254,7 +1252,7 @@ function chartSeries(models: readonly string[]): Array<{ name: string; rest: boo
     const grouped = models.length > SERIES.length;
     const names = grouped ? models.slice(0, SERIES.length - 1) : models;
     const series = names.map(name => ({ name, rest: false }));
-    if (grouped) { series.push({ name: tBi('Others', '其他模型'), rest: true }); }
+    if (grouped) { series.push({ name: 'Others', rest: true }); }
     return series;
 }
 
@@ -1275,14 +1273,14 @@ export function buildRequestsChartSvg(
     const empty = (msg: string) => {
         const active = options.bucket;
         return esc(msg) + (active?.selected
-            ? ` <button type="button" aria-pressed="true" data-req-bucket="0" data-req-count="${filtered.length}" data-req-from="${active.fromMs}" data-req-to="${active.toMs}">${tBiHtml('Clear interval', '撤销时段')}</button>` : '');
+            ? ` <button type="button" aria-pressed="true" data-req-bucket="0" data-req-count="${filtered.length}" data-req-from="${active.fromMs}" data-req-to="${active.toMs}">${'Clear interval'}</button>` : '');
     };
     if (!filtered.length) {
-        return empty(options.emptySessionState ? tBi('No activity yet', '暂无请求趋势') : tBi('No matches', '没有匹配的请求'));
+        return empty(options.emptySessionState ? 'No activity yet' : 'No matches');
     }
 
     const buckets = timeBuckets(filtered, W, options);
-    if (!buckets.length) { return empty(tBi('No dated requests', '没有带时间的请求')); }
+    if (!buckets.length) { return empty('No dated requests'); }
     const models = byVolume(filtered);
     const order = options.modelOrder ?? models;
     const series = chartSeries(models);
@@ -1296,13 +1294,13 @@ export function buildRequestsChartSvg(
     }));
     const totals = buckets.map(b => metricValue(b.rows, metric, options.tariffs));
     const values = [...data.flatMap(s => s.values), ...totals].filter((v): v is number => v !== null);
-    if (!values.length) { return empty(tBi('No data for this metric', '该指标暂无数据')); }
+    if (!values.length) { return empty('No data for this metric'); }
     const median = isMedian(metric);
     const money = resolveCurrencyConfig(options.currency);
     const scale = metric === 'cost' ? money.ratePerUsd : 1;
     const rawLo = Math.min(0, ...values) * scale;
     const rawHi = Math.max(0, ...values) * scale;
-    if (!Number.isFinite(rawHi - rawLo)) { return empty(tBi('Out of range', '数值超出范围')); }
+    if (!Number.isFinite(rawHi - rawLo)) { return empty('Out of range'); }
     const rawStep = Math.max(1e-12, (rawHi - rawLo || 1) / (W < 440 ? 2 : 3));
     const power = 10 ** Math.floor(Math.log10(rawStep));
     const nice = ([1, 2, 2.5, 5, 10].find(n => n * power >= rawStep) || 10) * power;
@@ -1411,13 +1409,13 @@ export function buildRequestsChartSvg(
         const detail = data.flatMap((s, j) => bucketRows[i].has(String(j))
             ? [`${s.color.mark} ${s.name} ${metricDisplay(s.values[i], metric, options.currency, true)}`] : []);
         const title = [intervalText(b.from, b.to), metric === 'requests' ? '' : `${label} ${display}${unit}`,
-            tBi(`${count} requests`, `${count} 次请求`), ...detail].filter(Boolean).join(' · ');
+            `${count} requests`, ...detail].filter(Boolean).join(' · ');
         if (i === picked) {
             svg.push(`<path d="M${left + i * step} ${H - 1}h${step}" stroke="var(--ed-selected)" stroke-width="3"/>`);
         }
         svg.push(`<rect class="req-chart-hit" data-req-bucket="${i}" data-req-count="${b.rows.length}" role="button" aria-pressed="${i === picked}" data-action="filterRequestBucket" data-req-from="${b.from}" data-req-to="${b.to}" tabindex="${i === firstPopulated ? '0' : '-1'}" aria-label="${esc(title)}" x="${left + i * step}" y="0" width="${step}" height="${H}" fill="transparent"/>`);
     });
-    return `<svg class="req-chart-svg" viewBox="0 0 ${W} ${H}" data-req-chart-metric="${metric}" data-req-chart-style="${chartStyle}" role="group" aria-label="${esc(tBi('Trend', '趋势') + ' · ' + label)}">${svg.join('')}</svg>`;
+    return `<svg class="req-chart-svg" viewBox="0 0 ${W} ${H}" data-req-chart-metric="${metric}" data-req-chart-style="${chartStyle}" role="group" aria-label="${esc('Trend' + ' · ' + label)}">${svg.join('')}</svg>`;
 }
 
 /**
@@ -1455,8 +1453,8 @@ export function computeVirtualRowsSlice(
  */
 function statusHtml(row: RequestLedgerRow): string {
     const status = requestStatus(row);
-    if (status === 'unknown') { return `<small data-state="unknown">${tBiHtml('Unknown', '未上报')}</small>`; }
-    const name = status === 'failed' ? tBiHtml('Failed', '失败') : status === 'retried' ? tBiHtml('Retry success', '重试后成功') : tBiHtml('Success', '直接成功');
+    if (status === 'unknown') { return `<small data-state="unknown">${'Unknown'}</small>`; }
+    const name = status === 'failed' ? 'Failed' : status === 'retried' ? 'Retry success' : 'Success';
     return `<span class="req-state" data-state="${status}"><i aria-hidden="true"></i>${name}</span>`;
 }
 
@@ -1464,16 +1462,16 @@ function statusHtml(row: RequestLedgerRow): string {
 export function estimateCoverage(priced: number, count: number, language = getLanguage()): string {
     const missing = count - priced;
     const coverage = priced + '/' + count;
-    return tBi(`Estimated ${coverage}`, `已估算 ${coverage}`, ' / ', language)
+    return `Estimated ${coverage}`
         + (missing ? ' · ' + (priced
-            ? tBi(`${missing} unpriced ${missing === 1 ? 'call' : 'calls'} excluded`, `未计入 ${missing} 次未计价请求`, ' / ', language)
-            : tBi('Unknown cost', '费用未知', ' / ', language)) : '');
+            ? `${missing} unpriced ${missing === 1 ? 'call' : 'calls'} excluded`
+            : 'Unknown cost') : '');
 }
 
 function costText(row: RequestLedgerRow, options: RequestsTabRenderOptions): string {
     const cost = resolveRequestRowCost(row, options.tariffs);
-    return cost.reason === 'unpriced' ? tBi('Unpriced', '待设单价')
-        : cost.costWithCacheUsd === null ? tBi('Unknown', '未知')
+    return cost.reason === 'unpriced' ? 'Unpriced'
+        : cost.costWithCacheUsd === null ? 'Unknown'
         : metricDisplay(cost.costWithCacheUsd, 'cost', options.currency);
 }
 
@@ -1500,8 +1498,8 @@ export function renderRequestsVirtualRowsHtml(
     const h = requestRowHeight(options.viewportWidthPx);
     const slice = computeVirtualRowsSlice(filtered.length, options.scrollTopPx ?? 0, h);
     if (!filtered.length) {
-        const message = options.emptySessionState ? options.historyNotice || tBi('No requests recorded yet', '尚无请求记录')
-            : tBi('No requests match these filters', '没有符合筛选条件的请求');
+        const message = options.emptySessionState ? options.historyNotice || 'No requests recorded yet'
+            : 'No requests match these filters';
         const isChecking = Boolean(options.emptySessionState && options.historyNotice && /Verifying|正在核验/.test(options.historyNotice));
         const skelRows = isChecking
             ? Array.from({ length: 4 }, (_, i) =>
@@ -1512,14 +1510,14 @@ export function renderRequestsVirtualRowsHtml(
     const spacer = (pos: string, height: number): string => height > 0
         ? `<tr aria-hidden="true" data-virtual-spacer="${pos}"><td colspan="10" style="height:${height}px"></td></tr>` : '';
     const firstVisible = Math.max(slice.startIdx, Math.min(slice.endIdx - 1, Math.ceil((options.scrollTopPx ?? 0) / h)));
-    const details = tBi('View request details', '查看请求详情');
+    const details = 'View request details';
     let html = spacer('top', slice.topPadPx);
     for (let i = slice.startIdx; i < slice.endIdx; i++) {
         const r = filtered[i];
         const nt = normalizeRequestTokens(r);
         const cache = isRequestCacheEligible(r, nt) ? formatEndpointPreservingPct(nt.cacheRead, nt.totalPrompt, 1) : null;
         const ttft = sanitizeDurationMs(r.ttftSeconds);
-        const ttftText = esc(ttft === null ? tBi('No timing', '缺少计时') : metricDisplay(ttft / 1000, 'ttft'));
+        const ttftText = esc(ttft === null ? 'No timing' : metricDisplay(ttft / 1000, 'ttft'));
         const time = requestTimeLabel(r);
         const parts = /^(\d{4})-(\d\d-\d\d) (\d\d:\d\d:\d\d)/.exec(time);
         const history = r.source === 'history';
@@ -1529,12 +1527,12 @@ export function renderRequestsVirtualRowsHtml(
         const project = history ? historyProject || source : workspaceLabel(r, masked);
         const model = r.responseModel && r.responseModel !== r.model ? r.responseModel : '';
         const active = options.activeWaterfallRowId === r.id;
-        const delta = r.rewound ? tBi('Rewound', '回退') : deltaText(deltaValue(r));
+        const delta = r.rewound ? 'Rewound' : deltaText(deltaValue(r));
         const key = esc(r.id);
         html += `<tr class="req-vrow${active ? ' is-active-drawer-row' : ''}" tabindex="-1" aria-rowindex="${i + 2}" data-interactive-row="1" data-row-idx="${i}" data-call-key="${esc(r.callKey || r.id)}" data-open-wf="${key}" data-session-handle="${esc(resolveSessionOpaqueHandle(r))}" data-workspace-handle="${esc(resolveWorkspaceOpaqueHandle(r))}" style="height:${h}px">`
             + `<td class="rq-time"><span>${esc(parts?.[3] || time)}</span><small>${esc([parts?.[2], !history && source].filter(Boolean).join(' · '))}</small>${historyProject ? `<small>${esc(source)}</small>` : ''}</td>`
             + `<td class="rq-session"><span>${esc(session)}</span><small>${esc(project)}</small></td>`
-            + `<td class="rq-model"><button type="button" tabindex="${i === firstVisible ? 0 : -1}" aria-label="${esc(r.model || '—')} · ${esc(time)} · #${i + 1} · ${esc(details)}" aria-controls="acmPersistentDrawerRoot" data-request-id="${key}">${esc(r.model || '—')}</button><small>${esc(model || (r.isOrchestrator ? tBi('Orchestrator', '调度') : ''))}</small></td>`
+            + `<td class="rq-model"><button type="button" tabindex="${i === firstVisible ? 0 : -1}" aria-label="${esc(r.model || '—')} · ${esc(time)} · #${i + 1} · ${esc(details)}" aria-controls="acmPersistentDrawerRoot" data-request-id="${key}">${esc(r.model || '—')}</button><small>${esc(model || (r.isOrchestrator ? 'Orchestrator' : ''))}</small></td>`
             + `<td class="rq-status">${statusHtml(r)}</td>`
             + `<td class="rq-ttft${isSlowWait(ttft) ? ' req-warn' : ''}" data-ttft="${ttftText}">${ttftText}</td>`
             + `<td class="rq-tokens" data-all="${nt.totalPrompt}" data-uncached="${nt.inNew}"><span data-in-all="1">${formatCompactTokens(nt.totalPrompt)}</span><small>+ ${formatCompactTokens(nt.effectiveOut)}</small></td>`
@@ -1606,8 +1604,8 @@ export function buildRequestsExportCsv(
             escapeCsvCell(convText),
             escapeCsvCell(r.model),
             escapeCsvCell(nt.inNew),
-            escapeCsvCell(r.source === 'history' && r.cacheReadTokens == null ? '' : nt.cacheRead),
-            escapeCsvCell(r.source === 'history' && r.cacheCreationTokens == null ? '' : nt.totalWrite),
+            escapeCsvCell(r.cacheReadTokens == null ? '' : nt.cacheRead),
+            escapeCsvCell(hasWriteMeasurement(r) ? nt.totalWrite : ''),
             escapeCsvCell(nt.effectiveOut),
             escapeCsvCell(ttft !== null ? (ttft / 1000).toFixed(3) : ''),
             escapeCsvCell(stream !== null ? (stream / 1000).toFixed(3) : ''),
@@ -1643,7 +1641,7 @@ export function buildRequestWaterfallDrawerHtml(
     const unit = formatSpeedUnitLabel(reg);
 
     const cacheEligible = isRequestCacheEligible(row, nt);
-    const hitStr = cacheEligible ? formatEndpointPreservingPct(nt.cacheRead, nt.totalPrompt, 2)! : tBi('Unreported', '未上报');
+    const hitStr = cacheEligible ? formatEndpointPreservingPct(nt.cacheRead, nt.totalPrompt, 2)! : 'Unreported';
 
     const activeHeadline = wf.activeCallDurationMs !== null
         ? `${(wf.activeCallDurationMs / 1000).toFixed(3)}s`
@@ -1651,8 +1649,8 @@ export function buildRequestWaterfallDrawerHtml(
     const activeSubline = wf.activeCallDurationMs !== null && wf.ttftMs !== null && wf.totalStreamingMs !== null
         ? `${(wf.ttftMs / 1000).toFixed(3)}s + ${(wf.totalStreamingMs / 1000).toFixed(3)}s (${wf.activeCallDurationMs.toLocaleString()} ms)`
         : (wf.timingProvenance === 'lower_bound'
-            ? tBi('Only part of the call was timed', '仅计入有记录的阶段')
-            : tBi('Timing unavailable', '计时不可用'));
+            ? 'Only part of the call was timed'
+            : 'Timing unavailable');
 
     const history = row.source === 'history';
     const session = sessionLabel(row, privacyMasked || history);
@@ -1660,8 +1658,8 @@ export function buildRequestWaterfallDrawerHtml(
     const sessionHandle = resolveSessionOpaqueHandle(row);
     const key = esc(row.id);
     const meta = [requestTimeLabel(row), requestSourceLabel(row.source), project].filter(Boolean).map(esc).join(' · ');
-    const metric = (en: string, zh: string, value: string) =>
-        `<div><dt>${tBiHtml(en, zh)}</dt><dd>${esc(value)}</dd></div>`;
+    const metric = (en: string, value: string) =>
+        `<div><dt>${escapeHtml(en)}</dt><dd>${esc(value)}</dd></div>`;
     const action = (id: string, label: string) =>
         `<button type="button" data-req-copy="${id}">${esc(label)}</button>`;
     const stages = wf.stages.map(st => {
@@ -1673,39 +1671,39 @@ export function buildRequestWaterfallDrawerHtml(
             + `<div class="wf-stage-track" data-wf-track="1" data-wf-width="${width.toFixed(1)}">${fill}</div>`
             + `<div class="wf-stage-detail">${esc(st.detailText)}</div></div>`;
     }).join('');
-    const retry = row.retries && row.retries > 0 ? tBi(`${row.retries} retries`, `重试 ${row.retries} 次`) : '';
+    const retry = row.retries && row.retries > 0 ? `${row.retries} retries` : '';
     const error = row.errorCode && /^[A-Za-z0-9_:.-]{1,48}$/.test(row.errorCode) ? row.errorCode : '';
     const facts = [retry, error,
-        isSlowWait(wf.ttftMs) ? slowLabel() : '', cacheEligible && !nt.cacheRead ? tBi('Cache miss', '缓存未命中') : '', row.compacted ? tBi('Compacted', '已压缩') : '', row.rewound ? tBi('Rewound', '已回退') : ''].filter(Boolean);
+        isSlowWait(wf.ttftMs) ? slowLabel() : '', cacheEligible && !nt.cacheRead ? 'Cache miss' : '', row.compacted ? 'Compacted' : '', row.rewound ? 'Rewound' : ''].filter(Boolean);
     const showSession = sessionHandle !== 's:0' || (!history && !privacyMasked && Boolean(row.sessionId));
     return `<div class="req-waterfall-drawer" data-drawer-kind="waterfall" data-req-id="${key}" data-timing-provenance="${wf.timingProvenance}">`
-        + `<div class="wf-actions"><button type="button" data-action="closePersistentDrawer">← ${tBiHtml('Requests', '返回请求')}</button>`
-        + action('id', tBi('Copy ID', '复制编号')) + action('row', tBi('Copy row', '复制此行'))
+        + `<div class="wf-actions"><button type="button" data-action="closePersistentDrawer">← ${'Requests'}</button>`
+        + action('id', 'Copy ID') + action('row', 'Copy row')
         + `<span id="reqDrawerFeedback" role="status"></span></div>`
         + `<header><div class="wf-actions">${statusHtml(row)} ${facts.map(esc).join(' · ')}</div>`
         + `<h3>${esc(session)}</h3><small>${meta}</small><small class="wf-id">${key}</small>`
-        + `<div>${tBiHtml('Requested', '请求模型')} · ${esc(row.model)}</div>`
-        + (row.responseModel && row.responseModel !== row.model ? `<div>${tBiHtml('Actual', '实际模型')} · ${esc(row.responseModel)}</div>` : '')
+        + `<div>${'Requested'} · ${esc(row.model)}</div>`
+        + (row.responseModel && row.responseModel !== row.model ? `<div>${'Actual'} · ${esc(row.responseModel)}</div>` : '')
         + `</header><dl class="wf-stats">`
-        + metric('First output', '等待首次输出', wf.ttftMs === null ? tBi('No timing', '缺少计时') : metricDisplay(wf.ttftMs / 1000, 'ttft'))
-        + metric('Active time', '请求耗时', activeHeadline)
-        + metric('Est. cost (1×)', '估算费用 (1×)', costText(row, options ?? {}))
-        + metric('Tokens', '词元总量', nt.hasAnyEvidence ? nt.wholeTokens.toLocaleString() : '—')
-        + metric('Cache reuse', '缓存复用', hitStr)
-        + metric('Speed', '生成速度', wf.decodeSpeedTokPerSec === null ? '—' : `${wf.decodeSpeedTokPerSec.toFixed(1)} ${unit}`)
+        + metric('First output', wf.ttftMs === null ? 'No timing' : metricDisplay(wf.ttftMs / 1000, 'ttft'))
+        + metric('Active time', activeHeadline)
+        + metric('Est. cost (1×)', costText(row, options ?? {}))
+        + metric('Tokens', nt.hasAnyEvidence ? nt.wholeTokens.toLocaleString() : '—')
+        + metric('Cache reuse', hitStr)
+        + metric('Speed', wf.decodeSpeedTokPerSec === null ? '—' : `${wf.decodeSpeedTokPerSec.toFixed(1)} ${unit}`)
         + `</dl><div class="wf-actions">`
-        + `<button type="button" id="wfJumpCtxBtn" aria-controls="reqTokenDetail" aria-expanded="false">${tBiHtml('Token breakdown', '词元明细')} ▾</button>`
-        + `<button type="button" id="wfJumpTurnKBtn" data-action="openSessionTurn" data-request-id="${key}" data-session-handle="${esc(sessionHandle)}"${!history && !privacyMasked && row.sessionId ? ` data-cascade-id="${esc(row.sessionId)}"` : ''}${showSession ? '' : ' disabled'}>${tBiHtml('Open session', '打开所属会话')} →</button></div>`
+        + `<button type="button" id="wfJumpCtxBtn" aria-controls="reqTokenDetail" aria-expanded="false">${'Token breakdown'} ▾</button>`
+        + `<button type="button" id="wfJumpTurnKBtn" data-action="openSessionTurn" data-request-id="${key}" data-session-handle="${esc(sessionHandle)}"${!history && !privacyMasked && row.sessionId ? ` data-cascade-id="${esc(row.sessionId)}"` : ''}${showSession ? '' : ' disabled'}>${'Open session'} →</button></div>`
         + `<dl class="wf-stats" id="reqTokenDetail" hidden>`
-        + metric('Total input', '总输入', nt.totalPrompt.toLocaleString())
-        + metric('Output incl. thinking', '输出（含思考）', nt.effectiveOut.toLocaleString())
-        + metric('New input', '新输入', nt.inNew.toLocaleString())
-        + metric('Thinking', '思考', nt.thinking.toLocaleString())
-        + metric('Cache read', '缓存读取', cacheEligible ? nt.cacheRead.toLocaleString() : '—')
-        + metric('Cache write', '缓存写入', cacheEligible ? nt.totalWrite.toLocaleString() : '—')
+        + metric('Total input', nt.totalPrompt.toLocaleString())
+        + metric('Output incl. thinking', nt.effectiveOut.toLocaleString())
+        + metric('New input', nt.inNew.toLocaleString())
+        + metric('Thinking', nt.thinking.toLocaleString())
+        + metric('Cache read', row.cacheReadTokens != null ? nt.cacheRead.toLocaleString() : '—')
+        + metric('Cache write', hasWriteMeasurement(row) ? nt.totalWrite.toLocaleString() : '—')
         + (typeof row.contextTokensUsed === 'number' && Number.isFinite(row.contextTokensUsed) && row.contextTokensUsed >= 0
-            ? metric('Context at request (estimated)', '请求时上下文（估算）', `≈${row.contextTokensUsed.toLocaleString()}`) : '')
-        + metric('Context change (estimated)', '上下文变化（估算）', metricDisplay(deltaValue(row), 'ctxDelta', undefined, true))
+            ? metric('Context at request (estimated)', `≈${row.contextTokensUsed.toLocaleString()}`) : '')
+        + metric('Context change (estimated)', metricDisplay(deltaValue(row), 'ctxDelta', undefined, true))
         + `</dl><div class="wf-caption">${esc(activeSubline)}</div><div class="wf-stages-list">${stages}</div></div>`;
 }
 
@@ -1722,15 +1720,15 @@ function rankLabel(
     key: string, dim: RequestLeaderboardDimension, row: RequestLedgerRow | undefined, options: RequestsTabRenderOptions,
 ): string {
     if (!row && options.historyNotice && dim !== 'tool') {
-        return dim === 'agent' ? tBi('Session', '会话') : dim === 'workspace' ? tBi('Project', '项目') : tBi('Model', '模型');
+        return dim === 'agent' ? 'Session' : dim === 'workspace' ? 'Project' : 'Model';
     }
     if (dim === 'model') { return key; }
     if (dim === 'tool') {
-        if (key === 'none') { return tBi('No tool recorded', '无工具记录'); }
+        if (key === 'none') { return 'No tool recorded'; }
         const meta = TOOL_CATEGORY_META.find(tool => tool.id === key) ?? TOOL_CATEGORY_META.at(-1)!;
-        return regCopy(options.copyRegister ?? 'plain', meta.pEn, meta.tEn, meta.pZh, meta.tZh);
+        return regCopy(options.copyRegister ?? 'plain', meta.pEn, meta.tEn);
     }
-    if (!row) { return tBi('Unavailable', '已不在记录中'); }
+    if (!row) { return 'Unavailable'; }
     return dim === 'workspace' ? workspaceLabel(row, !!options.privacyMasked) : sessionLabel(row, !!options.privacyMasked);
 }
 
@@ -1760,53 +1758,53 @@ export function buildRequestsLeaderboardHtml(
     })).sort((a, b) => (b.val ?? -Infinity) - (a.val ?? -Infinity) || a.label.localeCompare(b.label)).slice(0, 7);
     const max = Math.max(...ranked.map(x => Math.abs(x.val ?? 0))) || 1;
     const dims = ([
-        ['model', tBi('Model', '模型')], ['agent', tBi('Session', '会话')],
-        ['workspace', tBi('Project', '项目')], ['tool', tBi('Tool', '工具')],
+        ['model', 'Model'], ['agent', 'Session'],
+        ['workspace', 'Project'], ['tool', 'Tool'],
     ] as const).map(([id, text]) =>
         `<button type="button" data-lb-dim="${id}" aria-pressed="${id === dim}">${esc(text)}</button>`).join('');
     const list = ranked.map(({ label, key, count, val }, idx) => {
         const pal = dim === 'model' ? modelColor(key, models, options.usePatterns) : SERIES[idx];
         const str = metricDisplay(val, metric, options.currency);
         const tip = richTipAttrs({ key: `req-rank-${dim}-${idx}`, title: label, body:
-            `${tBi(`${count} requests`, `${count} 次请求`)} · ${metricLabel(metric)} ${str}` });
+            `${`${count} requests`} · ${metricLabel(metric)} ${str}` });
         return `<button type="button" data-action="filterRequestRank" data-lb-pick="${esc(key)}" aria-pressed="${selected === key}" class="req-lb-item"${tip}>`
             + `<span data-lb-lbl>${esc(label)}</span><strong data-lb-val>${esc(str)}</strong>`
             + `<span class="req-lb-track"><i data-lb-bar style="width:${100 * Math.abs(val ?? 0) / max}%;background:${pal.stroke}"></i></span></button>`;
     }).join('');
-    return `<aside class="req-leaderboard" id="reqLeaderboardHost" style="max-width:272px" aria-label="${esc(tBi('Top 7', '前 7 名'))}">`
-        + `<div class="rq-seg" role="group" aria-label="${esc(tBi('Rank by', '排行维度'))}">${dims}</div>`
-        + `<div class="req-lb-list" data-scroll-key="req-leaders">${list || `<span class="req-muted">${tBiHtml('No matches', '暂无排行')}</span>`}</div></aside>`;
+    return `<aside class="req-leaderboard" id="reqLeaderboardHost" style="max-width:272px" aria-label="${esc('Top 7')}">`
+        + `<div class="rq-seg" role="group" aria-label="${esc('Rank by')}">${dims}</div>`
+        + `<div class="req-lb-list" data-scroll-key="req-leaders">${list || `<span class="req-muted">${'No matches'}</span>`}</div></aside>`;
 }
 
 function statuses() {
     return [
-        ['all', tBi('All', '全部')], ['ok', tBi('Success', '直接成功')], ['failed', tBi('Failed', '失败')], ['retried', tBi('Retry success', '重试后成功')],
-        ['anomaly', tBi('Combined', '组合筛选')], ['miss', tBi('Cache miss', '缓存未命中')],
-        ['slow', slowLabel()], ['retry', tBi('Failed or retried', '重试或失败')],
-        ['compact', tBi('Compacted', '已压缩')],
+        ['all', 'All'], ['ok', 'Success'], ['failed', 'Failed'], ['retried', 'Retry success'],
+        ['anomaly', 'Combined'], ['miss', 'Cache miss'],
+        ['slow', slowLabel()], ['retry', 'Failed or retried'],
+        ['compact', 'Compacted'],
     ] as const;
 }
 
 function times() {
     return [
-        ['all', tBi('All time', '全部时间')], ['1h', tBi('Last hour', '近 1 小时')], ['today', tBi('Today', '今天')],
-        ['24h', tBi('Last 24 hours', '近 24 小时')], ['7d', tBi('Last 7 days', '近 7 天')],
-        ['30d', tBi('Last 30 days', '近 30 天')], ['90d', tBi('Last 90 days', '近 90 天')],
-        ['custom', tBi('Custom dates', '自选日期')],
+        ['all', 'All time'], ['1h', 'Last hour'], ['today', 'Today'],
+        ['24h', 'Last 24 hours'], ['7d', 'Last 7 days'],
+        ['30d', 'Last 30 days'], ['90d', 'Last 90 days'],
+        ['custom', 'Custom dates'],
     ] as const;
 }
 
 function columns(reg: CopyRegisterMode = 'plain') {
     return [
-        ['time', tBi('Time', '时间')], ['session', tBi('Session', '会话 / 项目')], ['model', tBi('Model', '请求模型')],
-        ['status', tBi('Result', '结果')], ['ttft', metricLabel('ttft', reg)], ['tokens', tBi('In + out', '输入 + 输出')],
-        ['cache', tBi('Reuse', '复用率')], ['speed', formatSpeedUnitLabel(reg)],
+        ['time', 'Time'], ['session', 'Session'], ['model', 'Model'],
+        ['status', 'Result'], ['ttft', metricLabel('ttft', reg)], ['tokens', 'In + out'],
+        ['cache', 'Reuse'], ['speed', formatSpeedUnitLabel(reg)],
         ['delta', metricLabel('ctxDelta', reg)], ['cost', metricLabel('cost')],
     ] as const;
 }
 
 function slowLabel(): string {
-    return tBi('First output after 4s', '首次输出等待超过 4 秒');
+    return 'First output after 4s';
 }
 
 function period(f: RequestFilterState): string {
@@ -1831,14 +1829,14 @@ export function requestFilterChoices(allRows: readonly RequestLedgerRow[], optio
     const f = options.filter ?? {};
     const result: Record<string, string> = {
         reqTimeRange: timeChoices(f),
-        reqSourceFilter: choices([['all', tBi('All sources', '全部来源')], ...[...new Set(allRows.map(x => x.source))]
+        reqSourceFilter: choices([['all', 'All sources'], ...[...new Set(allRows.map(x => x.source))]
             .filter((s): s is RequestSourceSurface => !!s).sort().map(s => [s, requestSourceLabel(s)] as const)], f.sourceFilter),
         reqSortSelect: choices(columns(options.copyRegister), f.sortCol),
     };
     const fields = [
-        ['model', 'reqModelFilter', tBi('All models', '全部模型')],
-        ['agent', 'reqSessionFilter', tBi('All sessions', '全部会话')],
-        ['workspace', 'reqWorkspaceFilter', tBi('All projects', '全部项目')],
+        ['model', 'reqModelFilter', 'All models'],
+        ['agent', 'reqSessionFilter', 'All sessions'],
+        ['workspace', 'reqWorkspaceFilter', 'All projects'],
     ] as const;
     for (const [dim, id, heading] of fields) {
         const selected = f.lentFilter?.dim === dim ? f.lentFilter.value : f[dimField[dim]];
@@ -1848,7 +1846,7 @@ export function requestFilterChoices(allRows: readonly RequestLedgerRow[], optio
             if (!labels.has(key)) { labels.set(key, rankLabel(key, dim, r, options)); }
         }
         if (selected && selected !== 'all' && !labels.has(selected)) {
-            labels.set(selected, options.historyNotice ? rankLabel(selected, dim, undefined, options) : tBi('Unavailable', '已不在记录中'));
+            labels.set(selected, options.historyNotice ? rankLabel(selected, dim, undefined, options) : 'Unavailable');
         }
         result[id] = choices([['all', heading], ...[...labels].sort((a, b) => a[1].localeCompare(b[1]))], selected);
     }
@@ -1860,7 +1858,7 @@ function appliedFilters(rows: readonly RequestLedgerRow[], opts: RequestsTabRend
     const items: string[] = [];
     const chip = (key: keyof RequestFilterState, label: string) => {
         const id = key === 'lentFilter' ? ' id="clearLentFilterBtn"' : '';
-        items.push(`<button type="button"${id} data-req-clear="${key}" aria-label="${esc(tBi('Clear', '移除') + ' ' + label)}"><span>${esc(label)}</span> ×</button>`);
+        items.push(`<button type="button"${id} data-req-clear="${key}" aria-label="${esc('Clear' + ' ' + label)}"><span>${esc(label)}</span> ×</button>`);
     };
     if (f.timeRange && f.timeRange !== 'all') { chip('timeRange', period({ ...f, bucket: null })); }
     if (f.bucket) { chip('bucket', intervalText(f.bucket.fromMs, f.bucket.toMs)); }
@@ -1907,46 +1905,45 @@ function requestKpis(
     const missing = count - pricedCount;
     const n = pricedCount.toLocaleString(), m = missing.toLocaleString();
     const coverage = !pricedCount || technical ? estimateCoverage(pricedCount, count)
-        : tBi(`${n} priced`, `按 ${n} 次估算`) + (missing ? tBi(` · ${m} unpriced`, `，另 ${m} 次缺少计价依据`) : '');
-    const spend = pricedSpendUsd === null ? (unpricedCount ? tBi('Unpriced', '待设单价') : '—')
+        : `${n} priced` + (missing ? ` · ${m} unpriced` : '');
+    const spend = pricedSpendUsd === null ? (unpricedCount ? 'Unpriced' : '—')
         : formatCurrencyAmount(pricedSpendUsd, options.currency) + (technical && missing ? '+' : '');
     const hints: Record<RequestMetricMode, string> = {
-        tokens: tBi('Input includes cache reads and writes. Output includes thinking.', '输入含缓存读写，输出含思考词元。'),
-        requests: tBi('Matching / recorded', '符合筛选 / 已记录') + ' · ' + requestCountText(count, sum.totalAvailableCount, options.historyNotice),
-        cost: tBi('Estimates use known rates and usage. Cache writes without a known lifetime are excluded.',
-            '仅按已知用量和单价估算。缓存写入的有效期不明时，估算不含写入费。'),
-        cache: tBi('Reused / measured input. Trend uses the per-call median.', '复用词元占有缓存记录的输入的比例。趋势按请求取中位数。'),
-        speed: tBi('Median for streams ≥300 ms and ≥20 tokens.', '输出至少 300 毫秒且不少于 20 个词元的请求，取速度中位数。'),
-        ttft: tBi('Median wait for first output. Slow requests can succeed.', '等待首次输出的时长中位数。等待较久的请求也可能成功。'),
-        ctxDelta: tBi('Median change in estimated session context use.', '同一会话上下文用量估算值的变化中位数。'),
+        tokens: 'Input includes cache reads and writes. Output includes thinking.',
+        requests: 'Matching / recorded' + ' · ' + requestCountText(count, sum.totalAvailableCount, options.historyNotice),
+        cost: 'Estimates use known rates and usage. Cache writes without a known lifetime are excluded.',
+        cache: 'Reused / measured input. Trend uses the per-call median.',
+        speed: 'Median for streams ≥300 ms and ≥20 tokens.',
+        ttft: 'Median wait for first output. Slow requests can succeed.',
+        ctxDelta: 'Median change in estimated session context use.',
     };
     const kpi = (key: RequestMetricMode, field: string, value: string, detail = '', label = metricLabel(key, options.copyRegister)) =>
-        `<button type="button" class="req-kpi" data-action="selectRequestMetric" data-req-m="${key}" aria-pressed="${(options.metric ?? 'tokens') === key}"${richTipAttrs({ key: `req-kpi-${key}`, title: label, body: hints[key], meta: tBi('Show trend and ranking', '切换趋势和排行') + (key === 'cost' ? ' · ' + hints.requests : '') })}>`
+        `<button type="button" class="req-kpi" data-action="selectRequestMetric" data-req-m="${key}" aria-pressed="${(options.metric ?? 'tokens') === key}"${richTipAttrs({ key: `req-kpi-${key}`, title: label, body: hints[key], meta: 'Show trend and ranking' + (key === 'cost' ? ' · ' + hints.requests : '') })}>`
         + `<span>${esc(label)}</span> <strong data-req-kpi-${field}>${esc(value)}</strong> <small>${esc(detail)}</small></button>`;
-    const timed = (n: number) => tBi(`${n.toLocaleString()} timed`, `计时 ${n.toLocaleString()} 次`);
-    const reqTotal = kpi('requests', 'cnt', count.toLocaleString(), tBi(count === 1 ? 'request' : 'requests', '次请求'), period(f));
+    const timed = (n: number) => `${n.toLocaleString()} timed`;
+    const reqTotal = kpi('requests', 'cnt', count.toLocaleString(), count === 1 ? 'request' : 'requests', period(f));
     const cost = '<div class="req-price">' + kpi('cost', 'spend', !count && options.historyNotice ? '—' : spend, count ? coverage : '',
         metricLabel('cost') + ' · ' + resolveCurrencyConfig(options.currency).preset.code)
         + (sum.priceableUnpricedModels.length
-            ? `<button type="button" data-req-cta="set_price" data-switch-tab="pricing">${tBiHtml('Set prices', '设置单价')} →</button>` : '') + '</div>';
-    const reqMetricsLabel = esc(missing ? tBi(`Metrics · ${n}/${count} priced`, `指标与费用 · 已估算 ${n}/${count}`) : tBi('Metrics & cost', '指标与费用'));
+            ? `<button type="button" data-req-cta="set_price" data-switch-tab="pricing">${'Set prices'} →</button>` : '') + '</div>';
+    const reqMetricsLabel = esc(missing ? `Metrics · ${n}/${count} priced` : 'Metrics & cost');
     const slotActivityKpis = !count ? cost : `<button type="button" data-req-f="slow" aria-pressed="${f.statusFilter === 'slow'}">${esc(slowLabel())} <b>${ttftCount ? slowCount.toLocaleString() : '—'}</b></button>`
-        + kpi('ttft', 'ttft', metricDisplay(sum.medTtftSec, 'ttft'), ttftCount ? timed(ttftCount) : tBi('No timings', '缺少计时'),
-            technical ? tBi('Median TTFT', 'TTFT 中位数') : tBi('Typical wait', '通常等待'))
+        + kpi('ttft', 'ttft', metricDisplay(sum.medTtftSec, 'ttft'), ttftCount ? timed(ttftCount) : 'No timings',
+            technical ? 'Median TTFT' : 'Typical wait')
         + cost
         + `<div class="req-metrics">`
         + kpi('tokens', 'vol', formatCompactTokens(sum.totalTok),
-            `${formatCompactTokens(sum.totalTok - sum.outTok)} ${tBi('in', '输入')} · ${formatCompactTokens(sum.outTok)} ${tBi('out', '输出')}`)
-        + kpi('cache', 'reuse', sum.reuseDisplay, tBi(`${formatCompactTokens(sum.cacheReadTok)} read`, `读取 ${formatCompactTokens(sum.cacheReadTok)}`))
+            `${formatCompactTokens(sum.totalTok - sum.outTok)} ${'in'} · ${formatCompactTokens(sum.outTok)} ${'out'}`)
+        + kpi('cache', 'reuse', sum.reuseDisplay, `${formatCompactTokens(sum.cacheReadTok)} read`)
         + kpi('speed', 'speed', metricDisplay(sum.medSpeed, 'speed'), timed(speedSampleCount), formatSpeedUnitLabel(options.copyRegister))
-        + kpi('ctxDelta', 'delta', metricDisplay(metricValue(rows, 'ctxDelta'), 'ctxDelta'), technical ? tBi('Median', '中位数') : '') + '</div>';
+        + kpi('ctxDelta', 'delta', metricDisplay(metricValue(rows, 'ctxDelta'), 'ctxDelta'), technical ? 'Median' : '') + '</div>';
     return { reqTotal, slotActivityKpis, reqMetricsLabel };
 }
 
 function breakdown(sum: FilteredRequestsSummary, options: RequestsTabRenderOptions): string {
     const tok = [
-        [tBi('New input', '新输入'), sum.inNewTok], [tBi('Cache read', '缓存读取'), sum.cacheReadTok],
-        [tBi('Cache write', '缓存写入'), sum.cacheWriteTok], [tBi('Output', '输出'), sum.outTok],
+        ['New input', sum.inNewTok], ['Cache read', sum.cacheReadTok],
+        ['Cache write', sum.cacheWriteTok], ['Output', sum.outTok],
     ] as const;
     const input = tok.map(([name, value], i) => {
         const pct = sum.totalTok ? value / sum.totalTok * 100 : 0;
@@ -1956,14 +1953,14 @@ function breakdown(sum: FilteredRequestsSummary, options: RequestsTabRenderOptio
     let payload = '';
     if (shares?.length && sum.count && sum.count === sum.totalAvailableCount) {
         const labels = {
-            tool_results: tBi('Tool results', '工具结果'), chat: tBi('History', '会话历史'),
-            skills: tBi('Skills', '技能'), rules: tBi('Rules', '规则'), thinking: tBi('Thinking', '思考'),
+            tool_results: 'Tool results', chat: 'History',
+            skills: 'Skills', rules: 'Rules', thinking: 'Thinking',
         };
         payload = shares.map(({ key, pct }) => `${esc(labels[key])} ${pct}%`).join(' · ');
     }
     const savings = sum.netSavePct === null ? '' : sum.netSavePct >= 0
-        ? tBi(`Net saved ${sum.netSavePct.toFixed(1)}%`, `按费率净省 ${sum.netSavePct.toFixed(1)}%`)
-        : tBi(`Net extra cost ${(-sum.netSavePct).toFixed(1)}%`, `净增加费用 ${(-sum.netSavePct).toFixed(1)}%`);
+        ? `Net saved ${sum.netSavePct.toFixed(1)}%`
+        : `Net extra cost ${(-sum.netSavePct).toFixed(1)}%`;
     return `<div class="req-token-grid">${input}</div>${esc([payload, savings].filter(Boolean).join(' · '))}`;
 }
 
@@ -1972,7 +1969,7 @@ function buildHeadingRow(f: RequestFilterState, reg?: CopyRegisterMode): string 
         const active = (f.sortCol ?? 'time') === id;
         const dir = f.sortDir ?? 'desc';
         const sort = active ? ` aria-sort="${dir === 'asc' ? 'ascending' : 'descending'}"` : '';
-        const heading = getLanguage() === 'both' ? esc(label).replace(' / ', '<br>') : esc(label);
+        const heading = esc(label);
         return `<th class="rq-${id}" scope="col"${sort}><button type="button" data-req-sort="${id}">${heading}<span aria-hidden="true">${active ? dir === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>`;
     }).join('')}</tr>`;
 }
@@ -2002,24 +1999,24 @@ export function buildRequestPanels(
     const showChart = dated.length > 0;
     opts = { ...opts, modelOrder: byVolume(all) };
     const metricName = metricLabel(metric, opts.copyRegister);
-    const meta = [getLanguage() === 'both' ? metricName : tBi(`${metricName} trend`, `${metricName}趋势`)];
-    if (isMedian(metric)) { meta.push(tBi('Interval median', '分段中位数')); }
+    const meta = [`${metricName} trend`];
+    if (isMedian(metric)) { meta.push('Interval median'); }
     if (isMedian(metric) && showChart) {
         const n = dated.filter(r => metricSample(r, metric) !== null).length;
-        meta.push(tBi(`${n} samples`, `${n} 个样本`));
+        meta.push(`${n} samples`);
     }
-    if (metric === 'cost') { meta.push(tBi('Priced only', '仅已定价')); }
+    if (metric === 'cost') { meta.push('Priced only'); }
     const status = sum.count ? statusButtons(f, sum, 'results') : '';
     const calls = sum.count - sum.orchCount;
     const groups = sum.orchGroups.map(g =>
         `<button type="button" data-orch-model="${esc(g.model)}">${esc(g.model)} · ${g.count} · ${formatCompactTokens(g.tok)}</button>`).join('');
     const history = rows.filter(r => r.source === 'history').length;
-    const note = [opts.historyNotice || (history ? tBi('Local history across accounts', '跨账号本机历史') + ' ' + history.toLocaleString()
-        + tBi(' · Estimates only', ' 次 · 费用为估算值') : ''),
-        sum.unknownCount ? tBi(`${sum.unknownCount} unknown results`, `${sum.unknownCount} 次结果未上报`) : ''].filter(Boolean).join(' · ');
-    const chartScope = [f.bucket?.selected ? tBi('Before interval filter', '筛选时段前') : '',
-        tBi(`${dated.length.toLocaleString()} dated`, `时间已知 ${dated.length.toLocaleString()} 次`),
-        unknown ? tBi(`${unknown.toLocaleString()} undated, excluded from chart`, `${unknown.toLocaleString()} 次时间未知，未入图`) : ''].filter(Boolean);
+    const note = [opts.historyNotice || (history ? 'Local history across accounts' + ' ' + history.toLocaleString()
+        + ' · Estimates only' : ''),
+        sum.unknownCount ? `${sum.unknownCount} unknown results` : ''].filter(Boolean).join(' · ');
+    const chartScope = [f.bucket?.selected ? 'Before interval filter' : '',
+        `${dated.length.toLocaleString()} dated`,
+        unknown ? `${unknown.toLocaleString()} undated, excluded from chart` : ''].filter(Boolean);
     return {
         reqTimeRange: timeChoices(f),
         reqScope: esc(note),
@@ -2033,10 +2030,10 @@ export function buildRequestPanels(
         reqStatusOptions: statusButtons(f, sum, 'main'),
         reqExtraStatus: !all.length ? '' : statusButtons(f, sum, 'more'),
         reqSummaryStatus: status,
-        reqHistoryRetry: !all.length || opts.historyNotice ? `<button type="button" id="reqRestoreBtn">${tBiHtml('Refresh', '刷新')}</button>` : '',
+        reqHistoryRetry: !all.length || opts.historyNotice ? `<button type="button" id="reqRestoreBtn">${'Refresh'}</button>` : '',
         reqThead: buildHeadingRow(f, opts.copyRegister),
         reqPayloadSlot: breakdown(sum, opts),
-        reqOrchSplitSlot: `${esc(tBi(`Other calls ${calls} · Orchestrator ${sum.orchCount}`, `其他请求 ${calls} 次 · 后台调度 ${sum.orchCount} 次`))} ${groups}`,
+        reqOrchSplitSlot: `${esc(`Other calls ${calls} · Orchestrator ${sum.orchCount}`)} ${groups}`,
         reqOrchCount: String(sum.orchCount),
     };
 }
@@ -2067,11 +2064,10 @@ export function buildRequestsTabContent(
     const virtual = renderRequestsVirtualRowsHtml(filtered, opts);
     const disabled = filtered.length && !opts.historyNotice ? '' : ' disabled';
     const asc = f.sortDir === 'asc';
-    const label = tBi('Request details', '请求明细');
+    const label = 'Request details';
     const help = richTipAttrs({
         key: 'req-waterfall-help', title: label, pin: true,
-        body: tBi('Select a row for timing, usage and status. Use ↑ ↓ to navigate, Enter to inspect, Esc to return.',
-            '点击一行查看耗时、用量和状态。用 ↑ ↓ 移动，回车查看，Esc 返回。'),
+        body: 'Select a row for timing, usage and status. Use ↑ ↓ to navigate, Enter to inspect, Esc to return.',
     });
     const init = {
         metric: opts.metric, chartStyle: opts.chartStyle, leaderDim: opts.leaderDim,
@@ -2079,7 +2075,7 @@ export function buildRequestsTabContent(
     };
     return `<section class="req-tab-root" data-requests-tab="v2" data-req-state="${esc(JSON.stringify(init))}" data-req-lang="${getLanguage()}">`
         + `<div class="req-tags"><div id="reqFilterChipsSlot">${panels.reqFilterChipsSlot}</div>`
-        + `<button type="button" id="reqResetFiltersBtn" data-req-reset${panels.reqFilterChipsSlot ? '' : ' hidden'}>${tBiHtml('Clear all', '清空筛选')}</button></div>`
+        + `<button type="button" id="reqResetFiltersBtn" data-req-reset${panels.reqFilterChipsSlot ? '' : ' hidden'}>${'Clear all'}</button></div>`
         + `<div id="slot-activity" tabindex="-1" data-req-kpi-slot="true" class="req-kpi-grid">`
         + `<div id="reqTotal">${panels.reqTotal}</div><div id="reqSummaryStatus">${panels.reqSummaryStatus}</div>`
         + `<div class="req-history"><span id="reqScope" role="status" data-req-scope>${panels.reqScope}</span><span id="reqHistoryRetry">${panels.reqHistoryRetry}</span><button type="button" id="reqToList">${esc(label)} ↓</button></div>`
@@ -2087,39 +2083,38 @@ export function buildRequestsTabContent(
         + `<div id="slotActivityKpis">${panels.slotActivityKpis}</div></details></div>`
         + `<div class="req-chart-split"><div class="req-chart-card"><div id="reqChartControlsSlot">`
         + toggle('reqTrendToggle', 'reqChartStage', `<strong id="reqChartLabel">${panels.reqChartLabel}</strong>`, true)
-        + toggle('reqRankToggle', 'reqRankSlot', tBiHtml('Top 7', '排行'))
-        + `<div class="rq-seg" role="group" aria-label="${esc(tBi('Chart style', '图表样式'))}">`
-        + style('bar', tBi('Bars', '柱形图')) + style('stack', tBi('Stack', '按模型堆叠')) + style('line', tBi('Line', '折线图'))
+        + toggle('reqRankToggle', 'reqRankSlot', 'Top 7')
+        + `<div class="rq-seg" role="group" aria-label="${esc('Chart style')}">`
+        + style('bar', 'Bars') + style('stack', 'Stack') + style('line', 'Line')
         + `</div></div><div id="reqChartScope">${panels.reqChartScope}</div><div id="reqChartStage">`
-        + `<div id="reqChartSvgHost">${panels.reqChartSvgHost}</div><div id="reqReadout" aria-live="polite" data-hint="${esc(tBi('Select a column to filter. Select again to clear.', '选一列筛选，再选一次撤销。'))}"></div>`
+        + `<div id="reqChartSvgHost">${panels.reqChartSvgHost}</div><div id="reqReadout" aria-live="polite" data-hint="${esc('Select a column to filter. Select again to clear.')}"></div>`
         + `<div id="reqChartLegend">${panels.reqChartLegend}</div></div></div><div id="reqRankSlot">${panels.reqRankSlot}</div></div>`
         + `<div class="req-ledger-card"><div id="req-ledger-heading" tabindex="-1">`
-        + `<strong id="reqTableHeading">${tBiHtml('Request details', '请求明细')} <button type="button" class="req-help" aria-label="${esc(tBi('Details help', '明细说明'))}"${help}>?</button></strong>`
+        + `<strong id="reqTableHeading">${'Request details'} <button type="button" class="req-help" aria-label="${esc('Details help')}"${help}>?</button></strong>`
         + `<span id="reqCountReadout" role="status" data-mounted-rows="${virtual.mountedDataRows}" data-total-dom-rows="${virtual.totalDomRows}">${requestCountText(filtered.length, rows.length, opts.historyNotice)}</span>`
-        + `<div class="req-export"><button type="button" id="reqExportCsvBtn" data-action="exportRequestsCsv" aria-label="${esc(tBi('Copy filtered CSV', '复制筛选结果 CSV'))}"${disabled}><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11H2V2h9v1"/></svg><span>${tBiHtml('Copy CSV', '复制 CSV')}</span></button>`
-        + `<button type="button" id="reqDownloadCsvBtn" aria-label="${esc(tBi('Export filtered CSV', '导出筛选结果 CSV'))}"${disabled}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m-3-3 3 3 3-3M2 10v4h12v-4"/></svg><span>${tBiHtml('Export', '导出')}</span></button></div></div>`
+        + `<div class="req-export"><button type="button" id="reqExportCsvBtn" data-action="exportRequestsCsv" aria-label="${esc('Copy filtered CSV')}"${disabled}><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M3 11H2V2h9v1"/></svg><span>${'Copy CSV'}</span></button>`
+        + `<button type="button" id="reqDownloadCsvBtn" aria-label="${esc('Export filtered CSV')}"${disabled}><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m-3-3 3 3 3-3M2 10v4h12v-4"/></svg><span>${'Export'}</span></button></div></div>`
         + `<div class="req-toolbar">`
-        + select('reqTimeRange', tBi('Time range', '时间范围'))
-        + `<input id="reqSearchInput" type="search" autocomplete="off" value="${esc(f.searchQuery ?? '')}" aria-label="${esc(tBi('Search requests', '搜索请求记录'))}" placeholder="${esc(tBi('Search model, session, project, tool or ID', '搜索模型、会话、项目、工具或编号'))}">`
-        + select('reqModelFilter', tBi('Model', '模型'))
+        + select('reqTimeRange', 'Time range')
+        + `<input id="reqSearchInput" type="search" autocomplete="off" value="${esc(f.searchQuery ?? '')}" aria-label="${esc('Search requests')}" placeholder="${esc('Search model, session, project, tool or ID')}">`
+        + select('reqModelFilter', 'Model')
         + `<div class="req-pickers" id="reqPickers">`
-        + select('reqSessionFilter', tBi('Session', '会话'))
-        + select('reqWorkspaceFilter', tBi('Project', '项目')) + `</div>`
-        + toggle('reqMoreFiltersBtn', 'reqFilterMore', tBiHtml('More filters', '更多筛选'))
+        + select('reqSessionFilter', 'Session')
+        + select('reqWorkspaceFilter', 'Project') + `</div>`
+        + toggle('reqMoreFiltersBtn', 'reqFilterMore', 'More filters')
         + `<div id="reqCustomDates"${f.timeRange === 'custom' ? '' : ' hidden'}>`
-        + box(tBi('From', '从'), true) + box(tBi('Through', '至'), false)
+        + box('From', true) + box('Through', false)
         + `<span id="reqDateError" role="alert"></span></div>`
         + `<div id="reqStatusOptions" class="rq-seg">${panels.reqStatusOptions}</div>`
-        + `<div id="reqFilterMore" hidden>${select('reqSourceFilter', tBi('Source', '来源'))}`
-        + `<div class="req-order">${select('reqSortSelect', tBi('Sort by', '排序'))}<button id="reqSortDirection" type="button" aria-label="${esc(asc ? tBi('Descending', '改为降序') : tBi('Ascending', '改为升序'))}">${asc ? '↑' : '↓'}</button></div>`
+        + `<div id="reqFilterMore" hidden>${select('reqSourceFilter', 'Source')}`
+        + `<div class="req-order">${select('reqSortSelect', 'Sort by')}<button id="reqSortDirection" type="button" aria-label="${esc(asc ? 'Descending' : 'Ascending')}">${asc ? '↑' : '↓'}</button></div>`
         + `<div id="reqExtraStatus" class="rq-seg">${panels.reqExtraStatus}</div>`
-        + `<span>${tBiHtml('Combined counts each request once for failure, retry, first output after 4s or a cache miss. Includes successes.',
-            '组合筛选包括失败、重试、首次输出等待超过 4 秒或缓存未命中。含成功请求，重复命中只计一次。')}</span></div></div>`
+        + `<span>${'Combined counts each request once for failure, retry, first output after 4s or a cache miss. Includes successes.'}</span></div></div>`
         + `<div id="reqFeedback" role="status"></div>`
         + `<div id="requestsVirtualScroller" role="region" tabindex="0" aria-label="${esc(label)}"><table aria-labelledby="reqTableHeading" aria-rowcount="${filtered.length + 1}">`
         + `<thead id="reqThead">${panels.reqThead}</thead><tbody id="reqListBody">${virtual.tbodyHtml}</tbody></table></div>`
-        + `<div class="req-more">` + toggle('togglePayloadBtn', 'reqPayloadSlot', tBiHtml('Token mix', '词元构成'), opts.payloadOpen)
-        + toggle('toggleOrchSplitBtn', 'reqOrchSplitSlot', `${tBiHtml('Orchestration', '后台调度')} <b id="reqOrchCount">${panels.reqOrchCount}</b>`, opts.orchSplitOpen)
-        + `<div class="req-edges"${filtered.length > 6 ? '' : ' hidden'}><button type="button" data-req-edge="first">${tBiHtml('First', '首条')} ↑</button><button type="button" data-req-edge="last">${tBiHtml('Last', '末条')} ↓</button></div>`
+        + `<div class="req-more">` + toggle('togglePayloadBtn', 'reqPayloadSlot', 'Token mix', opts.payloadOpen)
+        + toggle('toggleOrchSplitBtn', 'reqOrchSplitSlot', `${'Orchestration'} <b id="reqOrchCount">${panels.reqOrchCount}</b>`, opts.orchSplitOpen)
+        + `<div class="req-edges"${filtered.length > 6 ? '' : ' hidden'}><button type="button" data-req-edge="first">${'First'} ↑</button><button type="button" data-req-edge="last">${'Last'} ↓</button></div>`
         + `<div id="reqPayloadSlot"${opts.payloadOpen ? '' : ' hidden'}>${panels.reqPayloadSlot}</div><div id="reqOrchSplitSlot"${opts.orchSplitOpen ? '' : ' hidden'}>${panels.reqOrchSplitSlot}</div></div></div></section>`;
 }

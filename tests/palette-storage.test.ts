@@ -291,7 +291,7 @@ async function publicationFixture() {
     const seed = await seedHistory();
     const history = seed.getRequestHistory();
     const status: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-        platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+        platformGuide: { platform: 'linux', command: '', en: '' } };
     const provider = monitor = createSidecarRuntimeProvider({
         statePath: file, dataDir: dir, cliDataDir: dir, autoStart: false, disableCliScan: true,
         enableAutoUpdateCheck: false, enableAgyUsageAutoFallback: false,

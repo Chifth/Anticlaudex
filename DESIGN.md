@@ -187,7 +187,7 @@ components:
 
 # Design system
 
-[简体中文](docs/zh/design.md) · [Product](PRODUCT.md) · [Palette guide](docs/magpie-upgrade-v2/PALETTES.md#english)
+[Product](PRODUCT.md) · [Palette guide](docs/magpie-upgrade-v2/PALETTES.md#english)
 
 ## Overview
 

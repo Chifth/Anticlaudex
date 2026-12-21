@@ -133,8 +133,7 @@ const MAX_VALID_DATE_EPOCH_MS = 8_640_000_000_000_000;
 export const QUOTA_CAP_DISCLAIMER_EN =
     'Reference API-equivalent estimate only: derived from local public/custom token rates divided by observed quota fraction burn; empirical shared-pool weights (e.g. Carbon/Argon ~3x Neon, 7d ~4.000x 5h) are client-side calibrations rather than official Google published guarantees, and AI-credit (<= 0% overage) deduction multipliers remain unverified until an overage sample is observed — not an official dollar limit or actual bill.';
 
-export const QUOTA_CAP_DISCLAIMER_ZH =
-    '仅为 API 等效配额参考估值：按本地公开/自定义 Token 单价除以实测配额消耗比例推算；共享池经验折算权重（如 Carbon/Argon 约 3× Neon、7d 约 4.000× 5h）属于客户端实测校准而非 Google 官方公布承诺，且 AI 积分（<= 0% 超额）扣减倍率在观测到超额样本前仍属未验证状态，并非官方美元上限或实际账单。';
+export const QUOTA_CAP_DISCLAIMER_ZH = QUOTA_CAP_DISCLAIMER_EN;
 
 // ─── Core Types & Contracts ──────────────────────────────────────────────────
 
@@ -445,7 +444,6 @@ export interface QuotaCapProjection {
     pinnedBaseline: PinnedQuotaCapBaseline | null;
     comparison: QuotaCapBaselineComparison;
     disclaimerEn: string;
-    disclaimerZh: string;
 }
 
 // ─── Normalization, BYOK & Privacy Helpers ───────────────────────────────────
@@ -2603,7 +2601,6 @@ export class QuotaCapEstimator {
                 pinnedBaseline: pinned ? { ...pinned } : null,
                 comparison: emptyComparison,
                 disclaimerEn: QUOTA_CAP_DISCLAIMER_EN,
-                disclaimerZh: QUOTA_CAP_DISCLAIMER_ZH,
             };
         }
 
@@ -2792,7 +2789,6 @@ export class QuotaCapEstimator {
             pinnedBaseline: pinned ? { ...pinned } : null,
             comparison,
             disclaimerEn: QUOTA_CAP_DISCLAIMER_EN,
-            disclaimerZh: QUOTA_CAP_DISCLAIMER_ZH,
         };
     }
 

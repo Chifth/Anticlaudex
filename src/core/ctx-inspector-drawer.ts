@@ -7,8 +7,8 @@
  */
 
 import type { ContextPartitionVisualKey } from './svg-print-patterns';
-import { getCopyRegister, getLanguage, type CopyRegister } from '../i18n-core';
-import { esc, tBiHtml } from '../webview-helpers';
+import { getCopyRegister, getLanguage, type CopyRegister , escapeHtml } from '../i18n-core';
+import { esc } from '../webview-helpers';
 
 export type ContentPartitionKey = Exclude<ContextPartitionVisualKey, 'free'>;
 
@@ -116,15 +116,15 @@ export interface CtxInspectorDrawerData {
 export const MAX_TRANSIENT_IMAGE_BYTES = 256 * 1024;
 
 const PARTITION_LABELS: Readonly<
-    Record<ContentPartitionKey, { plainEn: string; plainZh: string; techEn: string; techZh: string }>
+    Record<ContentPartitionKey, { plainEn: string; techEn: string; }>
 > = {
-    chat: { plainEn: 'Conversation', plainZh: '对话历史', techEn: 'Chat History', techZh: '对话消息流' },
-    skills: { plainEn: 'Skills & MCP', plainZh: '技能与服务', techEn: 'Skills + MCP Schemas', techZh: '技能与 MCP 定义' },
-    rules: { plainEn: 'Instructions', plainZh: '规则与指令', techEn: 'Rules & AGENTS.md', techZh: '全局与项目规则' },
-    tool_results: { plainEn: 'Tool Outputs', plainZh: '工具返回结果', techEn: 'Tool Results', techZh: '工具调用输出' },
-    tool_calls: { plainEn: 'Tool Requests', plainZh: '工具调用请求', techEn: 'Tool Call Args', techZh: '工具调用参数' },
-    system: { plainEn: 'Base Prompt', plainZh: '系统基础开销', techEn: 'System Baseline', techZh: '系统提示基线' },
-    thinking: { plainEn: 'Reasoning', plainZh: '思考过程', techEn: 'Thinking Blocks', techZh: '模型思考块' },
+    chat: { plainEn: 'Conversation', techEn: 'Chat History' },
+    skills: { plainEn: 'Skills & MCP', techEn: 'Skills + MCP Schemas' },
+    rules: { plainEn: 'Instructions', techEn: 'Rules & AGENTS.md' },
+    tool_results: { plainEn: 'Tool Outputs', techEn: 'Tool Results' },
+    tool_calls: { plainEn: 'Tool Requests', techEn: 'Tool Call Args' },
+    system: { plainEn: 'Base Prompt', techEn: 'System Baseline' },
+    thinking: { plainEn: 'Reasoning', techEn: 'Thinking Blocks' },
 };
 
 function fmtDiskKb(bytes: number): string {
@@ -158,37 +158,37 @@ export function buildCtxInspectorDrawerHtml(data: CtxInspectorDrawerData): strin
     const masked = Boolean(data.privacyMasked);
     const meta = PARTITION_LABELS[data.partitionKey] ?? PARTITION_LABELS.system;
     const partLabel = data.categoryLabel ? esc(data.categoryLabel) : reg === 'technical'
-        ? tBiHtml(meta.techEn, meta.techZh)
-        : tBiHtml(meta.plainEn, meta.plainZh);
+        ? escapeHtml(meta.techEn)
+        : escapeHtml(meta.plainEn);
 
     const hasPreview = !masked && Boolean(data.redactedText || data.mcpMetadata || data.transientImageDataUri);
     const badgeTextHtml = hasPreview
-        ? tBiHtml('Local preview · not saved', '本地预览 · 不另存副本')
-        : tBiHtml('Item counts only · original content omitted', '仅显示条目计数，未展示原文');
+        ? 'Local preview · not saved'
+        : 'Item counts only · original content omitted';
     const badgeHtml = `<div class="ctx-inspector-live-badge" data-zero-retention="true">${badgeTextHtml}</div>`;
     const share = typeof data.shareOfLimitPct === 'number' && Number.isFinite(data.shareOfLimitPct)
-        ? ` · ${tBiHtml('of limit', '占上限')} ${data.shareOfLimitPct.toFixed(2)}%` : '';
-    const measure = data.estimated ? tBiHtml('Estimated', '估算') : tBiHtml('Reported', '上报');
+        ? ` · ${'of limit'} ${data.shareOfLimitPct.toFixed(2)}%` : '';
+    const measure = data.estimated ? 'Estimated' : 'Reported';
     const formattedTok = Number.isFinite(data.tokens) ? Math.round(data.tokens).toLocaleString('en-US') : '0';
-    const tokUnit = getLanguage() === 'en' ? 'tokens' : tBiHtml('tokens', '词元');
+    const tokUnit = getLanguage() === 'en' ? 'tokens' : 'tokens';
     const statsHtml = `<div class="ctx-inspector-stats">
         <span class="ctx-inspector-chip">${partLabel}</span>
         <span class="ctx-inspector-chip">${measure} <strong>${esc(formattedTok)}</strong> ${tokUnit}${share}</span>
-        ${data.categoryTokens ? `<span class="ctx-inspector-chip">${tBiHtml('Category total', '类别合计')} ${data.categoryTokens.toLocaleString('en-US')}</span>` : ''}
+        ${data.categoryTokens ? `<span class="ctx-inspector-chip">${'Category total'} ${data.categoryTokens.toLocaleString('en-US')}</span>` : ''}
         ${typeof data.diskBytes === 'number' ? `<span class="ctx-inspector-chip">${esc(fmtDiskKb(data.diskBytes))}</span>` : ''}
-        ${typeof data.stepIndex === 'number' ? `<span class="ctx-inspector-chip">${tBiHtml(`Step #${data.stepIndex}`, `步骤 ${data.stepIndex}`)}</span>` : ''}
+        ${typeof data.stepIndex === 'number' ? `<span class="ctx-inspector-chip">${escapeHtml(`Step #${data.stepIndex}`)}</span>` : ''}
     </div>`;
 
     let mcpBlockHtml = '';
     if (!masked && data.mcpMetadata) {
         const m = data.mcpMetadata;
         mcpBlockHtml = `<div class="ctx-mcp-meta-grid" data-mcp-safe-summary="true">
-            <div><span>${tBiHtml('Configured Servers', '配置服务数')}</span><strong>${m.serverCount}</strong></div>
-            <div><span>${tBiHtml('Enabled Servers', '启用服务数')}</span><strong>${m.enabledServerCount}</strong></div>
-            <div><span>${tBiHtml('Declared Tools', '工具定义数')}</span><strong>${m.declaredToolCount}</strong></div>
-            <div><span>${tBiHtml('Config File Size', '文件字节数')}</span><strong>${esc(fmtDiskKb(m.rawBytes))}</strong></div>
-            <div><span>${tBiHtml('Est. Schema Footprint', '预估空间占用')}</span><strong>${esc(fmtCompactTok(m.estSchemaTokens))}</strong></div>
-            <div><span>${tBiHtml('Source', '来源类型')}</span><strong>${esc(m.sourceKind)}</strong></div>
+            <div><span>${'Configured Servers'}</span><strong>${m.serverCount}</strong></div>
+            <div><span>${'Enabled Servers'}</span><strong>${m.enabledServerCount}</strong></div>
+            <div><span>${'Declared Tools'}</span><strong>${m.declaredToolCount}</strong></div>
+            <div><span>${'Config File Size'}</span><strong>${esc(fmtDiskKb(m.rawBytes))}</strong></div>
+            <div><span>${'Est. Schema Footprint'}</span><strong>${esc(fmtCompactTok(m.estSchemaTokens))}</strong></div>
+            <div><span>${'Source'}</span><strong>${esc(m.sourceKind)}</strong></div>
         </div>`;
     }
 
@@ -196,12 +196,9 @@ export function buildCtxInspectorDrawerHtml(data: CtxInspectorDrawerData): strin
     if (data.transientImageDataUri || typeof data.transientImageBytes === 'number') {
         const bytes = data.transientImageBytes ?? 0;
         if (masked) {
-            mediaBlockHtml = `<div class="ctx-transient-media-placeholder" data-masked-image="true">${tBiHtml('[Masked Image]', '[已打码图片]')}</div>`;
+            mediaBlockHtml = `<div class="ctx-transient-media-placeholder" data-masked-image="true">${'[Masked Image]'}</div>`;
         } else if (bytes > MAX_TRANSIENT_IMAGE_BYTES) {
-            mediaBlockHtml = `<div class="ctx-transient-media-placeholder" data-oversize-image="true">${tBiHtml(
-                `Image preview omitted (${fmtDiskKb(bytes)} exceeds 256 KB live preview cap).`,
-                `图片体积（${fmtDiskKb(bytes)}）超过 256 KB 内存预览上限，已跳过加载。`,
-            )}</div>`;
+            mediaBlockHtml = `<div class="ctx-transient-media-placeholder" data-oversize-image="true">${escapeHtml(`Image preview omitted (${fmtDiskKb(bytes)} exceeds 256 KB live preview cap).`)}</div>`;
         } else if (data.transientImageDataUri) {
             mediaBlockHtml = `<figure class="ctx-transient-media-box">
                 <img data-transient-media="true" src="${esc(data.transientImageDataUri)}" alt="${esc(data.title)}" />
@@ -224,9 +221,9 @@ export function buildCtxInspectorDrawerHtml(data: CtxInspectorDrawerData): strin
     }
 
     const actionsHtml = data.categoryKey ? `<div class="ctx-inspector-actions">
-        <button type="button" class="action-btn" data-ctx-show-category="${esc(data.categoryKey)}">${tBiHtml('Show this category', '查看同类条目')}</button>
+        <button type="button" class="action-btn" data-ctx-show-category="${esc(data.categoryKey)}">${'Show this category'}</button>
         ${data.categoryKey === 'rules' || data.categoryKey === 'rules_skills'
-            ? `<button type="button" class="action-btn" data-navigate-tab="global-rules">${tBiHtml('Global rules →', '全局规则 →')}</button>` : ''}
+            ? `<button type="button" class="action-btn" data-navigate-tab="global-rules">${'Global rules →'}</button>` : ''}
     </div>` : '';
     return `<div class="ctx-inspector-drawer" data-ctx-inspector-item="${esc(data.itemId)}">
         ${badgeHtml}

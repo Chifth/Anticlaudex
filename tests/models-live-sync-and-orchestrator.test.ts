@@ -39,7 +39,7 @@ import type * as vscode from 'vscode';
 import { DailyLedger } from '../src/daily-ledger';
 import { applyTrajectoryModelHints, buildGMMatchKey, maybeEnrichCallsFromTrajectory, parseGMEntry } from '../src/gm/parser';
 import { buildSummaryFromConversations } from '../src/gm/summary';
-import { getLanguage, type Language, setLanguageToState } from '../src/i18n';
+import { getLanguage, type Language } from '../src/i18n';
 import { getModelDNAKey } from '../src/model-dna-store';
 import { groupModelQuotas } from '../src/model-quota';
 import { buildPricingTabContent } from '../src/pricing-panel';
@@ -373,7 +373,6 @@ describe('[neon-models]', () => {
         }
         overrideContextLimits(limits);
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -495,8 +494,7 @@ describe('[neon-models]', () => {
             expect(pool.missingReset).toBe(true);
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('localizes Neon effort and the configured route in %s', async lang => {
-            await setLanguageToState(lang, state);
+        it.each(['en'] as Language[])('localizes Neon effort and the configured route in %s', async lang => {
             const configs = catalog.map(model => config(model.id));
             const html = buildModelsTabContent(null, configs);
             expect(html.match(/class="spec-card"/g)).toHaveLength(5);
@@ -506,7 +504,7 @@ describe('[neon-models]', () => {
                 expect(html).toContain(`<h3 class="spec-name">Gemini 4 Neon (${display})</h3>`);
             }
             expect(html).toContain('Orchestrator (Neon)');
-            expect(html).toContain(lang === 'zh' ? '配置的执行模型' : 'Configured execution model');
+            expect(html).toContain('Configured execution model');
             expect(html).toContain('gemini-flash-worker-agy');
             expect(html).not.toContain(`data-model-id="${worker}"`);
             expect(html).toContain('512,000');
@@ -649,12 +647,10 @@ describe('[cross-platform-account-quota-rpc]', () => {
 
     beforeEach(async () => {
         vi.clearAllMocks();
-        await setLanguageToState('both', state);
     });
 
 
     afterEach(async () => {
-        await setLanguageToState(initialLanguage, state);
     });
 
 
@@ -865,7 +861,6 @@ describe('[orchestrator]', () => {
         }
         overrideContextLimits(limits);
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -999,26 +994,25 @@ describe('[orchestrator]', () => {
             expect(bucket.totalCalls).toBe(2);
             expect(Object.keys(bucket.modelStats)).toHaveLength(2);
         });
-        it.each(['en', 'zh', 'both'] as Language[])('renders a localized route, not a selectable worker, in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('renders a localized route, not a selectable worker, in %s', async language => {
             const html = buildModelsTabContent(null, [cfg()]);
             expect(html.match(/class="spec-card"/g)).toHaveLength(1);
             expect(html).toContain('gemini-pro-orchestrator');
             expect(html).toContain('gemini-flash-worker-agy');
-            expect(html).toContain(language === 'zh' ? '配置的执行模型' : 'Configured execution model');
+            expect(html).toContain('Configured execution model');
             expect(html).toContain('1,048,576 / 262,144');
             expect(buildModelsTabContent(null, [])).not.toContain('spec-orchestration');
             const pricingMapped = buildPricingTabContent(summary(), new PricingStore());
             expect(pricingMapped).toContain('data-model="gemini-pro-orchestrator"');
             expect(pricingMapped).toContain('data-model="gemini-flash-worker-agy"');
-            expect(pricingMapped).toContain(language === 'zh' ? '按底座估算' : 'Est. via Base Model');
+            expect(pricingMapped).toContain('Est. via Base Model');
 
             const pricingStrict = buildPricingTabContent(summary(), new PricingStore(), undefined, undefined, undefined, false, {
                 orchestratorPricingMode: 'strict',
             });
             expect(pricingStrict).toContain('data-model="gemini-pro-orchestrator"');
             expect(pricingStrict).toContain('data-model="gemini-flash-worker-agy"');
-            expect(pricingStrict).toContain(language === 'zh' ? '价格待确认' : 'Price unavailable');
+            expect(pricingStrict).toContain('Price unavailable');
         });
         it('escapes live labels and rejects malicious or self-referencing execution links', () => {
             expect(buildModelsTabContent(null, [cfg(coordinator, '<img src=x onerror=alert(1)>')])).not.toContain('<img');
@@ -1143,7 +1137,7 @@ describe('[orchestrator-split]', () => {
         vi.useRealTimers();
         saved.forEach(s => updateModelSpec(s.placeholderId, { ...s }));
         overrideContextLimits(limits); updateModelDisplayNames([], { authoritative: true });
-        vi.clearAllMocks(); await setLanguageToState('both', state);
+        vi.clearAllMocks();
     });
 
 
@@ -1227,13 +1221,12 @@ describe('[orchestrator-split]', () => {
             expect(findPricingWithCustom(m.id, familyTable, DEFAULT_PRICING, 'mapped')).not.toEqual(familyCustom);
             expect(findPricingWithCustom(m.id, { [m.catalog]: rate })).toEqual(rate);
         });
-        it.each(['en', 'zh', 'both'] as Language[])('renders both routes, separate price editors and localized empty state in %s', async lang => {
-            await setLanguageToState(lang, state);
+        it.each(['en'] as Language[])('renders both routes, separate price editors and localized empty state in %s', async lang => {
             const html = buildModelsTabContent(null, [cfg(carbon), cfg(argon)]);
             expect(html.match(/class="spec-card"/g)).toHaveLength(2);
             expect(html).toContain('Orchestrator (Carbon)'); expect(html).toContain('Orchestrator (Argon)');
             expect(html).toContain('65,536'); expect(html).toContain('262,144');
-            expect(html).toContain(lang === 'zh' ? '配置的执行模型' : 'Configured execution model');
+            expect(html).toContain('Configured execution model');
             const price = buildPricingTabContent(null, new PricingStore());
             for (const m of identities) expect(price).toContain(`data-model="${m.catalog}"`);
             expect(buildModelsTabContent(null, [])).not.toContain('spec-orchestration');

@@ -16,7 +16,7 @@ import {
     type ContextCategorySegment,
 } from '../context-breakdown';
 import type { GMCallEntry, GMConversationData } from '../gm/types';
-import { findPricingWithCustom, costFromTokensWithCacheWrite, type ModelPricing } from '../pricing-store';
+import { findPricingForDate, findPricingWithCustom, hasUnavailableCacheWrites, costFromTokensWithCacheWrite, type ModelPricing } from '../pricing-store';
 import type {
     ProviderContextSnapshot,
     ProviderDailyTotals,
@@ -254,11 +254,11 @@ export function buildProviderContextBreakdown(
 ): ContextBreakdownSnapshot {
     const used = Math.max(0, Math.round(input.usedTokens));
     const nativeLimit = Math.max(1, Math.round(input.limitTokens));
-    const rawParts: Array<{ key: ContextCategoryKey; labelEn: string; labelZh: string; tokens: number }> = [
-        { key: 'system', labelEn: 'System / Cached Prefix', labelZh: '系统 / 缓存前缀', tokens: Math.max(0, Math.round(input.systemTokens ?? 0)) },
-        { key: 'user', labelEn: 'Chat Messages', labelZh: '对话消息', tokens: Math.max(0, Math.round(input.chatTokens ?? 0)) },
-        { key: 'tools', labelEn: 'Tools & Results', labelZh: '工具调用与结果', tokens: Math.max(0, Math.round(input.toolTokens ?? 0)) },
-        { key: 'assistant_thinking', labelEn: 'Thinking / Reasoning', labelZh: '推理思考', tokens: Math.max(0, Math.round(input.thinkingTokens ?? 0)) },
+    const rawParts: Array<{ key: ContextCategoryKey; labelEn: string; tokens: number }> = [
+        { key: 'system', labelEn: 'System / Cached Prefix', tokens: Math.max(0, Math.round(input.systemTokens ?? 0)) },
+        { key: 'user', labelEn: 'Chat Messages', tokens: Math.max(0, Math.round(input.chatTokens ?? 0)) },
+        { key: 'tools', labelEn: 'Tools & Results', tokens: Math.max(0, Math.round(input.toolTokens ?? 0)) },
+        { key: 'assistant_thinking', labelEn: 'Thinking / Reasoning', tokens: Math.max(0, Math.round(input.thinkingTokens ?? 0)) },
     ];
 
     const sumParts = rawParts.reduce((s, p) => s + p.tokens, 0);
@@ -279,7 +279,6 @@ export function buildProviderContextBreakdown(
                 normalized.push({
                     key: part.key,
                     labelEn: part.labelEn,
-                    labelZh: part.labelZh,
                     colorToken: meta.colorToken,
                     tokens,
                     pct,
@@ -301,7 +300,6 @@ export function buildProviderContextBreakdown(
         normalized.push({
             key: 'user',
             labelEn: 'Context Prompt',
-            labelZh: '上下文提示',
             colorToken: meta.colorToken,
             tokens: used,
             pct,
@@ -386,21 +384,10 @@ export function computeProviderTodayTotals(
             cacheReadTokens += call.cacheReadTokens || 0;
             cacheCreationTokens += call.cacheCreationTokens || 0;
 
-            const pricing = findPricingWithCustom(call.responseModel || call.model || call.modelDisplay, customPricing);
+            const pricing = findPricingForDate(call.responseModel || call.model || call.modelDisplay, customPricing, call.createdAt || '');
             if (pricing) {
-                const c5m = call.cacheCreationTokens > 0 && /5m/i.test(call.creditType || '')
-                    ? call.cacheCreationTokens : undefined;
-                const c1h = call.cacheCreationTokens > 0 && /1h/i.test(call.creditType || '')
-                    ? call.cacheCreationTokens : undefined;
-                estimatedCostUsd += costFromTokensWithCacheWrite({
-                    inputTokens: call.inputTokens,
-                    outputTokens: call.outputTokens,
-                    thinkingTokens: call.thinkingTokens,
-                    cacheReadTokens: call.cacheReadTokens,
-                    cacheCreationTokens: call.cacheCreationTokens,
-                    cacheCreation5mTokens: c5m,
-                    cacheCreation1hTokens: c1h,
-                }, pricing);
+                hasUnpricedCalls ||= hasUnavailableCacheWrites(call, pricing);
+                estimatedCostUsd += costFromTokensWithCacheWrite(call, pricing);
             } else {
                 hasUnpricedCalls = true;
             }
@@ -451,21 +438,9 @@ export function computeProviderPeriodUsage(
                 + (call.cacheReadTokens || 0)
                 + (call.cacheCreationTokens || 0);
             let callCost = 0;
-            const pricing = findPricingWithCustom(call.responseModel || call.model || call.modelDisplay, customPricing);
+            const pricing = findPricingForDate(call.responseModel || call.model || call.modelDisplay, customPricing, call.createdAt || '');
             if (pricing) {
-                const c5m = call.cacheCreationTokens > 0 && /5m/i.test(call.creditType || '')
-                    ? call.cacheCreationTokens : undefined;
-                const c1h = call.cacheCreationTokens > 0 && /1h/i.test(call.creditType || '')
-                    ? call.cacheCreationTokens : undefined;
-                callCost = costFromTokensWithCacheWrite({
-                    inputTokens: call.inputTokens,
-                    outputTokens: call.outputTokens,
-                    thinkingTokens: call.thinkingTokens,
-                    cacheReadTokens: call.cacheReadTokens,
-                    cacheCreationTokens: call.cacheCreationTokens,
-                    cacheCreation5mTokens: c5m,
-                    cacheCreation1hTokens: c1h,
-                }, pricing);
+                callCost = costFromTokensWithCacheWrite(call, pricing);
             }
 
             total.tokens += callTokens;
@@ -535,22 +510,10 @@ export function computeConversationCostUsd(
     let total = 0;
     let pricedCount = 0;
     for (const call of conv.calls) {
-        const pricing = findPricingWithCustom(call.responseModel || call.model || call.modelDisplay, customPricing);
+        const pricing = findPricingForDate(call.responseModel || call.model || call.modelDisplay, customPricing, call.createdAt || '');
         if (!pricing) { continue; }
         pricedCount++;
-        const c5m = call.cacheCreationTokens > 0 && /5m/i.test(call.creditType || '')
-            ? call.cacheCreationTokens : undefined;
-        const c1h = call.cacheCreationTokens > 0 && /1h/i.test(call.creditType || '')
-            ? call.cacheCreationTokens : undefined;
-        total += costFromTokensWithCacheWrite({
-            inputTokens: call.inputTokens,
-            outputTokens: call.outputTokens,
-            thinkingTokens: call.thinkingTokens,
-            cacheReadTokens: call.cacheReadTokens,
-            cacheCreationTokens: call.cacheCreationTokens,
-            cacheCreation5mTokens: c5m,
-            cacheCreation1hTokens: c1h,
-        }, pricing);
+        total += costFromTokensWithCacheWrite(call, pricing);
     }
     return pricedCount > 0 ? total : null;
 }
@@ -593,6 +556,8 @@ export function createBaseProviderCall(
         | 'responseTokens'
         | 'cacheReadTokens'
         | 'cacheCreationTokens'
+        | 'cacheCreation5mTokens'
+        | 'cacheCreation1hTokens'
         | 'apiProvider'
         | 'streamingSeconds'
         | 'creditType'

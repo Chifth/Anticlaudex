@@ -85,6 +85,16 @@ const SAMPLE_AGY_USAGE_JSON = {
 
 describe('[agy-usage-cli] Cross-platform agy usage --json adapter & parseUserQuotaSummary parity', () => {
     describe('1. parseUserQuotaSummary dual-schema support (LS camelCase + agy usage snake_case)', () => {
+        it('rejects ambiguous and partial quota pool prefixes', () => {
+            const pool = (bucketId: string, displayName = 'Models') => parseUserQuotaSummary({
+                groups: [{ displayName, buckets: [{ bucketId, window: '5h', remainingFraction: 0.5 }] }],
+            })?.groups[0]?.pool;
+            expect(pool('gemini-5h')).toBe('gemini');
+            expect(pool('claude_weekly')).toBe('premium');
+            expect(pool('geminilike-5h')).toBeUndefined();
+            expect(pool('3p-5h', 'Gemini models')).toBeUndefined();
+        });
+
         it('parses agy usage --json envelope preserving full float32 precision and filtering epoch-0 reset_time', () => {
             const summary = parseUserQuotaSummary(SAMPLE_AGY_USAGE_JSON);
             expect(summary).not.toBeNull();
@@ -282,6 +292,27 @@ describe('[agy-usage-cli] Cross-platform agy usage --json adapter & parseUserQuo
     });
 
     describe('3. Single-flight runner, 5m/10s cooldowns, timeouts, errors & PII redaction', () => {
+        it('cancels one waiting caller without aborting the shared usage probe', async () => {
+            let complete!: () => void;
+            let launches = 0;
+            const runner = createAgyUsageCliRunner({
+                platform: 'linux', explicitBinaryPath: '/home/dev/.local/bin/agy',
+                existsSync: () => true, isExecutableFile: () => true,
+                execFileImpl: (_file, _args, _opts, cb) => {
+                    launches++;
+                    complete = () => cb(null, JSON.stringify(SAMPLE_AGY_USAGE_JSON), '');
+                },
+            });
+            const owner = runner.run({ trigger: 'manual' });
+            const ac = new AbortController();
+            const waiter = runner.run({ trigger: 'manual', signal: ac.signal });
+            ac.abort();
+            expect((await waiter).status).toBe('aborted');
+            expect(launches).toBe(1);
+            complete();
+            expect((await owner).ok).toBe(true);
+        });
+
         it('deduplicates concurrent invocations (single-flight) and enforces 5m auto vs 10s manual cooldowns', async () => {
             let spawnCount = 0;
             let nowMs = 1_700_000_000_000;

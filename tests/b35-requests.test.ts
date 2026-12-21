@@ -1,12 +1,11 @@
 import { afterEach, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import {
     buildRequestPanels, buildRequestsChartSvg, buildRequestsTabContent, computeRequestWaterfall, filterAndSortRequests,
     renderRequestsVirtualRowsHtml, requestStatus, summarizeFilteredRequests, type RequestLedgerRow,
 } from '../src/webview-requests-tab';
 
 const language = getLanguage();
-afterEach(() => setLanguageInMemory(language));
 const now = new Date(2026, 10, 19, 12).getTime();
 const row = (id: string, fields: Partial<RequestLedgerRow> = {}): RequestLedgerRow => ({
     id, model: 'Alpha', source: 'app', timestampMs: now, uncachedInput: 100, cacheReadTokens: 20, cacheTelemetryAvailable: true, outputTokens: 30,
@@ -14,7 +13,6 @@ const row = (id: string, fields: Partial<RequestLedgerRow> = {}): RequestLedgerR
 });
 
 it('keeps outcomes distinct from deduplicated conditions at the rounded 4000ms boundary', () => {
-    setLanguageInMemory('zh');
     const rows = [
         row('a', { ttftSeconds: 4.00049 }), row('b', { ttftSeconds: 4.00051 }),
         row('c', { status: 'failed', retries: 2, ttftSeconds: 8, cacheReadTokens: 0 }),
@@ -32,25 +30,24 @@ it('keeps outcomes distinct from deduplicated conditions at the rounded 4000ms b
         expect(filterAndSortRequests(rows, { statusFilter }).map(r => r.id).join('')).toBe(expected);
     }
     const html = buildRequestsTabContent(rows);
-    expect(html).not.toContain('异常');
-    expect(html).toMatch(/id="reqFilterMore" hidden[\s\S]+data-req-f="anomaly"[^>]*>组合筛选 <b>5<\/b>[\s\S]+重复命中只计一次/);
-    expect(html).toContain('首次输出等待超过 4 秒');
+    expect(html).not.toContain('>Anomaly<');
+    expect(html).toMatch(/id="reqFilterMore" hidden[\s\S]+data-req-f="anomaly"[^>]*>[^<]*<b>5<\/b>[\s\S]+counts each request once/);
+    expect(html).toContain('First output after 4s');
     expect(html).toContain('data-ttft="4.001s"');
-    expect(html).toContain('2 次结果未上报');
+    expect(html).toContain('2 unknown results');
     expect(html).toContain('data-req-chart-metric="requests"');
 });
 
-it.each(['en', 'zh'] as const)('keeps estimates, timing and calendar coverage independent in %s', lang => {
-    setLanguageInMemory(lang);
+it.each(['en'] as Array<'en' | 'zh' | 'both'>)('keeps estimates, timing and calendar coverage independent in %s', lang => {
     const rows = [row('a', { timestampMs: null, ttftSeconds: 0 }), row('b', { source: 'history', tariff: null })];
     const plain = buildRequestPanels(rows, rows, {});
     const technical = buildRequestPanels(rows, rows, { copyRegister: 'technical' });
     expect(plain.slotActivityKpis).toContain('>$0.00<');
-    expect(plain.slotActivityKpis).toContain(lang === 'zh' ? '按 1 次估算，另 1 次缺少计价依据' : '1 priced · 1 unpriced');
+    expect(plain.slotActivityKpis).toContain('1 priced · 1 unpriced');
     expect(plain.slotActivityKpis).toContain('>0.00s<');
     expect(technical.slotActivityKpis).toContain('>$0.00+<');
     expect(technical.slotActivityKpis).toContain('TTFT');
-    expect(plain.reqChartScope).toContain(lang === 'zh' ? '1 次时间未知' : '1 undated');
+    expect(plain.reqChartScope).toContain('1 undated');
     expect(plain.reqChartSvgHost).toContain('data-req-count="1"');
     const empty = buildRequestPanels(rows, [], { filter: { statusFilter: 'failed' } });
     expect([empty.reqChartSvgHost, empty.reqRankSlot, empty.reqChartLegend]).toEqual(['', '', '']);
@@ -92,7 +89,6 @@ it('retains tiny segments and scales all five timing stages from actual duration
 });
 
 it('names same-second model buttons by time and list position without session metadata', () => {
-    setLanguageInMemory('en');
     const calls = ['a', 'b'].map(id => row(id, { model: 'A&B', sessionTitle: 'private title', workspace: '/private/path' }));
     const { tbodyHtml } = renderRequestsVirtualRowsHtml(calls, { privacyMasked: true, viewportWidthPx: 320 });
     const names = [...tbodyHtml.matchAll(/aria-label="([^"]+)"/g)].map(m => m[1]);
@@ -104,8 +100,7 @@ it('names same-second model buttons by time and list position without session me
     });
 });
 
-it.each(['zh', 'en', 'both'] as const)('keeps results, trend and ledger independently accessible from secondary metrics (%s)', lang => {
-    setLanguageInMemory(lang);
+it.each(['en'] as const)('keeps results, trend and ledger independently accessible from secondary metrics (%s)', lang => {
     const html = buildRequestsTabContent([
         row('a', { status: 'failed' }), row('b', { retries: 1, costUsdWithCache: null, tariff: null }),
     ], { viewportWidthPx: 320 });

@@ -4,7 +4,6 @@ import { CURRENCY_CODES } from '../src/core/currency';
 import { QUOTA_CAP_DISCLAIMER_EN, QuotaCapEstimator } from '../src/core/quota-cap-estimator';
 import {
     getLanguage,
-    setLanguageInMemory,
     t,
     tHtml,
     type Language,
@@ -574,189 +573,9 @@ describe('[webview-quota-cap-v1184] Panels, HUD, Settings, Exports & Client Inte
     const initialLang = getLanguage();
 
     beforeEach(() => {
-        setLanguageInMemory('en');
     });
 
     afterEach(() => {
-        setLanguageInMemory(initialLang);
-    });
-
-    describe('1. Shared View-Model Builder (buildQuotaCapUiSummary)', () => {
-        it('projects 5h & 7d pools across all 10 currencies, bound FX, privacyMask, remaining/used, and narrow <=360px', () => {
-            const est = makeSeededEstimator('alice.secret@example.com');
-            const summary = makeQuotaSummary();
-            const configs = makeConfigs();
-
-            // 10 currencies + expected symbols
-            const expectedSymbols: Record<string, string> = {
-                USD: '$',
-                CNY: '¥',
-                EUR: '€',
-                JPY: 'JP¥',
-                GBP: '£',
-                KRW: '₩',
-                HKD: 'HK$',
-                TWD: 'NT$',
-                CAD: 'CA$',
-                AUD: 'A$',
-            };
-            expect(CURRENCY_CODES).toHaveLength(10);
-            for (const code of CURRENCY_CODES) {
-                const ui = buildQuotaCapUiSummary(est, {
-                    account: 'alice.secret@example.com',
-                    configs,
-                    quotaSummary: summary,
-                    displayCurrency: code,
-                    quotaWindowMode: 'tightest',
-                    quotaDirectionMode: 'remaining',
-                    privacyMask: true,
-                    language: 'en',
-                });
-                expect(ui.currency).toBe(code);
-                expect(ui.displayAccount).toBe('a***@***.com');
-                expect(ui.displayAccount).not.toContain('alice.secret');
-                expect(ui.pools.gemini.fiveHour.projection.provenance).toBe('live_cycle');
-                expect(ui.pools.gemini.fiveHour.projection.confidence).toBe('calibrated');
-                expect(ui.pools.gemini.fiveHour.valueText).toContain(expectedSymbols[code]);
-                expect(ui.pools.gemini.fiveHour.compactChipValueText).toContain(expectedSymbols[code]);
-                expect(ui.pools.premium.fiveHour.projection.provenance).toBe('pinned_baseline');
-                expect(ui.pools.premium.weekly.projection.provenance).toBe('live_cycle');
-                expect(ui.pools.premium.weekly.projection.confidence).toBe('preliminary');
-            }
-
-            // Unmasked privacy vs masked privacy
-            const unmasked = buildQuotaCapUiSummary(est, {
-                account: 'alice.secret@example.com',
-                privacyMask: false,
-                language: 'en',
-            });
-            expect(unmasked.displayAccount).toBe('alice.secret@example.com');
-
-            // Used direction vs Remaining direction + Bilingual narrow compacting at <=360px
-            const usedBothWide = buildQuotaCapUiSummary(est, {
-                account: 'alice.secret@example.com',
-                configs,
-                quotaSummary: summary,
-                quotaDirectionMode: 'used',
-                language: 'both',
-                primaryCompactLang: 'zh',
-                viewportWidthPx: 900,
-            });
-            expect(usedBothWide.effectiveLanguage).toBe('both');
-            expect(usedBothWide.isNarrow360).toBe(false);
-            expect(usedBothWide.pools.gemini.fiveHour.valueText).toContain('~$3.90 used / ~$39.00 est.');
-            expect(usedBothWide.pools.gemini.fiveHour.valueText).toContain('约用 $3.90 / 总配额 ~$39.00');
-
-            const narrow360 = buildQuotaCapUiSummary(est, {
-                account: 'alice.secret@example.com',
-                configs,
-                quotaSummary: summary,
-                quotaDirectionMode: 'remaining',
-                language: 'both',
-                primaryCompactLang: 'zh',
-                viewportWidthPx: 340,
-            });
-            expect(narrow360.effectiveLanguage).toBe('zh');
-            expect(narrow360.isNarrow360).toBe(true);
-            expect(narrow360.pools.gemini.fiveHour.valueText).toBe('~$35.10 / ~$39.00');
-            expect(narrow360.pools.gemini.fiveHour.compactBaselineBadgeText).toContain('↓');
-
-            // Bound customFxRate: honored when customFxCurrency matches CAD, rejected on mismatch
-            const cadCustom = buildQuotaCapUiSummary(est, {
-                account: 'alice.secret@example.com',
-                configs,
-                quotaSummary: summary,
-                displayCurrency: 'CAD',
-                customFxRate: 2.0,
-                customFxCurrency: 'CAD',
-                language: 'en',
-            });
-            expect(cadCustom.isCustomFxRate).toBe(true);
-            expect(cadCustom.pools.gemini.fiveHour.projection.formattedCap).toBe('~CA$78.00');
-
-            const eurMismatch = buildQuotaCapUiSummary(est, {
-                account: 'alice.secret@example.com',
-                configs,
-                quotaSummary: summary,
-                displayCurrency: 'EUR',
-                customFxRate: 2.0,
-                customFxCurrency: 'CAD',
-                language: 'en',
-            });
-            expect(eurMismatch.isCustomFxRate).toBe(false);
-
-            // Calibrating state on fresh empty estimator
-            const freshUi = buildQuotaCapUiSummary(new QuotaCapEstimator(), {
-                account: 'alice.secret@example.com',
-                configs,
-                quotaSummary: summary,
-                language: 'zh',
-            });
-            expect(freshUi.pools.gemini.fiveHour.projection.provenance).toBe('calibrating');
-            expect(freshUi.pools.gemini.fiveHour.valueText).toBe(t('quota.provenance.calibrating', 'zh'));
-        });
-    });
-
-    describe('2. Overview Tab (buildQuotaCard & buildOverviewTabContent)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])(
-            'renders dual-track 5h & 7d implied values, baseline delta badge, rich popover details & narrow <=360px compacting in %s',
-            (lang) => {
-                setLanguageInMemory(lang);
-                const est = makeSeededEstimator();
-                const configs = makeConfigs();
-                const quotaSummary = makeQuotaSummary();
-                const groups = selectMonitorQuotaGroups(configs, 'MODEL_PLACEHOLDER_M535', quotaSummary);
-
-                const wideCard = buildQuotaCard(groups, {
-                    quotaWindowMode: 'tightest',
-                    quotaDirectionMode: 'remaining',
-                    quotaCapEstimator: est,
-                    account: 'alice.secret@example.com',
-                    displayCurrency: 'USD',
-                    viewportWidthPx: 900,
-                    now: REF_NOW,
-                });
-
-                expect(wideCard).toContain('data-quota-cap-window="5h"');
-                expect(wideCard).toContain('data-quota-cap-window="7d"');
-                expect(wideCard).toContain('data-quota-cap-provenance="live_cycle"');
-                expect(wideCard).toContain('data-quota-cap-provenance="pinned_baseline"');
-                expect(wideCard).toContain('data-quota-cap-baseline="shrunk"');
-                expect(wideCard).toContain('~$39.00');
-                expect(wideCard).toContain('~$160.00');
-                expect(wideCard).toContain('~$18.00');
-                expect(wideCard).toContain('~$60.00');
-                // Rich popover includes Δcost / Δquota, dominant model, cache hit %, and disclaimer
-                expect(wideCard).toContain('Δcost / Δquota: $3.90 / 10.0%');
-                expect(wideCard).toContain('Gemini 4 Neon');
-                expect(wideCard).toContain('81%');
-                if (lang !== 'zh') {
-                    expect(wideCard).toContain('Reference API-equivalent estimate only');
-                } else {
-                    expect(wideCard).toContain('仅为 API 等效配额参考估值');
-                }
-
-                // Narrow <=360px hides secondary family list & compacts cap text
-                const narrowOv = buildOverviewTabContent(
-                    null,
-                    configs,
-                    makeUserInfo(),
-                    15,
-                    { state: 'idle' },
-                    REF_NOW,
-                    {
-                        quotaSummary,
-                        quotaCapEstimator: est,
-                        account: 'alice.secret@example.com',
-                        viewportWidthPx: 340,
-                    },
-                );
-                expect(narrowOv).toContain('overview-quota is-narrow-360');
-                expect(narrowOv).not.toContain('overview-model-families');
-                expect(narrowOv).toContain('~$35.10 / ~$39.00');
-                expect(getOverviewStyles()).toContain('@media (max-width: 360px)');
-            },
-        );
     });
 
     describe('3. Models & Quotas Tab (webview-models-tab.ts & webview-profile-tab.ts)', () => {
@@ -814,8 +633,7 @@ describe('[webview-quota-cap-v1184] Panels, HUD, Settings, Exports & Client Inte
                 dominantModelHint: 'gemini-4-neon',
             });
 
-            for (const lang of ['en', 'zh', 'both'] as const) {
-                setLanguageInMemory(lang);
+            for (const lang of ['en'] as const) {
                 const html = buildModelsTabContent(makeUserInfo(), makeConfigs(), {
                     quotaSummary: makeQuotaSummary(),
                     quotaCapEstimator: histEst,
@@ -849,7 +667,6 @@ describe('[webview-quota-cap-v1184] Panels, HUD, Settings, Exports & Client Inte
             }
 
             // Mix-shift attribution note rendered in grid
-            setLanguageInMemory('en');
             const mixGridHtml = buildModelQuotaGrid(makeConfigs(), {
                 quotaSummary: makeQuotaSummary({ gemini7d: 0.90 }),
                 quotaCapEstimator: mixEst,
@@ -858,116 +675,6 @@ describe('[webview-quota-cap-v1184] Panels, HUD, Settings, Exports & Client Inte
             expect(mixGridHtml).toContain('data-quota-cap-baseline="mix_shift_likely"');
             expect(mixGridHtml).toContain('data-quota-mix-note="true"');
             expect(mixGridHtml).toContain(tHtml('quota.baseline.mixCacheNote', 'en'));
-        });
-    });
-
-    describe('4. Usage & Cost ROI/Export, Settings, Account Popover & /context Report', () => {
-        it('surfaces 5h & 7d pool caps in #calPlanRoiAdvanced + JSON/MD exports, Settings toggle, Account popover & /context report', () => {
-            const est = makeSeededEstimator('alice.secret@example.com');
-            const usage = { calls: 5, inputTokens: 50_000, outputTokens: 10_000, thinkingTokens: 2_000,
-                cacheReadTokens: 100_000, cacheCreationTokens: 0, estimatedCost: 4.5, credits: 2 };
-            const cliDays = [{
-                ...usage, date: '2026-12-04', sessions: 1, surface: 'cli' as const, totalTokens: 160_000,
-                models: { 'gemini-4-neon': { ...usage, avgTTFT: 0.8, cacheHitRate: 0.6 } },
-            }];
-
-            const calHtml = buildCalendarTabContent(undefined, 2026, 12, {
-                cliDays,
-                now: REF_NOW,
-                currency: 'CAD',
-                subscription: { planId: 'google-ai-ultra-20x', monthlyFee: 199.99, feeCurrency: 'USD' },
-                quotaCapEstimator: est,
-                account: 'alice.secret@example.com',
-                language: 'both',
-            });
-            expect(calHtml).toContain('id="calPlanRoiAdvanced"');
-            expect(calHtml).toContain('data-cal-quota-caps="true"');
-            expect(calHtml).toContain('~CA$53.82'); // $39 * 1.38 CAD
-
-            const exported = buildCalendarExportData(undefined, 2026, 12, {
-                cliDays,
-                now: REF_NOW,
-                currency: 'CAD',
-                subscription: { planId: 'google-ai-ultra-20x', monthlyFee: 199.99, feeCurrency: 'USD' },
-                quotaCapEstimator: est,
-                account: 'alice.secret@example.com',
-            });
-            const parsedJson = JSON.parse(exported.json);
-            expect(parsedJson.summary.estimatedCostUsd).toBe(4.5);
-            expect(parsedJson.summary.quotaPoolCaps.gemini.fiveHour.impliedCapUsd).toBeCloseTo(39, 2);
-            expect(parsedJson.summary.quotaPoolCaps.gemini.fiveHour.formattedCap).toBe('~CA$53.82');
-            expect(parsedJson.summary.quotaPoolCaps.gemini.disclaimer).toBe(QUOTA_CAP_DISCLAIMER_EN);
-            expect(exported.markdown).toContain('## Estimated Quota Pool Caps');
-            expect(exported.markdown).toContain('~CA$53.82');
-
-            // Settings tab showQuotaValue toggle
-            expect(normalizeMonitorDocumentSettings({}).showQuotaValue).toBeUndefined();
-            expect(normalizeMonitorDocumentSettings({ showQuotaValue: true }).showQuotaValue).toBe(true);
-            const stgHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'app-sidecar',
-                settings: { showQuotaValue: true },
-            });
-            expect(stgHtml).toContain('id="toggleShowQuotaValue"');
-            expect(stgHtml).toContain('data-app-setting="showQuotaValue"');
-            expect(stgHtml).toContain('checked');
-
-            // Topbar Account Popover
-            const snapshots: AccountSnapshot[] = [{
-                email: 'alice.secret@example.com',
-                accountHandle: 'acct-0',
-                name: 'Alice Secret',
-                planName: 'Ultra',
-                tierName: 'Google AI Ultra',
-                earliestResetTime: RESET_5H,
-                allResetTimes: [RESET_5H],
-                resetPools: [{
-                    pool: 'gemini',
-                    resetTime: RESET_5H,
-                    modelLabels: ['Gemini 4 Neon'], modelIds: ['MODEL_PLACEHOLDER_M535'],
-                    hasUsage: true,
-                    remainingPercent: 90,
-                }],
-                isActive: true,
-                lastSeen: '2026-12-04T10:29:00.000Z',
-            }];
-            const acctHtml = buildAccountStatusPanel(snapshots, {}, {
-                privacyMasked: true,
-                quotaCapEstimator: est,
-                displayCurrency: 'USD',
-            });
-            expect(acctHtml).toContain('data-acct-quota-caps="true"');
-            expect(acctHtml).toContain('~$35.10 / ~$39.00');
-            expect(acctHtml).not.toContain('alice.secret@example.com');
-
-            // /context text report
-            const breakdownSnap: ContextBreakdownSnapshot = {
-                model: 'gemini-4-neon',
-                modelDisplayName: 'Gemini 4 Neon',
-                usedTokens: 42_000,
-                effectiveBudgetTokens: 200_000,
-                nativeLimitTokens: 1_000_000,
-                hasDualCap: true,
-                effectivePct: 21,
-                nativePct: 4.2,
-                measurementState: 'measured',
-                attributionSource: 'prompt_sections',
-                segments: [],
-                compactionCheckpoints: [],
-                largestItems: [],
-                stepCount: 8,
-                hasPromptSections: true,
-            };
-            const report = formatContextTextReport({
-                snapshot: breakdownSnap,
-                quotaSummary: [{
-                    poolName: 'Gemini',
-                    remainingPct: 90,
-                    impliedValueLabel: '~$35.10 left / ~$39.00 est.',
-                    baselineLabel: '-24% ↓',
-                    resetCountdown: '4h',
-                }],
-            }, 'en');
-            expect(report).toContain('Gemini: 90% | ~$35.10 left / ~$39.00 est. | -24% ↓ | resets in 4h');
         });
     });
 

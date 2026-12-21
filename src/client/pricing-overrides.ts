@@ -15,6 +15,8 @@ export interface ModelPricingOverride {
     output: number;
     cacheRead: number;
     cacheWrite: number;
+    cacheWrite5m?: number;
+    cacheWrite1h?: number;
     thinking: number;
 }
 
@@ -38,7 +40,8 @@ export function collectPricingInputOverrides(
         const input = inputs[i];
         const model = (input.getAttribute('data-model') || '').trim();
         const rawField = input.getAttribute('data-field') || '';
-        if (!model || !validFields[rawField]) { continue; }
+        if (!model || !Object.hasOwn(validFields, rawField)) { continue; }
+        if (model === 'prototype' || Object.hasOwn(Object.prototype, model)) { throw new Error('INVALID_PRICING'); }
 
         const field = rawField as keyof ModelPricingOverride;
         fieldCounts[model] = (fieldCounts[model] || 0) + 1;
@@ -60,6 +63,13 @@ export function collectPricingInputOverrides(
                 cacheWrite: Number.isFinite(cacheWrite) && cacheWrite >= 0 ? cacheWrite : 0,
                 thinking: 0,
             };
+            for (const ttl of ['5m', '1h'] as const) {
+                const rate = input.getAttribute('data-cache-write-' + ttl);
+                if (rate == null || !rate.trim()) { continue; }
+                const n = Number(rate);
+                if (!Number.isFinite(n) || n < 0) { throw new Error('INVALID_PRICING'); }
+                values[model][`cacheWrite${ttl}`] = n;
+            }
             presentFields[model] = new Set();
         }
         values[model][field] = value;

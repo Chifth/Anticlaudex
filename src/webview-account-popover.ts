@@ -3,11 +3,11 @@
  *
  * Extracted cleanly from `src/activity-panel.ts` so Wave 2B can cut over `webview-document.ts`,
  * `webview-profile-tab.ts`, and `webview-panel.ts` without importing legacy `activity-panel.ts`.
- * Enforces pre-DOM string redaction (`[已打码]` / `[Masked]`, zero CSS `filter: blur()`).
+ * Enforces pre-DOM string redaction (`[Masked]`, zero CSS `filter: blur()`).
  */
 
-import { formatNumber, tBi, tReg } from './i18n-core';
-import { esc, richTipAttrs, tBiHtml, toSafeTipKey } from './webview-helpers';
+import { formatNumber, tReg } from './i18n-core';
+import { esc, richTipAttrs, toSafeTipKey } from './webview-helpers';
 import { ICON } from './webview-icons';
 import { currentAICredits, formatCreditTypeLabel } from './account-credits';
 import { maskAccountText, maskedControlHandle, maskQuotaCapOutput, maskQuotaChipOutput } from './core/privacy-mask';
@@ -165,7 +165,7 @@ export function buildAccountStatusPanel(
                               ? maskAccountText(snap.tierName || snap.planName)
                               : snap.tierName || snap.planName,
                       )
-                    : tBiHtml('Standard', '标准版');
+                    : 'Standard';
 
             const pools = snap.resetPools || [];
             let resetHtml = '';
@@ -181,32 +181,32 @@ export function buildAccountStatusPanel(
                         const chips = labels.slice(0, 3).map((name, mi) =>
                             `<span class="acct-pool-model" ${richTipAttrs(
                                 `acct-pool-model-${key}-${mi}`, name,
-                                tBi('Models with this reset time', '共用重置时间的模型'),
+                                'Models with this reset time',
                             )}>${esc(name)}</span>`,
                         ).join('');
                         const extra = labels.slice(3);
                         const names = extra.length ? esc(extra.join(', ')) : '';
                         const more = extra.length
                             ? `<details><summary class="acct-pool-more" ${richTipAttrs(
-                                `acct-pool-more-${key}`, tBi('Other models', '其他模型'), extra.join(', '),
-                            )}>+${extra.length} ${tBiHtml('models', '个模型')}</summary>${names}</details>` : '';
+                                `acct-pool-more-${key}`, 'Other models', extra.join(', '),
+                            )}>+${extra.length} ${'models'}</summary>${names}</details>` : '';
                         const models = `<div class="acct-pool-models">${chips}${more}</div>`;
                         const expired = diff !== null && diff <= 0;
                         const rem = pool.remainingPercent ?? null;
                         const idle = pool.hasUsage === false;
                         const isCachedReady = !snap.isActive && expired && !idle;
                         const state = isCachedReady
-                            ? tBi('Quota reset · Ready', '配额已重置 · 可切换')
-                            : expired ? tBi('Awaiting update', '等待读取')
-                            : diff === null ? tBi('Reset time unavailable', '暂无重置时间')
-                            : tBi('Reset', '重置') + ' ' + formatResetCountdown(pool.resetTime, nowMs);
+                            ? 'Quota reset · Ready'
+                            : expired ? 'Awaiting update'
+                            : diff === null ? 'Reset time unavailable'
+                            : 'Reset' + ' ' + formatResetCountdown(pool.resetTime, nowMs);
                         const meta = idle
-                            ? tBi('No recorded usage', '未记录到用量')
+                            ? 'No recorded usage'
                             : isCachedReady
-                              ? tBi('Quota reset · Ready to switch', '配额已重置 · 可切换至该账号')
+                              ? 'Quota reset · Ready to switch'
                               : state;
                         const resetTip = richTipAttrs(`acct-pool-state-${key}`, meta,
-                            valid ? reset.toLocaleString() : tBi('Reset time unavailable', '暂无重置时间'));
+                            valid ? reset.toLocaleString() : 'Reset time unavailable');
                         const statusClass = isCachedReady
                             ? ' acct-reset-countdown-ready'
                             : (diff !== null && diff > 0 && diff < 1800000 ? ' acct-reset-countdown-warn' : '');
@@ -214,10 +214,10 @@ export function buildAccountStatusPanel(
                         const vis = resolveQuotaUsedBarVisual(expired ? null : rem);
                         const left = options?.quotaDirectionMode !== 'used';
                         const pct = vis.usedPct === null ? null : left ? rem : vis.usedPct;
-                        const dir = left ? tBi('Remaining', '剩余') : tBi('Used', '已用');
-                        const value = pct === null ? tBi('Unknown', '未知') : formatQuotaLevelPercent(pct, !left);
+                        const dir = left ? 'Remaining' : 'Used';
+                        const value = pct === null ? 'Unknown' : formatQuotaLevelPercent(pct, !left);
                         const tip = richTipAttrs(`acct-pool-quota-${key}`, `${dir} ${value}`,
-                            tBi('Based on the lowest remaining share in the group.', '按组内最低剩余比例显示。'));
+                            'Based on the lowest remaining share in the group.');
                         const bar = pct === null ? '' : `<span class="acct-quota-fill" style="width:${Number(pct.toPrecision(14))}%;background:${vis.barColor}"></span>`;
                         return `<div class="acct-pool-row">${models}${status}
                             <span class="acct-quota-wrap" ${tip} tabindex="0">${esc(dir)}
@@ -233,25 +233,25 @@ export function buildAccountStatusPanel(
             const statusTag = snap.isActive
                 ? `<span class="acct-tag-active" ${richTipAttrs(
                       `acct-status-${acctKey}`,
-                      tBi('Active Account', '当前在线账号'),
+                      'Active Account',
                       isExternalProvider
-                          ? tBi('Detected via local CLI telemetry.', '通过本机 CLI 遥测检测到。')
-                          : tBi('Signed in to Antigravity.', '当前登录的账号。'),
-                  )}>${tBiHtml('Active', '在线')}</span>`
+                          ? 'Detected via local CLI telemetry.'
+                          : 'Signed in to Antigravity.',
+                  )}>${'Active'}</span>`
                 : `<span class="acct-tag-cached" ${richTipAttrs(
                       `acct-status-${acctKey}`,
-                      tBi('Cached Account', '已缓存账号'),
-                      tBi('Saved locally at last sign-in.', '上次登录时保存在本机的记录。'),
-                      snap.lastSeen ? tBi(`Last seen: ${snap.lastSeen}`, `上次同步：${snap.lastSeen}`) : undefined,
-                  )} tabindex="0">${tBiHtml('Cached', '已缓存')}</span>`;
+                      'Cached Account',
+                      'Saved locally at last sign-in.',
+                      snap.lastSeen ? `Last seen: ${snap.lastSeen}` : undefined,
+                  )} tabindex="0">${'Cached'}</span>`;
 
             const isCachedAccountReady = !snap.isActive && hasReadyPoolInSnapshot(snap, nowMs);
             const readyTag = isCachedAccountReady
                 ? `<span class="acct-tag-ready" ${richTipAttrs(
                       `acct-ready-${acctKey}`,
-                      tBi('Quota Reset', '配额已重置'),
-                      tBi('At least one model pool passed its reset time. Switch to this account to refresh live readings.', '至少一个模型池已到重置时间，切换到该账号可刷新实时配额。'),
-                  )} tabindex="0">${tBiHtml('Quota reset', '配额已重置')}</span>`
+                      'Quota Reset',
+                      'At least one model pool passed its reset time. Switch to this account to refresh live readings.',
+                  )} tabindex="0">${'Quota reset'}</span>`
                 : '';
 
             const deleteAttrs = privacyMasked
@@ -260,9 +260,9 @@ export function buildAccountStatusPanel(
             const deleteLink = !snap.isActive
                 ? `<button type="button" class="acct-delete-link acct-delete-btn" ${deleteAttrs} ${richTipAttrs(
                       `acct-delete-${acctKey}`,
-                      tBi('Remove Cached Account', '移除缓存账号'),
-                      tBi('Only removes this local snapshot. Your account stays signed in.', '仅移除本机记录，不会退出账号。'),
-                  )}>${tBiHtml('Remove local record', '移除本机记录')}</button>`
+                      'Remove Cached Account',
+                      'Only removes this local snapshot. Your account stays signed in.',
+                  )}>${'Remove local record'}</button>`
                 : '';
 
             const dedupedCredits =
@@ -283,7 +283,7 @@ export function buildAccountStatusPanel(
                     const valueHtml =
                         c.creditAmount !== null
                             ? `<b>${formatNumber(c.creditAmount)}</b>`
-                            : `<span class="acct-credit-unknown">${tBiHtml('Not reported', '未上报')}</span>`;
+                            : `<span class="acct-credit-unknown">${'Not reported'}</span>`;
                     return `<span class="acct-credit-chip"><span>${labelHtml}</span> ${valueHtml}</span>`;
                 })
                 .join('');
@@ -298,9 +298,8 @@ export function buildAccountStatusPanel(
                 const daysLeft = getDaysUntilBillingDay(billingDay);
                 const expiryTip = richTipAttrs(
                     `acct-expiry-${acctKey}`,
-                    tBi('Monthly credit reminder', '每月积分提醒日'),
-                    tBi(`Local billing day reminder (day ${billingDay}). Edit in Quotas.`,
-                        `按本机账单日（每月 ${billingDay} 日）提醒，可在配额页修改。`),
+                    'Monthly credit reminder',
+                    `Local billing day reminder (day ${billingDay}). Edit in Quotas.`,
                 );
                 if (daysLeft !== null) {
                     expiryChip = `<span class="acct-credit-chip acct-expiry-chip${daysLeft === 0 ? ' is-today' : ''}" ${expiryTip} tabindex="0">${creditReminderHtml(daysLeft)}</span>`;
@@ -373,7 +372,7 @@ export function buildAccountStatusPanel(
                 }
             }
             if (capChipItems.length > 0) {
-                quotaCapRow = `<div class="acct-credits acct-quota-caps" data-acct-quota-caps="true">${tBiHtml('Estimated quota value, not a balance', '配额估算，非余额')}${capChipItems.join('')}</div>`;
+                quotaCapRow = `<div class="acct-credits acct-quota-caps" data-acct-quota-caps="true">${'Estimated quota value, not a balance'}${capChipItems.join('')}</div>`;
             }
 
             const isHashedEmail = isHashedAcctEmail(snap.email);
@@ -382,7 +381,7 @@ export function buildAccountStatusPanel(
                 : snap.name || (isHashedEmail ? shortHashedAcctLabel(snap.email) : '—');
             const displayedEmail = privacyMasked && !isExternalProvider
                 ? (isHashedEmail ? tReg('privacy.maskedToken') : (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken')))
-                : (isHashedEmail ? tBi('Sign in once to show Google email', '登录一次即可显示邮箱') : snap.email);
+                : (isHashedEmail ? 'Sign in once to show Google email' : snap.email);
 
             return `<div class="acct-card${isCachedAccountReady ? ' is-ready' : ''}"${snap.provider ? ` data-acct-provider="${esc(snap.provider)}"` : ''}>
             <div class="acct-indicator ${indicatorClass}${isCachedAccountReady ? ' acct-indicator-ready' : ''}"></div>
@@ -401,13 +400,13 @@ export function buildAccountStatusPanel(
 
     const privacyToggleBtn = `<button type="button" class="acct-privacy-toggle${privacyMasked ? ' is-masked' : ''}" data-action="togglePrivacyMask" aria-pressed="${privacyMasked ? 'true' : 'false'}" ${richTipAttrs(
         'acct-privacy-toggle',
-        privacyMasked ? tBi('Reveal Account Info', '显示账号信息') : tBi('Mask Account Info', '隐藏账号信息'),
+        privacyMasked ? 'Reveal Account Info' : 'Mask Account Info',
         privacyMasked
-            ? tBi('Show real account names and emails in this panel.', '在面板中显示真实账号名称和邮箱。')
-            : tBi('Hide account names and emails for screen sharing.', '隐藏账号名称和邮箱，方便录屏或分享。'),
-    )}>${ICON.shield} <span>${privacyMasked ? tBiHtml('Reveal', '显示') : tBiHtml('Mask', '隐藏')}</span></button>`;
+            ? 'Show real account names and emails in this panel.'
+            : 'Hide account names and emails for screen sharing.',
+    )}>${ICON.shield} <span>${privacyMasked ? 'Reveal' : 'Mask'}</span></button>`;
 
-    return `<div class="acct-panel"><div class="acct-panel-header">${ICON.user} <span>${tBiHtml('Account Status', '账号状态')}</span> <span class="acct-panel-count">(${sorted.length})</span>${privacyToggleBtn}</div>${cards}</div>`;
+    return `<div class="acct-panel"><div class="acct-panel-header">${ICON.user} <span>${'Account Status'}</span> <span class="acct-panel-count">(${sorted.length})</span>${privacyToggleBtn}</div>${cards}</div>`;
 }
 
 export function getAccountPopoverStyles(): string {

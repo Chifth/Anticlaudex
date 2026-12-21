@@ -10,7 +10,6 @@
 !dist-stage/ide/extension.js
 
 # Explicit exclusions (defense-in-depth; never shipped in VSIX)
-readme_CN.md
 DESIGN.md
 PRODUCT.md
 AGENTS.md

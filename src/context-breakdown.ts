@@ -21,7 +21,7 @@ import {
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
-export type ReportLanguage = 'en' | 'zh' | 'both';
+export type ReportLanguage = 'en';
 
 export type ContextCategoryKey =
     | 'system'
@@ -49,11 +49,8 @@ export type AttributionSource =
 export interface ContextCategoryMeta {
     key: ContextCategoryKey;
     labelEn: string;
-    labelZh: string;
     descEn: string;
-    descZh: string;
     tipEn: string;
-    tipZh: string;
     colorToken: string;
     fallbackColor: string;
 }
@@ -61,18 +58,14 @@ export interface ContextCategoryMeta {
 export interface ContextFreeSpaceMeta {
     key: 'free';
     labelEn: string;
-    labelZh: string;
     descEn: string;
-    descZh: string;
     tipEn: string;
-    tipZh: string;
     colorToken: string;
 }
 
 export interface ContextCategorySegment {
     key: ContextCategoryKey;
     labelEn: string;
-    labelZh: string;
     colorToken: string;
     tokens: number;
     /** Percentage of effective budget (or share of usedTokens when budget is unavailable). */
@@ -89,7 +82,6 @@ export interface DotMatrixCell {
     category: ContextCategoryKey | 'free';
     colorToken: string;
     labelEn: string;
-    labelZh: string;
     isFree: boolean;
 }
 
@@ -446,99 +438,72 @@ export const CONTEXT_CATEGORY_META: Record<ContextCategoryKey, ContextCategoryMe
     system: {
         key: 'system',
         labelEn: 'System Prompt',
-        labelZh: '系统提示',
         descEn: 'Base system instructions, environment metadata, and compaction summaries injected by Antigravity.',
-        descZh: '由 Antigravity 自动注入的系统指令、环境上下文与压缩摘要。',
         tipEn: 'Platform-managed baseline; start a fresh handoff session if older compaction summaries accumulate.',
-        tipZh: '由平台自动维护；若多次压缩后摘要堆积偏多，建议通过交接提示词开启新会话。',
         colorToken: '--ctx-cat-system',
         fallbackColor: '#7C93B0',
     },
     rules_skills: {
         key: 'rules_skills',
         labelEn: 'Rules & Skills',
-        labelZh: '规则与技能',
         descEn: 'Active global/workspace rules, AGENTS.md guidelines, and loaded skill instructions.',
-        descZh: '当前生效的全局/工作区规则、AGENTS.md 约束与已加载的技能说明。',
         tipEn: 'Keep rules concise and disable unused skills to lower fixed per-turn overhead.',
-        tipZh: '精简规则文案并停用当前不需要的技能，可降低每轮对话的固定占用。',
         colorToken: '--ctx-cat-rules-skills',
         fallbackColor: '#F97352',
     },
     plugins_mcp: {
         key: 'plugins_mcp',
         labelEn: 'Plugins & MCP',
-        labelZh: '插件与 MCP',
         descEn: 'Tool declarations and responses from installed plugins and connected MCP servers.',
-        descZh: '已安装插件与 MCP 服务器注册的工具定义及返回结果。',
         tipEn: 'Disable unused MCP servers or plugins—their tool schemas are included on every turn.',
-        tipZh: '关闭暂不使用的 MCP 服务或插件，减少每轮重复发送的工具定义开销。',
         colorToken: '--ctx-cat-plugins-mcp',
         fallbackColor: '#22D3EE',
     },
     subagents: {
         key: 'subagents',
         labelEn: 'Subagents',
-        labelZh: '子智能体',
         descEn: 'Delegated subagent specs, swarm coordination briefs, and returned summaries.',
-        descZh: '子智能体配置说明、协作任务指派与执行汇报结果。',
         tipEn: 'Ask subagents to return concise summaries rather than raw logs to protect the main window.',
-        tipZh: '让子智能体仅返回精简结论而非完整日志，可显著减少主上下文占用。',
         colorToken: '--ctx-cat-subagents',
         fallbackColor: '#F472B6',
     },
     user: {
         key: 'user',
         labelEn: 'User Messages',
-        labelZh: '用户消息',
         descEn: 'Your prompts, pasted snippets, and follow-up messages across this conversation.',
-        descZh: '你在本会话中发送的提问、粘贴片段与追问消息。',
         tipEn: 'Reference file paths instead of pasting large code blocks or terminal logs directly.',
-        tipZh: '尽量直接引用文件路径，避免在输入框中粘贴大段源码或终端日志。',
         colorToken: '--ctx-cat-user',
         fallbackColor: '#3B82F6',
     },
     assistant_thinking: {
         key: 'assistant_thinking',
         labelEn: 'Assistant & Thinking',
-        labelZh: '助手与思考',
         descEn: 'Model replies and internal reasoning (Thinking) tokens retained in context.',
-        descZh: '模型已生成的回复正文与思考过程（Thinking）所占用的上下文空间。',
         tipEn: 'Use a lower effort tier for routine edits, or hand off to a fresh thread when answers grow long.',
-        tipZh: '日常小改动可切换到较低思考档位，长对话接近上限时及时交接开启新会话。',
         colorToken: '--ctx-cat-assistant',
         fallbackColor: '#A855F7',
     },
     tools: {
         key: 'tools',
         labelEn: 'Tools & Results',
-        labelZh: '工具与结果',
         descEn: 'Tool call arguments, terminal command outputs, grep matches, and build or test logs.',
-        descZh: '工具调用参数、终端命令输出、搜索结果与构建测试日志。',
         tipEn: 'Filter verbose command output (tail/grep) and avoid printing full build or test logs.',
-        tipZh: '缩小搜索范围并过滤冗余终端输出，避免一次性打印整段构建或测试日志。',
         colorToken: '--ctx-cat-tools',
         fallbackColor: '#F5B841',
     },
     media_files: {
         key: 'media_files',
         labelEn: 'Files & Media',
-        labelZh: '文件与媒体',
         descEn: 'Files read into context, diffs, screenshots, images, and attached documents.',
-        descZh: '已读取的代码文件、差异对比、截图、图片与附件文档。',
         tipEn: 'Read targeted line ranges for large files and avoid keeping unnecessary screenshots.',
-        tipZh: '大文件按需读取指定行段，并减少在长对话中保留无用图片或大附件。',
         colorToken: '--ctx-cat-media',
         fallbackColor: '#22C55E',
     },
     other: {
         key: 'other',
         labelEn: 'Other Context',
-        labelZh: '其他上下文',
         descEn: 'Conversation framing and prompt tokens not tagged with a more specific category.',
-        descZh: '未标注具体分类的对话历史与其余提示词开销。',
         tipEn: 'Typically drops automatically after auto-compaction or starting a fresh handoff session.',
-        tipZh: '通常会在触发自动压缩或通过交接提示词开启新会话后明显回落。',
         colorToken: '--ctx-cat-other',
         fallbackColor: '#A8A29E',
     },
@@ -547,11 +512,8 @@ export const CONTEXT_CATEGORY_META: Record<ContextCategoryKey, ContextCategoryMe
 export const CONTEXT_FREE_SPACE_META: ContextFreeSpaceMeta = {
     key: 'free',
     labelEn: 'Free Space',
-    labelZh: '剩余空间',
     descEn: 'Unallocated tokens remaining before Antigravity reaches its auto-compaction ceiling.',
-    descZh: '距离 Antigravity 自动压缩上限前仍可自由使用的上下文余量。',
     tipEn: 'Copy a Handoff Prompt before free space drops below 20% to keep responses sharp and avoid surprise compaction.',
-    tipZh: '当剩余空间低于 20% 时，建议复制交接提示词开启新会话，保持响应质量并避免被动压缩。',
     colorToken: '--ctx-cat-free',
 };
 
@@ -617,12 +579,6 @@ function formatCompactTokens(tokens: number): string {
         return `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
     }
     return String(Math.round(tokens));
-}
-
-function biText(en: string, zh: string, lang: ReportLanguage): string {
-    if (lang === 'en') { return en; }
-    if (lang === 'zh') { return zh; }
-    return `${en} / ${zh}`;
 }
 
 // ─── Token Type & Step Classification ────────────────────────────────────────
@@ -1872,7 +1828,6 @@ export function parseContextBreakdown(input: ContextBreakdownInput): ContextBrea
         segments.push({
             key,
             labelEn: meta.labelEn,
-            labelZh: meta.labelZh,
             colorToken: meta.colorToken,
             tokens: entry.tokens,
             pct: pctDenominator > 0 ? round1((entry.tokens / pctDenominator) * 100) : 0,
@@ -1943,7 +1898,7 @@ function mergeStepAttribution(
  * - Clamps cleanly when `totalTokens >= capacityTokens` (overflow -> 0 free dots).
  */
 export function buildDotMatrix(
-    segments: ReadonlyArray<Pick<ContextCategorySegment, 'key' | 'tokens' | 'labelEn' | 'labelZh' | 'colorToken'>>,
+    segments: ReadonlyArray<Pick<ContextCategorySegment, 'key' | 'tokens' | 'labelEn' | 'colorToken'>>,
     totalTokens: number,
     capacityTokens: number,
     gridSize = 100,
@@ -1961,7 +1916,6 @@ export function buildDotMatrix(
                 category: 'free',
                 colorToken: FREE_CELL_META.colorToken,
                 labelEn: FREE_CELL_META.labelEn,
-                labelZh: FREE_CELL_META.labelZh,
                 isFree: true,
             });
         }
@@ -1986,7 +1940,6 @@ export function buildDotMatrix(
             category: seg.key,
             colorToken: seg.colorToken,
             labelEn: seg.labelEn,
-            labelZh: seg.labelZh,
             isFree: false,
         }));
     }
@@ -2041,7 +1994,6 @@ export function buildDotMatrix(
                 category: seg.key,
                 colorToken: seg.colorToken,
                 labelEn: seg.labelEn,
-                labelZh: seg.labelZh,
                 isFree: false,
             });
         }
@@ -2068,29 +2020,13 @@ export function formatDotMatrixRows(cells: readonly DotMatrixCell[], cols = 20):
 export function getMeasurementNote(state: ContextMeasurementState, lang: ReportLanguage): string {
     switch (state) {
         case 'measured':
-            return biText(
-                'Measured from Language Server model telemetry.',
-                '来自语言服务器模型遥测实测数据。',
-                lang,
-            );
+            return 'Measured from Language Server model telemetry.';
         case 'estimated_post_compaction':
-            return biText(
-                'Estimated (post-compaction): a compaction checkpoint occurred after the latest model generation.',
-                '估算（压缩后）：最近一次模型生成后发生了上下文压缩检查点。',
-                lang,
-            );
+            return 'Estimated (post-compaction): a compaction checkpoint occurred after the latest model generation.';
         case 'estimated_rewind':
-            return biText(
-                'Estimated (rewind): step count shrank below previous peak; classified as rewind, not compaction.',
-                '估算（回退）：步骤数低于先前峰值，判定为会话回退而非自动压缩。',
-                lang,
-            );
+            return 'Estimated (rewind): step count shrank below previous peak; classified as rewind, not compaction.';
         case 'awaiting_generation':
-            return biText(
-                'Awaiting generation: no completed model usage reported yet; showing observed step telemetry only.',
-                '等待生成：尚无已完成模型用量上报，仅展示已观测步骤遥测。',
-                lang,
-            );
+            return 'Awaiting generation: no completed model usage reported yet; showing observed step telemetry only.';
     }
 }
 
@@ -2100,16 +2036,16 @@ function buildAsciiProgressBar(pct: number, width = 20): string {
     return `[${'█'.repeat(filled)}${'░'.repeat(Math.max(0, width - filled))}]`;
 }
 
-function getCategoryLabel(seg: Pick<ContextCategorySegment, 'labelEn' | 'labelZh'>, lang: ReportLanguage): string {
-    return biText(seg.labelEn, seg.labelZh, lang);
+function getCategoryLabel(seg: Pick<ContextCategorySegment, 'labelEn'>, lang: ReportLanguage): string {
+    return seg.labelEn;
 }
 
 function getStartKindLabel(kind: 'cold' | 'partial' | 'warm' | 'unknown', lang: ReportLanguage): string {
     switch (kind) {
-        case 'cold': return biText('Cold Start', '冷启动', lang);
-        case 'partial': return biText('Partial Cache', '部分缓存', lang);
-        case 'warm': return biText('Warm Cache', '热缓存', lang);
-        default: return biText('Unknown', '未知', lang);
+        case 'cold': return 'Cold Start';
+        case 'partial': return 'Partial Cache';
+        case 'warm': return 'Warm Cache';
+        default: return 'Unknown';
     }
 }
 
@@ -2124,49 +2060,49 @@ export function formatContextTextReport(
     const { snapshot } = input;
     const lines: string[] = [];
 
-    const headerTitle = biText('Context Window Report', '上下文窗口报告', lang);
+    const headerTitle = 'Context Window Report';
     lines.push(`=== ${headerTitle} ===`);
 
     if (input.title) {
-        lines.push(`${biText('Session', '会话', lang)}: ${sanitizeTitle(input.title, 100)}`);
+        lines.push(`${'Session'}: ${sanitizeTitle(input.title, 100)}`);
     }
     if (input.workspacePath) {
         const branchSuffix = input.branchName ? ` (${input.branchName})` : '';
-        lines.push(`${biText('Workspace', '工作区', lang)}: ${input.workspacePath}${branchSuffix}`);
+        lines.push(`${'Workspace'}: ${input.workspacePath}${branchSuffix}`);
     }
 
     const modelIdSuffix = snapshot.model && snapshot.model !== snapshot.modelDisplayName
         ? ` (${snapshot.model})`
         : '';
-    lines.push(`${biText('Model', '模型', lang)}: ${snapshot.modelDisplayName}${modelIdSuffix}`);
+    lines.push(`${'Model'}: ${snapshot.modelDisplayName}${modelIdSuffix}`);
 
     // Usage bar & Dual-Cap line
     const bar = buildAsciiProgressBar(snapshot.effectivePct, 20);
     if (snapshot.effectiveBudgetTokens > 0) {
         const capLabel = snapshot.hasDualCap
-            ? biText('effective budget', '有效预算', lang)
-            : biText('limit', '上限', lang);
+            ? 'effective budget'
+            : 'limit';
         lines.push(
-            `${biText('Usage', '用量', lang)}: ${bar} ${snapshot.effectivePct.toFixed(1)}% ` +
+            `${'Usage'}: ${bar} ${snapshot.effectivePct.toFixed(1)}% ` +
             `(${formatCompactTokens(snapshot.usedTokens)} / ${formatCompactTokens(snapshot.effectiveBudgetTokens)} ${capLabel})`,
         );
         if (snapshot.hasDualCap) {
             lines.push(
-                `${biText('Native Ceiling', '原生上限', lang)}: ` +
+                `${'Native Ceiling'}: ` +
                 `${formatCompactTokens(snapshot.nativeLimitTokens)} (${snapshot.nativePct.toFixed(1)}%)`,
             );
         }
     } else {
-        lines.push(`${biText('Usage', '用量', lang)}: ${formatCompactTokens(snapshot.usedTokens)} tokens`);
+        lines.push(`${'Usage'}: ${formatCompactTokens(snapshot.usedTokens)} tokens`);
     }
 
     // Measurement state & compaction checkpoints
-    lines.push(`${biText('Status', '状态', lang)}: ${getMeasurementNote(snapshot.measurementState, lang)}`);
+    lines.push(`${'Status'}: ${getMeasurementNote(snapshot.measurementState, lang)}`);
     if (snapshot.compactionCheckpoints.length > 0) {
         const latestCp = snapshot.compactionCheckpoints[snapshot.compactionCheckpoints.length - 1];
         lines.push(
-            `${biText('Compactions', '压缩记录', lang)}: ${snapshot.compactionCheckpoints.length} ` +
-            `(${biText('latest saved', '最近节省', lang)} ${formatCompactTokens(latestCp.savedTokens)}: ` +
+            `${'Compactions'}: ${snapshot.compactionCheckpoints.length} ` +
+            `(${'latest saved'} ${formatCompactTokens(latestCp.savedTokens)}: ` +
             `${formatCompactTokens(latestCp.beforeTokens)} -> ${formatCompactTokens(latestCp.afterTokens)} @ #${latestCp.stepIndex})`,
         );
     }
@@ -2174,14 +2110,14 @@ export function formatContextTextReport(
     // Optional prompt cache summary
     if (typeof input.cacheHitPct === 'number' && Number.isFinite(input.cacheHitPct)) {
         const kindSuffix = input.turnStartKind ? ` [${getStartKindLabel(input.turnStartKind, lang)}]` : '';
-        lines.push(`${biText('Prompt Cache', '提示词缓存', lang)}: ${input.cacheHitPct.toFixed(1)}%${kindSuffix}`);
+        lines.push(`${'Prompt Cache'}: ${input.cacheHitPct.toFixed(1)}%${kindSuffix}`);
     }
 
     // Category breakdown table
     lines.push('');
-    lines.push(`${biText('Category Breakdown', '分类明细', lang)}:`);
+    lines.push(`${'Category Breakdown'}:`);
     if (snapshot.segments.length === 0) {
-        lines.push(`  (${biText('No attributed token categories yet', '暂无可归因的分类数据', lang)})`);
+        lines.push(`  (${'No attributed token categories yet'})`);
     } else {
         const rows = snapshot.segments.map(seg => ({
             label: getCategoryLabel(seg, lang),
@@ -2201,11 +2137,11 @@ export function formatContextTextReport(
     // Largest items
     if (snapshot.largestItems.length > 0) {
         lines.push('');
-        lines.push(`${biText('Largest Items', '最大占用项', lang)}:`);
+        lines.push(`${'Largest Items'}:`);
         for (let i = 0; i < snapshot.largestItems.length; i++) {
             const item = snapshot.largestItems[i];
             const catMeta = CONTEXT_CATEGORY_META[item.category];
-            const catLabel = biText(catMeta.labelEn, catMeta.labelZh, lang);
+            const catLabel = catMeta.labelEn;
             const stepTag = item.stepIndex !== undefined ? ` #${item.stepIndex}` : '';
             lines.push(
                 `  ${i + 1}. [${catLabel}] ${item.title}${stepTag} — ` +
@@ -2217,20 +2153,20 @@ export function formatContextTextReport(
     // Optional quota summary
     if (input.quotaSummary && input.quotaSummary.length > 0) {
         lines.push('');
-        lines.push(`${biText('Quota Summary', '配额摘要', lang)}:`);
+        lines.push(`${'Quota Summary'}:`);
         for (const q of input.quotaSummary) {
             const pctStr = Number.isFinite(q.remainingPct) ? `${Math.round(q.remainingPct)}%` : 'N/A';
             const parts = [pctStr];
             if (q.impliedValueLabel) { parts.push(q.impliedValueLabel); }
             if (q.baselineLabel) { parts.push(q.baselineLabel); }
-            if (q.resetCountdown) { parts.push(`${biText('resets in', '重置倒计时', lang)} ${q.resetCountdown}`); }
+            if (q.resetCountdown) { parts.push(`${'resets in'} ${q.resetCountdown}`); }
             if (q.runwayLabel) { parts.push(q.runwayLabel); }
             lines.push(`  - ${q.poolName}: ${parts.join(' | ')}`);
         }
     }
     if (input.quotaCapSummary && input.quotaCapSummary.length > 0) {
         lines.push('');
-        lines.push(`${biText('Est. API-Eqv Quota Caps', '估算 API 等效配额', lang)}:`);
+        lines.push(`${'Est. API-Eqv Quota Caps'}:`);
         for (const qc of input.quotaCapSummary) {
             const winParts = [
                 qc.fiveHourText ? `5h ${qc.fiveHourText}` : '',
@@ -2260,37 +2196,37 @@ export function formatHandoffPrompt(
         || snap?.modelDisplayName
         || (input.model ? getModelDisplayName(input.model) : 'Unknown Model');
     const title = (input.title && input.title.trim())
-        || biText('Untitled Conversation', '未命名会话', lang);
+        || 'Untitled Conversation';
     const workspace = (input.workspacePath && input.workspacePath.trim())
-        || biText('(unspecified workspace)', '（未指定工作区）', lang);
+        || '(unspecified workspace)';
 
     const lines: string[] = [];
-    lines.push(`# ${biText('HANDOFF — Session Continuation', 'HANDOFF — 会话交接继续执行', lang)}`);
+    lines.push(`# ${'HANDOFF — Session Continuation'}`);
     lines.push('');
-    lines.push(`## ${biText('Session Context', '会话概况', lang)}`);
-    lines.push(`- **${biText('Workspace', '工作区', lang)}**: \`${workspace}\`${input.branchName ? ` (\`${input.branchName}\`)` : ''}`);
-    lines.push(`- **${biText('Previous Conversation', '原会话', lang)}**: ${sanitizeTitle(title, 120)}`);
-    lines.push(`- **${biText('Model', '模型', lang)}**: ${modelName}`);
+    lines.push(`## ${'Session Context'}`);
+    lines.push(`- **${'Workspace'}**: \`${workspace}\`${input.branchName ? ` (\`${input.branchName}\`)` : ''}`);
+    lines.push(`- **${'Previous Conversation'}**: ${sanitizeTitle(title, 120)}`);
+    lines.push(`- **${'Model'}**: ${modelName}`);
 
     if (snap) {
         if (snap.effectiveBudgetTokens > 0) {
             const dualNote = snap.hasDualCap
-                ? ` (${biText('native', '原生', lang)} ${formatCompactTokens(snap.nativeLimitTokens)}, ${snap.nativePct.toFixed(1)}%)`
+                ? ` (${'native'} ${formatCompactTokens(snap.nativeLimitTokens)}, ${snap.nativePct.toFixed(1)}%)`
                 : '';
             lines.push(
-                `- **${biText('Context Utilization', '上下文占用', lang)}**: ` +
+                `- **${'Context Utilization'}**: ` +
                 `${formatCompactTokens(snap.usedTokens)} / ${formatCompactTokens(snap.effectiveBudgetTokens)} ` +
                 `(${snap.effectivePct.toFixed(1)}%)${dualNote}`,
             );
         } else {
             lines.push(
-                `- **${biText('Context Utilization', '上下文占用', lang)}**: ${formatCompactTokens(snap.usedTokens)} tokens`,
+                `- **${'Context Utilization'}**: ${formatCompactTokens(snap.usedTokens)} tokens`,
             );
         }
-        lines.push(`- **${biText('Telemetry State', '遥测状态', lang)}**: ${getMeasurementNote(snap.measurementState, lang)}`);
+        lines.push(`- **${'Telemetry State'}**: ${getMeasurementNote(snap.measurementState, lang)}`);
         if (snap.compactionCheckpoints.length > 0) {
             lines.push(
-                `- **${biText('Compactions Observed', '已发生压缩', lang)}**: ${snap.compactionCheckpoints.length}`,
+                `- **${'Compactions Observed'}**: ${snap.compactionCheckpoints.length}`,
             );
         }
     }
@@ -2311,7 +2247,7 @@ export function formatHandoffPrompt(
 
     if (topics.length > 0) {
         lines.push('');
-        lines.push(`## ${biText('Active Focus & Key Context', '当前焦点与关键上下文', lang)}`);
+        lines.push(`## ${'Active Focus & Key Context'}`);
         for (const topic of topics.slice(0, 5)) {
             lines.push(`- ${topic}`);
         }
@@ -2322,20 +2258,20 @@ export function formatHandoffPrompt(
         const uniqueTools = [...new Set(input.activeTools.map(t => t.trim()).filter(Boolean))].slice(0, 8);
         if (uniqueTools.length > 0) {
             lines.push('');
-            lines.push(`## ${biText('Top Active Tools', '常用工具', lang)}`);
+            lines.push(`## ${'Top Active Tools'}`);
             lines.push(`- ${uniqueTools.map(t => `\`${t}\``).join(', ')}`);
         }
     }
 
     if (input.notes && input.notes.trim()) {
         lines.push('');
-        lines.push(`## ${biText('Additional Notes', '补充说明', lang)}`);
+        lines.push(`## ${'Additional Notes'}`);
         lines.push(input.notes.trim());
     }
 
     // Resume checklist
     lines.push('');
-    lines.push(`## ${biText('Resume Checklist', '续接检查清单', lang)}`);
+    lines.push(`## ${'Resume Checklist'}`);
     if (input.pendingTasks && input.pendingTasks.length > 0) {
         for (const task of input.pendingTasks) {
             const cleaned = task.trim();
@@ -2345,25 +2281,13 @@ export function formatHandoffPrompt(
         }
     } else {
         lines.push(
-            `- [ ] ${biText(
-                'Inspect current git status, active branch, and recent edits in the workspace before changing files.',
-                '修改文件前先检查当前工作区的 git 状态、所在分支及近期改动。',
-                lang,
-            )}`,
+            `- [ ] ${'Inspect current git status, active branch, and recent edits in the workspace before changing files.'}`,
         );
         lines.push(
-            `- [ ] ${biText(
-                'Re-read the key files and active focus items listed above to rebuild minimal necessary context.',
-                '重新阅读上方列出的关键文件与焦点事项，以最小上下文恢复状态。',
-                lang,
-            )}`,
+            `- [ ] ${'Re-read the key files and active focus items listed above to rebuild minimal necessary context.'}`,
         );
         lines.push(
-            `- [ ] ${biText(
-                'Continue the remaining implementation work and run the relevant compile/test checks to verify.',
-                '继续推进剩余实现任务，并运行相关编译与测试校验结果。',
-                lang,
-            )}`,
+            `- [ ] ${'Continue the remaining implementation work and run the relevant compile/test checks to verify.'}`,
         );
     }
 

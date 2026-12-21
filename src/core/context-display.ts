@@ -917,7 +917,6 @@ export interface ProjectedSessionWatermark {
     readonly positionPct: number;
     readonly exceeded: boolean;
     readonly labelEn: string;
-    readonly labelZh: string;
 }
 
 export interface SessionHealthFacets {
@@ -1062,7 +1061,6 @@ export function projectSessionDisplay(input: ProjectSessionDisplayInput): Projec
             positionPct: roundPct1((LONG_CONTEXT_200K_TOKENS / activeLimitTokens) * 100),
             exceeded: usedTokens !== null && usedTokens > LONG_CONTEXT_200K_TOKENS,
             labelEn: isBillingTier ? '200K Billing Tier' : '200K Long-Ctx Ref',
-            labelZh: isBillingTier ? '200K 阶梯计费线' : '200K 长上下文参考线',
         }));
     }
     if (effectiveBasis === 'native' && hasDualCap && cpLimit !== null && activeLimitTokens !== null) {
@@ -1073,7 +1071,6 @@ export function projectSessionDisplay(input: ProjectSessionDisplayInput): Projec
             positionPct: roundPct1((cpLimit / activeLimitTokens) * 100),
             exceeded: usedTokens !== null && usedTokens >= cpLimit,
             labelEn: 'Auto-Compaction Line',
-            labelZh: '自动压缩触发线',
         }));
     }
 

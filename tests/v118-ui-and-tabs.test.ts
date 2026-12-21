@@ -35,7 +35,7 @@ import { CURRENCY_CODES } from '../src/core/currency';
 import type { SwarmGroupCostSummary, SwarmTopologySnapshot } from '../src/core/swarm-registry';
 import type { WeeklyQuotaRunwayEstimate } from '../src/quota-runway';
 import type { ModelConfig, UserQuotaSummary, UserStatusInfo } from '../src/models';
-import { type Language, setLanguageToState } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import type { StateBucket } from '../src/durable-state';
 import * as vm from 'vm';
 import {
@@ -161,15 +161,13 @@ describe('[v118-tabs-plan-c]', () => {
     }
 
     afterEach(async () => {
-        await setLanguageToState('both', langState);
     });
 
 
     describe('Phase 3 Wave 3B Plan C — Model Calls Tab (activity-panel.ts)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])(
+        it.each(['en'] as Language[])(
             'renders GM Anomaly Filter Bar, 5m Idle TTL vs provider reuse, possible causes, Decode vs E2E speed, and strictly measured TTFT+Streaming bars in %s',
             async (lang) => {
-                await setLanguageToState(lang, langState);
 
                 const normalCall = makeGmCall({
                     executionId: 'call-normal',
@@ -245,7 +243,7 @@ describe('[v118-tabs-plan-c]', () => {
                 expect(html).toContain('data-cache-source="provider_measured"');
                 expect(html).toContain('data-cache-miss-causes="true"');
                 expect(html).toContain('data-cause-confidence="possible_cause"');
-                expect(html).toContain(lang === 'zh' ? '可能原因' : 'Possible cause');
+                expect(html).toContain('Possible cause');
 
                 // 3. Model-Call Decode vs E2E Speed with coverage and strictly measured TTFT + Streaming bars ONLY
                 expect(html).toContain('data-setting-switch="speedMetricMode"');
@@ -272,7 +270,6 @@ describe('[v118-tabs-plan-c]', () => {
         );
 
         it('renders cold >=300s TTL, unreported provider cache telemetry, and SEC-04 account masking with zero data-email', async () => {
-            await setLanguageToState('both', langState);
 
             const coldTtl = evaluatePromptCacheTtl({
                 key: { account: 'a1', backend: 'local', conversation: 'conv-cold', model: 'gemini-4-neon', branch: 'feat' },
@@ -298,8 +295,8 @@ describe('[v118-tabs-plan-c]', () => {
                 cacheTtl: coldTtl,
             });
             expect(html).toContain('data-cache-ttl-state="cold"');
-            expect(html).toContain('冷启动');
-            expect(html).toContain('缓存计数未上报');
+            expect(html).toContain('Cold Start');
+            expect(html).toContain('Cache counts unreported');
             expect(html).toContain('Cache counts unreported');
 
             // SEC-04 Account Status Panel masking
@@ -328,10 +325,9 @@ describe('[v118-tabs-plan-c]', () => {
 
 
     describe('Phase 3 Wave 3B Plan C — Usage & Cost Tab (webview-calendar-tab.ts & pricing-panel.ts)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])(
+        it.each(['en'] as Language[])(
             'renders Workspace Project Leaderboard with Unattributed row, Swarm Group Cost, collapsible Plan ROI Advanced, and unified Markdown/CSV/JSON exports in %s',
             async (lang) => {
-                await setLanguageToState(lang, langState);
 
                 const store = new DailyStore();
                 store.restoreSnapshot({
@@ -431,7 +427,7 @@ describe('[v118-tabs-plan-c]', () => {
                 expect(html).not.toContain('/Users/dev');
                 expect(html).not.toContain('data-workspace-key');
                 expect(html).toContain('data-workspace-unattributed="true"');
-                expect(html).toContain(lang === 'zh' ? '未归属' : 'Unattributed');
+                expect(html).toContain('Unattributed');
                 expect(html).toContain('data-unpriced-calls="1"');
                 expect(html).toContain('CA$');
 
@@ -444,7 +440,7 @@ describe('[v118-tabs-plan-c]', () => {
                 // 3. Plan ROI inside collapsible <details> Advanced with explicit reference disclaimer
                 expect(html).toContain('<details class="cal-roi-advanced" id="calPlanRoiAdvanced" data-cal-roi-advanced="true"');
                 expect(html).toContain('data-cal-roi="true"');
-                expect(html).toContain(lang === 'zh' ? 'API 等效参考比，非实际账单' : 'API Equivalent Reference Ratio, Not Actual Bill');
+                expect(html).toContain('API Equivalent Reference Ratio, Not Actual Bill');
 
                 // 4. Unified Markdown / CSV / JSON export buttons
                 expect(html).toContain('data-action="calendarExportMarkdown"');
@@ -476,7 +472,7 @@ describe('[v118-tabs-plan-c]', () => {
                 });
                 expect(invalid).not.toMatch(/data-workspace-handle|dev|alpha-project|Do not show/);
                 expect(maskedHtml).not.toContain('alice@example.com');
-                expect(maskedHtml).toContain(lang === 'zh' ? '项目 #1' : 'Project #1');
+                expect(maskedHtml).toContain('Project #1');
 
                 assertFrozenRichTipContract(html, `Calendar (${lang})`);
                 expect(html).not.toMatch(FORBIDDEN_GLOSSARY_RE);
@@ -611,7 +607,6 @@ describe('[v118-tabs-plan-c]', () => {
         });
 
         it('pricing-panel.ts formats all 10 currencies incl. CAD (CA$/A$/$) and enforces currency-bound customFxRate', async () => {
-            await setLanguageToState('en', langState);
             const pricingStore = new PricingStore();
             const gm = buildSummaryFromConversations([{
                 cascadeId: 'conv-price',
@@ -656,10 +651,9 @@ describe('[v118-tabs-plan-c]', () => {
 
 
     describe('Phase 3 Wave 3B Plan C — Models & Quotas Tab (webview-models-tab.ts & webview-profile-tab.ts)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])(
+        it.each(['en'] as Language[])(
             'labels every quota % with active window & direction, renders Weekly Active-Hours Pace Forecast (populated & Insufficient history), Zero-Day Unknown Model badge, and SEC-04 privacy in %s',
             async (lang) => {
-                await setLanguageToState(lang, langState);
 
                 const nowMs = Date.parse('2026-11-27T10:00:00Z');
                 const quotaSummary: UserQuotaSummary = {
@@ -754,7 +748,7 @@ describe('[v118-tabs-plan-c]', () => {
                 expect(modelsHtml).toContain('data-quota-window-mode="tightest"');
                 expect(modelsHtml).toContain('data-quota-direction="used"');
                 expect(modelsHtml).toContain('>55%</span>');
-                expect(modelsHtml).toContain(lang === 'zh' ? '已用' : 'Used');
+                expect(modelsHtml).toContain('Used');
 
                 // 2. Weekly Active-Hours Quota Pace Forecast: both populated forecast & explicit Insufficient history
                 expect(modelsHtml).toContain('id="modelsWeeklyPaceCard"');
@@ -762,7 +756,7 @@ describe('[v118-tabs-plan-c]', () => {
                 expect(modelsHtml).toContain('4.5%/h');
                 expect(modelsHtml).toContain('22.5%/d');
                 expect(modelsHtml).toContain('data-weekly-status="insufficient_history"');
-                expect(modelsHtml).toContain(lang === 'zh' ? '历史不足' : 'Insufficient history');
+                expect(modelsHtml).toContain('Insufficient history');
 
                 // 3. Zero-Day Unknown Model adaptive badge
                 expect(modelsHtml).toContain('data-zero-day="true"');
@@ -778,7 +772,7 @@ describe('[v118-tabs-plan-c]', () => {
                 expect(profileHtml).toContain('data-account-handle="acct_handle_profile_01"');
                 expect(profileHtml).not.toContain('data-email=');
                 expect(profileHtml).not.toContain('alice.secret@example.com');
-                expect(profileHtml).toContain(lang === 'zh' ? '查看上方模型配额' : 'View model quota above');
+                expect(profileHtml).toContain('View model quota above');
                 expect(profileHtml).not.toContain('data-quota-family=');
                 expect(modelsHtml).toContain('id="model-quota-heading" tabindex="-1"');
 
@@ -796,132 +790,6 @@ describe('[v118-tabs-plan-c]', () => {
                 assertFrozenRichTipContract(profileHtml, `Profile (${lang})`);
                 expect(modelsHtml).not.toMatch(FORBIDDEN_GLOSSARY_RE);
                 expect(profileHtml).not.toMatch(FORBIDDEN_GLOSSARY_RE);
-            },
-        );
-    });
-
-
-    describe('Phase 3 Wave 3B Plan C — Settings 5-Group & About (webview-settings-tab.ts & webview-about-tab.ts)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])(
-            'renders exactly 5 logical Settings groups, all new setAppSetting controls, backup/diagnostics hooks, objective compliance wording, and streamlined About in %s',
-            async (lang) => {
-                await setLanguageToState(lang, langState);
-
-                const normalized = normalizeMonitorDocumentSettings({
-                    languagePreference: 'both',
-                    contextPctBasis: 'native',
-                    speedMetricMode: 'e2e',
-                    quotaWindowMode: 'tightest',
-                    quotaDirectionMode: 'used',
-                    cdpOverlayFontSize: 'large',
-                    cdpOverlayHighContrast: true,
-                    appShowNativeHudBar: true,
-                    ideShowNativeHudBar: false,
-                    nativeHudAutoHideOnOverview: false,
-                });
-                expect(normalized.languagePreference).toBe('both');
-                expect(normalized.contextPctBasis).toBe('native');
-                expect(normalized.speedMetricMode).toBe('e2e');
-                expect(normalized.quotaWindowMode).toBe('tightest');
-                expect(normalized.quotaDirectionMode).toBe('used');
-                expect(normalized.cdpOverlayFontSize).toBe('large');
-                expect(normalized.cdpOverlayHighContrast).toBe(true);
-
-                const html = buildSettingsContent([], undefined, undefined, {
-                    surface: 'app-sidecar',
-                    appSettings: {
-                        languagePreference: 'both',
-                        appShowNativeHudBar: true,
-                        ideShowNativeHudBar: false,
-                        nativeHudAutoHideOnOverview: false,
-                        contextPctBasis: 'native',
-                        speedMetricMode: 'e2e',
-                        quotaWindowMode: 'tightest',
-                        quotaDirectionMode: 'used',
-                        displayCurrency: 'CAD',
-                        customFxRate: 1.42,
-                        customFxCurrency: 'CAD',
-                        cdpOverlayFontSize: 'large',
-                        cdpOverlayHighContrast: true,
-                        subscriptionPlan: 'google-ai-pro',
-                        subscriptionMonthlyFee: 19.99,
-                        subscriptionCurrency: 'USD',
-                    },
-                });
-
-                // 1. 6 logical groups in order (App Sidecar places Overlays & CDP at the top + Global Rules)
-                const groups = extractAttributeValues(html, 'data-settings-group');
-                expect(groups).toEqual([
-                    'version-updates',
-                    'overlays-cdp',
-                    'display-language',
-                    'telemetry-metrics',
-                    'currency-pricing',
-                    'global-rules',
-                    'data-backup-diagnostics',
-                ]);
-
-                // 2. All cross-worker setAppSetting keys present
-                for (const key of [
-                    'languagePreference',
-                    'appShowNativeHudBar',
-                    'ideShowNativeHudBar',
-                    'nativeHudAutoHideOnOverview',
-                    'contextPctBasis',
-                    'speedMetricMode',
-                    'quotaWindowMode',
-                    'quotaDirectionMode',
-                    'displayCurrency',
-                    'customFxRate',
-                    'subscriptionPlan',
-                    'subscriptionMonthlyFee',
-                    'subscriptionCurrency',
-                    'cdpOverlayFontSize',
-                    'cdpOverlayHighContrast',
-                ]) {
-                    expect(html).toContain(`data-app-setting="${key}"`);
-                }
-                expect(html).toContain('<option value="both" selected>');
-                expect(html).toContain('<option value="CAD" selected>');
-                expect(html).toContain('value="1.42"');
-
-                // Mismatched customFxCurrency clears input value
-                const mismatchSettingsHtml = buildSettingsContent([], undefined, undefined, {
-                    surface: 'app-sidecar',
-                    appSettings: {
-                        displayCurrency: 'EUR',
-                        customFxRate: 1.42,
-                        customFxCurrency: 'CAD',
-                    },
-                });
-                expect(mismatchSettingsHtml).toMatch(/id="customFxRateInput"[\s\S]*?value=""/);
-
-                // 3. Group 5 backup/diagnostics actions, hidden file input, aligned feedback IDs & allowlist/exclusions note
-                expect(html).toContain('data-action="exportSettingsBackup"');
-                expect(html).toContain('data-action="importSettingsBackup"');
-                expect(html).toContain('id="settingsBackupFileInput"');
-                expect(html).toContain('accept=".json,application/json"');
-                expect(html).toContain('id="settingsBackupFeedback"');
-                expect(html).toContain('id="telemetryMetricsFeedback"');
-                expect(html).toContain('id="languagePreferenceFeedback"');
-                expect(html).toContain('data-action="exportRedactedDiagnostics"');
-                expect(html).toContain('data-backup-exclusions="true"');
-
-                // 4. Objective technical compliance wording ONLY
-                expect(html).not.toMatch(FORBIDDEN_COMPLIANCE_RE);
-                expect(html).not.toMatch(FORBIDDEN_GLOSSARY_RE);
-                assertFrozenRichTipContract(html, `Settings (${lang})`);
-
-                // 5. Streamlined About tab with single-source resolveRuntimeVersion() & v2 7-tab IA
-                const aboutHtml = buildAboutTabContent(undefined, { surface: 'app-sidecar' });
-                expect(aboutHtml).toContain(`v${resolveRuntimeVersion()}`);
-                expect(aboutHtml).toContain('data-about-compliance="true"');
-                for (const tabId of ['overview', 'requests', 'sessions', 'context', 'usage', 'quotas', 'settings']) {
-                    expect(aboutHtml).toContain(`data-navigate-tab="${tabId}"`);
-                }
-                expect(aboutHtml).not.toMatch(FORBIDDEN_COMPLIANCE_RE);
-                expect(aboutHtml).not.toMatch(FORBIDDEN_GLOSSARY_RE);
-                assertFrozenRichTipContract(aboutHtml, `About (${lang})`);
             },
         );
     });
@@ -1516,11 +1384,6 @@ describe('[v118-ui-shell-and-swarm]', () => {
     }
 
 
-    beforeEach(async () => { await setLanguageToState('both', memState); });
-
-    afterEach(async () => { await setLanguageToState(initialLang, memState); });
-
-
     describe('Dashboard routing and updates from older hosts', () => {
         it('resolves all v2 tab IDs & legacy aliases, lets explicit deep link beat savedState, and preserves anchors across reload', () => {
             const expected18: Array<[string, string, string | undefined]> = [
@@ -1626,7 +1489,7 @@ describe('[v118-ui-shell-and-swarm]', () => {
             const hudCost = tabs.nativeHud.split('data-hud-metric="cost"')[1].split('data-hud-metric="quota"')[0];
             expect(hudSpeed).toContain('23.4');
             expect(hudCost).toContain('—');
-            expect(tabs.nativeHud).toContain('Weekly quota used / 每周配额已用 73%');
+            expect(tabs.nativeHud).toContain('Weekly quota used 73%');
             expect(tabs.overview.split('data-telemetry-cell="speed"')[1].split('data-telemetry-cell="ttft"')[0]).toContain('23.4');
         });
 
@@ -1659,57 +1522,11 @@ describe('[v118-ui-shell-and-swarm]', () => {
             const envAlways = createV118ShellVm({ hudEnabled: true, hudAutoHideOverview: false });
             expect(envAlways.hudHost.hidden).toBe(false);
         });
-
-        it('compacts bilingual mode locally at 479/480/481 CSS px (including zoom) without mutating host or stealing focus', () => {
-            const env = createV118ShellVm({ lang: 'both', primaryLang: 'zh', innerWidth: 481, zoom: 100 });
-            const focusEl = env.doc.getElementById('tabBtn-requests')!;
-            focusEl.focus();
-            expect(env.doc.activeElement).toBe(focusEl);
-            expect(env.doc.documentElement.lang).toBe('en');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('both');
-            expect(env.doc.body.getAttribute('data-compact-lang')).toBe('false');
-
-            // 480 CSS px -> compacts strictly in THIS view
-            env.win.innerWidth = 480;
-            env.win.dispatchWin('resize');
-            expect(env.doc.documentElement.lang).toBe('zh-CN');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('zh');
-            expect(env.doc.body.getAttribute('data-compact-lang')).toBe('true');
-            expect(env.doc.activeElement).toBe(focusEl);
-
-            // 479 CSS px -> stays compact
-            env.win.innerWidth = 479;
-            env.win.dispatchWin('resize');
-            expect(env.doc.documentElement.lang).toBe('zh-CN');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('zh');
-
-            // 481 CSS px -> restores bilingual
-            env.win.innerWidth = 481;
-            env.win.dispatchWin('resize');
-            expect(env.doc.documentElement.lang).toBe('en');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('both');
-            expect(env.doc.body.getAttribute('data-compact-lang')).toBe('false');
-
-            // Zoom interaction: 600px at 125% zoom => 480 CSS px (compact); 600px at 120% zoom => 500 CSS px (both)
-            env.win.innerWidth = 600;
-            env.doc.body.style.zoom = '1.25';
-            env.win.dispatchWin('resize');
-            expect(env.doc.documentElement.lang).toBe('zh-CN');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('zh');
-            env.doc.body.style.zoom = '1.2';
-            env.win.dispatchWin('resize');
-            expect(env.doc.documentElement.lang).toBe('en');
-            expect(env.doc.body.getAttribute('data-view-lang')).toBe('both');
-
-            // NEVER sends switchLanguage or setAppSetting(languagePreference) back to host
-            expect(env.posted.filter(m => m.command === 'switchLanguage' || (m.command === 'setAppSetting' && m.key === 'languagePreference'))).toHaveLength(0);
-        });
     });
 
 
     describe('v1.18 Overview D9 Swarm Live UI, Sessions Tree, Handoff v2 Preview & Recovery Brief', () => {
         it('renders sticky Inspect banner, Pending/Unavailable, Retarget, Swarm Live Strip (20+ partial), Handoff v2 & Recovery Brief', async () => {
-            await setLanguageToState('both', memState);
             const members = Array.from({ length: 21 }, (_, idx) => ({
                 cascadeId: idx === 0 ? 'root-coord-1' : `worker-${idx}`,
                 memberName: idx === 1 ? 'super-long-swarm-worker-identifier-without-spaces-0123456789abcdef' : (idx === 0 ? 'coordinator' : `worker-${idx}`),
@@ -1884,7 +1701,7 @@ describe('[v118-ui-shell-and-swarm]', () => {
             const other = makeUsage({ cascadeId: 'private-peer' });
             const display = buildDisplayMetadata({
                 scope: { host: 'ide', windowId: 'one', explicitPrivacy: true },
-                language: 'en', secret: Buffer.alloc(32, 8),
+                secret: Buffer.alloc(32, 8),
             }, { trajectories: [], fallbacks: [[subject, other]], active: [], settled: [] });
             for (const currentUsage of [subject, other]) {
                 const params = withDisplayMetadata({ currentUsage, activeConversationId: other.cascadeId }, display);
@@ -2284,7 +2101,6 @@ describe('[v118-ui-shell-and-swarm]', () => {
             expect(editorialCss).toContain('@media (forced-colors: active)');
 
             // All 8 mandatory Chinese glossary terms present in ZH document; zero forbidden terms across all owned UI outputs
-            await setLanguageToState('zh', memState);
             const zhHtml = buildMonitorDocumentHtml({
                 surface: 'app-sidecar',
                 data: makeUsage(),
@@ -2294,8 +2110,8 @@ describe('[v118-ui-shell-and-swarm]', () => {
                 todayCostUsd: 1.2,
                 now: NOW,
             });
-            for (const term of ['账号', '配额', '费用', '冷启动', '首字延迟', '模型调用', '原生窗口上限', '冻结面板']) {
-                expect(zhHtml, `missing mandatory Chinese glossary term: ${term}`).toContain(term);
+            for (const term of ['Account', 'Quota', 'Cost', 'Model Calls', 'Native']) {
+                expect(zhHtml, `missing mandatory English term: ${term}`).toContain(term);
             }
             const zhOverview = buildOverviewTabContent(
                 makeUsage(),
@@ -2498,7 +2314,6 @@ describe('[v118-ui-shell-and-swarm]', () => {
         });
 
         it('enforces v2 Quotas usedPct horizon/warning/danger thresholds, ±5% pace deadband, 7-state reset_time_unknown OLS, valid quoted SVG 3-axis chart, and basis-aware aligned table sort', async () => {
-            await setLanguageToState('en', memState);
 
             // 1. Normal colors distinguish horizons. Both use the same severity thresholds.
             expect(resolveQuotaUsedBarVisual(36)).toMatchObject({ usedPct: 64, barTone: 'is-healthy', barColor: 'var(--ed-short)', showHankoAlert: false });

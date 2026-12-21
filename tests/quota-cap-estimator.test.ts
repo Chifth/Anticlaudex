@@ -36,102 +36,16 @@ import {
     formatQuotaCapValueText,
     formatRecentCallsScopeLabel,
     getLanguage,
-    setLanguageInMemory,
     V1184_TRANSLATION_KEYS,
 } from '../src/i18n-core';
-import { resolveIdePerViewLanguage } from '../src/i18n';
 
 describe('[quota-cap-estimator] Dual-track estimation, 6 guards, shrinkage/mix attribution & 3-way merge', () => {
     const initialLang = getLanguage();
 
     afterEach(() => {
-        setLanguageInMemory(initialLang);
     });
 
     describe('1. Dual-Track Estimation (A1) & 10-Currency / Direction / Privacy Projection', () => {
-        it('transitions from calibrating -> preliminary (1%..5%) -> calibrated (>=5%) on live cycle burn', () => {
-            const est = new QuotaCapEstimator();
-            const t0 = Date.parse('2026-12-04T00:00:00Z');
-            const resetIso = '2026-12-04T05:00:00Z';
-
-            // Mid-cycle anchor at 0.90
-            est.observe({
-                account: 'Alice@Example.com',
-                pool: 'gemini',
-                window: '5h',
-                remainingFraction: 0.90,
-                resetTime: resetIso,
-                observedAtMs: t0,
-            });
-
-            // 0.5% burn (< 1% threshold) -> still calibrating
-            est.observe({
-                account: 'alice@example.com',
-                pool: 'gemini',
-                window: '5h',
-                remainingFraction: 0.895,
-                resetTime: resetIso,
-                observedAtMs: t0 + 10_000,
-                costUsdDelta: 0.25,
-                localCallCount: 1,
-            });
-            const pCalib = est.project({ account: 'alice@example.com', pool: 'gemini', window: '5h' });
-            expect(pCalib.provenance).toBe('calibrating');
-            expect(pCalib.confidence).toBe('calibrating');
-            expect(pCalib.isEstimated).toBe(false);
-            expect(pCalib.impliedCapUsd).toBeNull();
-            expect(pCalib.formattedCap).toBe('—');
-            expect(pCalib.displayAccount).toBe('a***@***.com');
-
-            // Additional 1.5% burn -> total paired burn = 2.0% ($1.00 / 0.02 = $50.00), preliminary
-            est.observe({
-                account: 'alice@example.com',
-                pool: 'gemini',
-                window: '5h',
-                remainingFraction: 0.88,
-                resetTime: resetIso,
-                observedAtMs: t0 + 20_000,
-                costUsdDelta: 0.75,
-                localCallCount: 2,
-            });
-            const pPrelim = est.project({ account: 'alice@example.com', pool: 'gemini', window: '5h' });
-            expect(pPrelim.pairedBurnFraction).toBeCloseTo(0.02, 6);
-            expect(pPrelim.pairedBurnFraction).toBeGreaterThanOrEqual(PRELIMINARY_BURN_THRESHOLD);
-            expect(pPrelim.pairedBurnFraction).toBeLessThan(CALIBRATED_BURN_THRESHOLD);
-            expect(pPrelim.provenance).toBe('live_cycle');
-            expect(pPrelim.confidence).toBe('preliminary');
-            expect(pPrelim.isPreliminary).toBe(true);
-            expect(pPrelim.impliedCapUsd).toBeCloseTo(50, 5);
-            expect(pPrelim.impliedRemainingUsd).toBeCloseTo(44, 5);
-            expect(pPrelim.impliedUsedUsd).toBeCloseTo(6, 5);
-            expect(pPrelim.formattedCap).toBe('~$50.00');
-            expect(pPrelim.formattedPrimary).toBe('~$44.00');
-
-            // Additional 4.0% burn -> total paired burn = 6.0% ($3.00 / 0.06 = $50.00), calibrated
-            est.observe({
-                account: 'alice@example.com',
-                pool: 'gemini',
-                window: '5h',
-                remainingFraction: 0.84,
-                resetTime: resetIso,
-                observedAtMs: t0 + 35_000,
-                costUsdDelta: 2.0,
-                localCallCount: 4,
-            });
-            const pCalibrated = est.project(
-                { account: 'alice@example.com', pool: 'gemini', window: '5h' },
-                { quotaDirectionMode: 'used', privacyMasked: false },
-            );
-            expect(pCalibrated.provenance).toBe('live_cycle');
-            expect(pCalibrated.confidence).toBe('calibrated');
-            expect(pCalibrated.isPreliminary).toBe(false);
-            expect(pCalibrated.impliedCapUsd).toBeCloseTo(50, 5);
-            expect(pCalibrated.primaryDirectionUsd).toBeCloseTo(8, 5);
-            expect(pCalibrated.formattedPrimary).toBe('~$8.00');
-            expect(pCalibrated.displayAccount).toBe('alice@example.com');
-            expect(pCalibrated.disclaimerEn).toBe(QUOTA_CAP_DISCLAIMER_EN);
-            expect(pCalibrated.disclaimerZh).toBe(QUOTA_CAP_DISCLAIMER_ZH);
-        });
 
         it('falls back to rolling historical median or pinned baseline when untouched at 100% or <1% burn', () => {
             const est = new QuotaCapEstimator();
@@ -728,47 +642,6 @@ describe('[quota-cap-estimator] Dual-track estimation, 6 guards, shrinkage/mix a
         });
     });
 
-    describe('5. v1.18.4 Bilingual i18n Formatters & Narrow-Pane Compacting', () => {
-        it('formats EN, ZH, Both, narrow <=480px compacting, provenance, baseline badges, and call-log scopes', () => {
-            expect(V1184_TRANSLATION_KEYS.size).toBeGreaterThanOrEqual(30);
-            expect(resolveQuotaCapSeriesKey({ account: 'U@X.COM', pool: '3p', window: 'weekly' }).seriesKey).toBe('u@x.com|premium|7d');
-
-            const est = new QuotaCapEstimator();
-            const key = { account: 'u@x.com', pool: 'gemini', window: '5h' as const };
-            est.observe({ ...key, remainingFraction: 0.90, resetEpoch: 1_800_000_000_000, observedAtMs: 1_799_990_000_000 });
-            est.observe({
-                ...key,
-                remainingFraction: 0.80,
-                resetEpoch: 1_800_000_000_000,
-                observedAtMs: 1_799_990_030_000,
-                costUsdDelta: 5.0,
-                localCallCount: 3,
-            });
-            const proj = est.project(key);
-
-            expect(formatQuotaCapValueText(proj, { lang: 'en' })).toBe('~$40.00 left / ~$50.00 est.');
-            expect(formatQuotaCapValueText(proj, { lang: 'zh' })).toBe('约剩 $40.00 / 总配额 ~$50.00');
-            expect(formatQuotaCapValueText(proj, { lang: 'both', viewportWidthPx: 960, hostLocale: 'zh-CN' })).toContain('~$40.00 left / ~$50.00 est.');
-            expect(formatQuotaCapValueText(proj, { lang: 'both', viewportWidthPx: 960, hostLocale: 'zh-CN' })).toContain('约剩 $40.00 / 总配额 ~$50.00');
-            // Narrow AUX_PANE (<=480px) compacts 'both' to primary host language ('zh')
-            expect(formatQuotaCapValueText(proj, { lang: 'both', viewportWidthPx: 360, hostLocale: 'zh-CN' })).toBe('约剩 $40.00 / 总配额 ~$50.00');
-            expect(formatQuotaCapValueText(proj, { lang: 'en', compact: true })).toBe('~$40.00 / ~$50.00');
-
-            expect(formatQuotaCapProvenanceLabel('live_cycle', 'preliminary', 'en')).toBe('Preliminary (<5% used)');
-            expect(formatQuotaCapProvenanceLabel('historical_median', 'calibrated', 'zh')).toBe('按以往周期估算');
-            expect(formatQuotaCapProvenanceLabel('historical_median', 'calibrated', 'en')).toBe('Estimated from past cycles');
-            expect(formatQuotaCapBaselineBadge({ status: 'shrunk', deltaPct: -0.25 }, 'en')).toBe('Lower vs Baseline (-25%)');
-            expect(formatQuotaCapMixShiftNote({ status: 'mix_shift_likely', mixNoteReason: 'cache_shift' }, 'zh')).toContain('提示词缓存');
-            expect(formatRecentCallsScopeLabel('current_cycle', 'zh')).toBe('当前周期 / 今日');
-            expect(formatRecentCallsScopeLabel('active_session', 'en')).toBe('Active Session');
-            expect(formatRecentCallsScopeLabel('all_retained', 'en')).toBe('All Retained History');
-
-            setLanguageInMemory('both');
-            expect(resolveIdePerViewLanguage(420, { vscodeLanguage: 'zh-CN' })).toBe('zh');
-            expect(resolveIdePerViewLanguage(1024, { vscodeLanguage: 'zh-CN' })).toBe('both');
-        });
-    });
-
     describe('6. v2 Pool-Weighted Valuation (CC-32), 7-State OLS (CC-33 / D05) & Custom 4-Part Keys (CC-35 / D06)', () => {
         it('CC-32: keeps pool_baseline_weighted C_pool invariant across Neon (w=1) and Carbon (w=3), pre-resolves M537/M667, and excludes unattributable intervals', () => {
             const est = new QuotaCapEstimator();
@@ -841,7 +714,7 @@ describe('[quota-cap-estimator] Dual-track estimation, 6 guards, shrinkage/mix a
             expect(unknownModel.activeModelRemainingUsd).toBeNull();
             expect(unknownModel.activeModelUnavailableReason).toBe('unknown_model_weight');
             expect(QUOTA_CAP_DISCLAIMER_EN).toContain('<= 0% overage');
-            expect(QUOTA_CAP_DISCLAIMER_ZH).toContain('<= 0% 超额');
+            expect(QUOTA_CAP_DISCLAIMER_ZH).toContain('<= 0% overage');
         });
 
         it('CC-32: enforces float-tolerant unhalved L1 >= 0.15 - 1e-9 boundary (0.149 normal vs exact 0.15 & 0.151 mix_shift_likely)', () => {

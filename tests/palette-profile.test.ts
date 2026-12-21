@@ -25,7 +25,7 @@ it('matches the numbered catalogue and both calibrated 36 × 31 originals, befor
     const digest = (rows: unknown[]) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
     expect(palettePresets).toHaveLength(36);
     expect(digest(palettePresets.map(p => [String(p.no).padStart(2, '0'), p.id, p.name, p.group])))
-        .toBe('4df490e4b4e4beea0ebcc7977266210b033125650973a9a570ddfb79902d2a06');
+        .toBe('a5ba8a54ca8e5830588f85c9c2249e324879c3a063fba36e47c235c2d69739f2');
     const hashes = {
         light: '64995b353f20abb10619f26a0d832515d9c9882db871282cb729c3fc2a411653',
         dark: 'd57be9d734823447ba6da51ee927dfad82e0f35fe9e0ac7a343b19164c96e793',
@@ -110,7 +110,7 @@ describe('single palette transfer', () => {
 describe('palette library and active view', () => {
     it('defaults to 02 Pop and drops invalid or over-scoped views in full', () => {
         expect(initial).toEqual({ v: 1, rev: 0, activeId: 'pop', items: [] });
-        expect(palettePresets[1]).toMatchObject({ id: 'pop', no: 2, name: '白底彩色' });
+        expect(palettePresets[1]).toMatchObject({ id: 'pop', no: 2, name: 'Color Pop' });
         expect(paletteView(initial)).toEqual(view);
         expect(parsePaletteView(view)).toEqual(view);
         for (const value of [null, undefined, [], {}, initial, { ...view, base: 'missing' },
@@ -193,7 +193,7 @@ describe('palette library and active view', () => {
         }
         const one = { ...initial, items: [item] };
         expect(parsePaletteProfile({ ...initial, items: [item, { ...item, name: 'Other' }] })).toBeUndefined();
-        for (const name of ['NEON', '霓虹', '35 霓虹', '海  Ｂlue_2-三']) {
+        for (const name of ['NEON', 'Neon', '35 Neon', '海  Ｂlue_2-三']) {
             expect(mutatePalette(one, { op: 'save', item: { ...item, id: 'u-abcdefgh', name }, apply: false })).toBeUndefined();
         }
     });

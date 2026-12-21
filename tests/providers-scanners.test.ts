@@ -32,7 +32,7 @@ import { buildAboutTabContent } from '../src/webview-about-tab';
 import { buildDisplayMetadata, withDisplayMetadata } from '../src/core/display-identity';
 import { buildRequestsChartSvg, decodeRequestRows, type RequestRowsIsland } from '../src/webview-requests-tab';
 import { summarizeOverviewActivity } from '../src/webview-overview-activity';
-import { setLanguageInMemory, getLanguage } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { PricingStore } from '../src/pricing-store';
 import { parseGMEntry } from '../src/gm/parser';
 import { ProviderCacheSizeScanner, formatCacheSizeMb } from '../src/providers/cache-size-scanner';
@@ -171,6 +171,25 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
         expect(snap.quota?.weekly?.remainingPercent).toBe(99);
         expect(snap.todayTotals.calls).toBe(1);
         expect(snap.todayTotals.estimatedCostUsd).toBeGreaterThan(0);
+    });
+
+    it('prices both Claude cache lifetimes once even with an aggregate count', () => {
+        const claudeHomeDir = makeTempDir('acm-claude-mixed-');
+        const dir = path.join(claudeHomeDir, 'projects', 'mixed');
+        fs.mkdirSync(dir, { recursive: true });
+        const timestamp = '2026-12-17T10:00:00.000Z';
+        fs.writeFileSync(path.join(dir, 'mixed.jsonl'), JSON.stringify({
+            type: 'assistant', sessionId: 'mixed', requestId: 'req-mixed', timestamp,
+            message: { id: 'msg-mixed', model: 'claude-opus-5-5', content: [], usage: {
+                input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 30000,
+                cache_creation: { ephemeral_5m_input_tokens: 10000, ephemeral_1h_input_tokens: 20000 },
+            } },
+        }) + '\n');
+        const snap = new ClaudeCodeScanner().scan({ claudeHomeDir, workspaceUris: [], nowMs: Date.parse(timestamp) });
+        expect(snap.conversations[0].calls[0]).toMatchObject({
+            cacheCreation5mTokens: 10000, cacheCreation1hTokens: 20000, cacheCreationTokens: 30000,
+        });
+        expect(snap.todayTotals.estimatedCostUsd).toBeCloseTo((100 * 4 + 20 * 20 + 10000 * 5 + 20000 * 8) / 1e6, 8);
     });
 
     it('scans Claude Code JSONL, deduplicates streaming chunks by requestId, and reads statusLine bridge quotas', () => {
@@ -1663,13 +1682,13 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
         expect(tracker.evaluate({
             cascadeId: 'c1', model: 'Gemini 4 Neon', role: 'single', branch: 'develop',
             stepCount: 20, compactionEventAnchor: 19, previousTokens: 283_600, currentTokens: 283_600,
-            dropTokens: null, limitTokens: 512_000, compressionDetected: true, isUndo: false, nowMs: 1_797_530_000_000, lang: 'en',
+            dropTokens: null, limitTokens: 512_000, compressionDetected: true, isUndo: false, nowMs: 1_797_530_000_000,
         })).toBeNull();
         // With positive explicit dropTokens, previousTokens is reconstructed accurately
         const brief = tracker.evaluate({
             cascadeId: 'c2', model: 'Gemini 4 Neon', role: 'single', branch: 'develop',
             stepCount: 25, compactionEventAnchor: 24, previousTokens: 3_200, currentTokens: 3_200,
-            dropTokens: 246_800, limitTokens: 512_000, compressionDetected: true, isUndo: false, nowMs: 1_797_530_000_000, lang: 'en',
+            dropTokens: 246_800, limitTokens: 512_000, compressionDetected: true, isUndo: false, nowMs: 1_797_530_000_000,
         });
         expect(brief?.previousTokens).toBe(250_000);
         expect(brief?.currentTokens).toBe(3_200);
@@ -1760,9 +1779,7 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
         expect(doc).not.toContain('class="lang-switcher"');
 
         const prevLang = getLanguage();
-        setLanguageInMemory('en');
         const about = buildAboutTabContent('2.0.0', { surface: 'ide' });
-        setLanguageInMemory(prevLang);
         expect(about).toContain('Anticlaudex');
         expect(about).toContain('https://github.com/Chifth/Anticlaudex');
         expect(about).not.toMatch(/[\u4e00-\u9fff]/);
@@ -1835,7 +1852,7 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
 
         const renderWithFilter = (providerFilter: 'all' | 'antigravity' | 'claude-code' | 'codex', externalProviders = extSnapshot) => {
             const display = buildDisplayMetadata(
-                { scope: { host: 'ide', windowId: 'win-all-test' }, secret: new Uint8Array(32).fill(7), language: 'en' },
+                { scope: { host: 'ide', windowId: 'win-all-test' }, secret: new Uint8Array(32).fill(7) },
                 { trajectories: [], fallbacks: [], active: [], settled: [], requestHistory },
             );
             const params = withDisplayMetadata({
@@ -1955,7 +1972,6 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
         expect(extAccounts[1].resetPools.map(p => p.pool)).toEqual(['claude-code:5h', 'claude-code:7d']);
 
         const prevLang = getLanguage();
-        setLanguageInMemory('en');
         const tabs = buildMonitorTabsPayload({
             now: nowMs,
             backendStatus: 'connected',
@@ -1980,7 +1996,6 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
                 lastSeen: new Date(nowMs).toISOString(),
             }],
         });
-        setLanguageInMemory(prevLang);
 
         // 3. Overview Quota left header has inline icon controls + shortened "View" link, and Last 7 days count is inline inside ova-heading
         expect(tabs.overview).toContain('class="ov-quota-top-right"');

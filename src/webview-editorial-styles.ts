@@ -9,6 +9,7 @@ export {
     type EffectiveThemeId, type HighContrastThemeId, type PrimaryThemeId,
     type SanrokTokenPalette, type SanrokSeriesOverlay, type HighContrastOverride15,
 } from './core/palette-resolver';
+import { CLAUDE_USAGE_API_STYLES } from './webview-claude-usage-api';
 
 export type ThemeModeSetting = 'auto' | PrimaryThemeId;
 export type AutoThemePair = 'light-dark' | 'paper-ink';
@@ -179,6 +180,7 @@ export function getEditorialStyles(): string {
 
 ${defaultPaletteCss(false)}
 ${getEditorialBaseStyles()}
+${CLAUDE_USAGE_API_STYLES}
     `;
 }
 
@@ -304,7 +306,7 @@ export function getEditorialBaseStyles(): string {
             scroll-margin-block-start: calc(var(--acm-topbar-h, 118px) + 8px);
         }
         :where(.mono) { font-family: var(--ed-mono); }
-        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch, .lang-switcher) {
+        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch) {
             display: inline-flex;
             align-items: stretch;
             flex-wrap: wrap;
@@ -315,7 +317,7 @@ export function getEditorialBaseStyles(): string {
             border: 1px solid transparent;
             background: var(--ed-surface-well);
         }
-        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch, .lang-switcher) > :where(button) {
+        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch) > :where(button) {
             background: transparent;
             color: var(--ed-ink-secondary);
             border: 1px solid transparent;
@@ -326,11 +328,11 @@ export function getEditorialBaseStyles(): string {
             font-weight: 500;
             line-height: 1.35;
         }
-        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch, .lang-switcher) > :where(button:enabled:hover) {
+        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch) > :where(button:enabled:hover) {
             background: var(--ed-surface-hover);
             color: var(--ed-ink);
         }
-        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch, .lang-switcher) > :where(button:is(.active, .is-active, [aria-pressed="true"], [aria-selected="true"])) {
+        :where(.btn-seg, .ctx-viz-toggle, .ov-seg-switch) > :where(button:is(.active, .is-active, [aria-pressed="true"], [aria-selected="true"])) {
             background: var(--ed-soft);
             color: var(--ed-accent-text);
             text-decoration: underline;
@@ -339,7 +341,7 @@ export function getEditorialBaseStyles(): string {
             font-weight: 600;
         }
         :where(.btn-seg > button:focus-visible) { outline-offset: -2px; }
-        :where(.ctx-viz-btn, .ov-seg-btn, .lang-btn) { font-size: 12px; padding: 3px 7px; }
+        :where(.ctx-viz-btn, .ov-seg-btn) { font-size: 12px; padding: 3px 7px; }
         body ::selection {
             background: var(--ed-soft);
             color: var(--ed-accent-text);
@@ -352,34 +354,7 @@ export function getEditorialBaseStyles(): string {
             text-decoration-thickness: 1px;
         }
 
-        /* ═══ 3. Bilingual Subordination & Display Typography ═══ */
-        :where(.bi-sep) {
-            font-family: var(--ed-sans);
-            font-weight: 400;
-            font-size: 0.88em;
-            color: inherit;
-            white-space: pre;
-            margin-inline: 0.04em;
-        }
-        :where(.bi-zh) {
-            font-family: var(--ed-sans-cjk);
-            font-weight: 450;
-            font-size: 0.92em;
-            color: inherit;
-            letter-spacing: 0;
-        }
-        /* Per-view narrow-pane compact language (<=480px CSS px, view-local only) */
-        body[data-lang="both"][data-view-lang="zh"] :is(.bi-en, .bi-sep) { display: none; }
-        body[data-lang="both"][data-view-lang="zh"] .bi-zh { font-size: 1em; color: inherit; font-weight: inherit; }
-        body[data-lang="both"][data-view-lang="en"] :is(.bi-zh, .bi-sep) { display: none; }
-        /* Initial HTML can arrive before the host reports its pane width. Match
-         * the client-side compact-language choice on that first narrow paint. */
-        @media (max-width: 480px) {
-            body[data-lang="both"][data-view-lang="both"][data-primary-lang="zh"]
-                :is(.panel-topbar, .native-hud-host) :is(.bi-en, .bi-sep),
-            body[data-lang="both"][data-view-lang="both"][data-primary-lang="en"]
-                :is(.panel-topbar, .native-hud-host) :is(.bi-zh, .bi-sep) { display: none; }
-        }
+        /* ═══ 3. Display Typography ═══ */
 
         /* Native HUD auto-hide on Overview tab unless Always Show is enabled */
         body[data-active-tab="overview"][data-hud-auto-hide-overview="true"] .native-hud-host { display: none; }
@@ -389,8 +364,6 @@ export function getEditorialBaseStyles(): string {
             color: var(--ed-ink);
             letter-spacing: -.02em;
         }
-        :where(.tab-btn, .cal-summary-btn, .lang-btn) .bi-zh { font-size: .9em; }
-        .tab-btn:is(.active, [aria-selected=true]) .bi-zh { font-weight: 600; }
 
         /* The canvas and the compact status band keep their own neutral backgrounds. */
         #monitor-content {
@@ -600,13 +573,8 @@ export function getEditorialBaseStyles(): string {
             padding: var(--ed-pad);
             box-shadow: none;
         }
-        body[data-lang="both"] .tab-pane .about-card-desc {
-            display: block;
-            -webkit-line-clamp: unset;
-            overflow: visible;
-        }
 
-        body .panel-topbar :is(.tab-btn, .lang-btn):focus-visible { outline-offset: -3px; }
+        body .panel-topbar .tab-btn:focus-visible { outline-offset: -3px; }
         body .tab-pane .num-spinner .threshold-input:focus-visible { outline: none; }
         body .tab-pane .num-spinner:focus-within {
             border-color: var(--ed-accent);
@@ -2676,9 +2644,6 @@ export function getEditorialBaseStyles(): string {
             border-color: var(--ed-accent-hover);
             color: var(--ed-accent-ink);
         }
-        body .action-btn.stg-btn-primary :is(.bi-sep, .bi-zh) {
-            color: inherit;
-        }
         body .stg-hint-note {
             margin-top: 8px;
             font-size: 11.5px;
@@ -2936,7 +2901,6 @@ export function getEditorialBaseStyles(): string {
                 min-width: 36px;
             }
             body .panel-topbar .action-btn { width: 32px; min-height: 32px; }
-            body .lang-btn { min-height: 26px; }
             body :is(.lock-main-btn, .conv-switcher-select) { min-height: 30px; }
         }
 

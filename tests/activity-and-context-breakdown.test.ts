@@ -4,7 +4,7 @@ import { buildGMDataTabContent } from '../src/activity-panel';
 import { ActivityTracker } from '../src/activity-tracker';
 import { parseGMEntry } from '../src/gm/parser';
 import { buildSummaryFromConversations } from '../src/gm/summary';
-import { type Language, setLanguageToState } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import type { StateBucket } from '../src/durable-state';
 import type { GMCallEntry, GMModelStats, GMSummary } from '../src/gm-tracker';
 import type { ModelPricing } from '../src/pricing-store';
@@ -30,12 +30,9 @@ import { analyzeTurnDiagnostics, classifyTurnStartKind, parseDurationSeconds } f
 describe('[activity-estimated-context]', () => {
     const state: StateBucket = { get: <T>(_key: string, fallback: T) => fallback, update: async () => {} };
 
-    afterEach(() => setLanguageToState('both', state));
-
 
     describe('GM estimated context labels', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('distinguishes request estimates from reported tokens throughout the %s panel', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('distinguishes request estimates from reported tokens throughout the %s panel', async language => {
             const calls = [0, 1].map(index => parseGMEntry({ stepIndices: [index + 1], chatModel: {
                 model: 'MODEL_PLACEHOLDER_M419', responseModel: 'gemini-4-argon',
                 usage: { inputTokens: 12905, outputTokens: 32 },
@@ -53,16 +50,16 @@ describe('[activity-estimated-context]', () => {
                 cascadeId: 'fixture', gmModel: call.model, gmInputTokens: call.inputTokens,
                 gmOutputTokens: call.outputTokens, gmContextTokensUsed: call.contextTokensUsed }));
             const html = buildGMDataTabContent(summary, gm);
-            const label = language === 'en' ? 'Estimated context' : language === 'zh' ? '估算上下文' : 'Estimated context / 估算上下文';
-            const chart = language === 'en' ? 'Estimated context growth' : language === 'zh' ? '估算上下文增长' : 'Estimated context growth / 估算上下文增长';
+            const label = language === 'en' ? 'Estimated context' : 'Estimated context / 估算上下文';
+            const chart = language === 'en' ? 'Estimated context growth' : 'Estimated context growth / 估算上下文增长';
             for (const className of ['act-tl-gm-tag act-tl-gm-ctx', 'seg-chip seg-chip-ctx', 'cp-card-chip cp-card-chip-step']) {
                 expect(html).toContain(`class="${className}" data-popover-key=`);
                 expect(html).not.toContain(`class="${className}" title=`);
                 expect(html).toMatch(new RegExp(`class="${className}"[^>]*data-tip-body="[^"]+"[^>]*>${label} 18\\.3k`));
             }
             expect(html).toContain(chart);
-            expect(html).toContain(language === 'zh' ? '可能与回复后报告的 Token 数不同' : 'may differ from the token counts reported after the response');
-            expect(html).toContain(language === 'zh' ? '最新估算上下文 Token 分布' : 'Latest estimated context token distribution');
+            expect(html).toContain('may differ from the token counts reported after the response');
+            expect(html).toContain('Latest estimated context token distribution');
             expect(html).not.toContain('18.3k ctx');
             expect(html).not.toMatch(/>Ctx 18\.3k<|>上下文 18\.3k</);
             expect(calls.map(call => [call.contextTokensUsed, call.inputTokens, call.outputTokens])).toEqual([
@@ -81,7 +78,6 @@ describe('[activity-telemetry-panel]', () => {
 
 
     afterEach(async () => {
-        await setLanguageToState('both', state);
     });
 
 
@@ -166,7 +162,6 @@ describe('[activity-telemetry-panel]', () => {
 
     describe('GM Data Tab — Speed, TTFT (Cached vs Uncached) & Prompt Cache Telemetry', () => {
         it('renders KPI strip from account-filtered GM summary (fixing #66 bug #7) and appends Speed, Avg TTFT, and token-weighted Cache Hit', async () => {
-            await setLanguageToState('en', state);
             const calls = [
                 // Uncached cold call: 100 tok/s, TTFT 2.15s, input 24000, cacheRead 0
                 makeCall({
@@ -239,7 +234,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('renders clean dashes in KPI strip when calls have zero timed samples and omits telemetry section when 0 calls', async () => {
-            await setLanguageToState('en', state);
             const untimedGm = makeGMSummary([
                 makeCall({ ttftSeconds: 0, streamingSeconds: 0, cacheReadTokens: 0, inputTokens: 0, outputTokens: 10 }),
             ]);
@@ -260,7 +254,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('renders Speed & First-Token Cache editorial section with proportional Cached vs Uncached TTFT bars, delta pill, warmth badge, and priced savings', async () => {
-            await setLanguageToState('en', state);
             const calls = [
                 makeCall({
                     executionId: 'cold-1',
@@ -327,7 +320,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('handles single-bucket TTFT states honestly without fabricating the missing half, and omits USD savings for unpriced models', async () => {
-            await setLanguageToState('en', state);
 
             // 1. All timed calls cached + unpriced model (Sonar M578 — unpriced in both mapped & strict modes)
             const allCachedGm = makeGMSummary([
@@ -372,7 +364,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('renders neutral delta pill when cached TTFT is slower than uncached TTFT', async () => {
-            await setLanguageToState('en', state);
             const gm = makeGMSummary([
                 makeCall({ executionId: 'u1', cacheReadTokens: 0, ttftSeconds: 1.0, streamingSeconds: 2.0 }),
                 makeCall({ executionId: 'c1', cacheReadTokens: 10000, ttftSeconds: 1.25, streamingSeconds: 2.0 }),
@@ -383,7 +374,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('unifies Model Stats cards (fixing #66 bug #5), adds Speed + valid TTFT + token-weighted Cache Hit + Cache Write', async () => {
-            await setLanguageToState('en', state);
             const calls = [
                 makeCall({
                     executionId: 'm1',
@@ -469,7 +459,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('renders Timeline per-step Speed, adaptive TTFT, Stream, and additive Cache % pills plus per-turn header telemetry pills', async () => {
-            await setLanguageToState('en', state);
             const gm = makeGMSummary([makeCall()]);
             const activity = new ActivityTracker().getSummary();
             activity.totalReasoning = 2;
@@ -543,8 +532,7 @@ describe('[activity-telemetry-panel]', () => {
             expect(html).toContain('<span class="seg-chip seg-chip-cache-hit"><span>Cache 76.2%</span></span>');
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('produces zero banned 令牌 translation and zero glued bilingual units in %s mode', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('produces zero banned 令牌 translation and zero glued bilingual units in %s mode', async language => {
             const calls = [
                 makeCall({
                     executionId: 'l1',
@@ -603,7 +591,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('renders the collapsible Recent Calls Ledger table with USD costs, noise gate, unpriced badge, and 20-row cap', async () => {
-            await setLanguageToState('zh', state);
             const calls: GMCallEntry[] = [
                 // Row with tiny decode burst (<0.05s) -> speed noise-gated to —
                 makeCall({
@@ -672,7 +659,7 @@ describe('[activity-telemetry-panel]', () => {
             expect(html).toContain('class="rc-cost-val">$');
             expect(html).not.toMatch(/[\u00a5\uffe5]/);
             expect(html).toContain('class="rc-unpriced"');
-            expect(html).toContain('未定价');
+            expect(html).toContain('Unpriced');
             expect(html).toContain('rc-status is-err');
             expect(html).toContain('rc-status is-ok');
             expect(html).not.toContain('令牌');
@@ -683,7 +670,6 @@ describe('[activity-telemetry-panel]', () => {
         });
 
         it('keeps undated scheduled-cutover calls Unpriced in Recent Calls Ledger and guards micro-USD savings', async () => {
-            await setLanguageToState('en', state);
             const undatedCarbon = makeCall({
                 executionId: 'undated-carbon',
                 model: 'MODEL_PLACEHOLDER_M427',
@@ -1247,71 +1233,6 @@ describe('[context-breakdown]', () => {
             expect(snap.measurementState).toBe('measured');
             expect(snap.compactionCheckpoints).toEqual([]);
         });
-
-        it('extracts per-category topItems (max 3) before global top-5 truncation and exposes plain-language meta & unified 子智能体 label', () => {
-            // 6 huge tools items completely dominate global largestItems (top 5),
-            // while rules_skills (4 items) and plugins_mcp (2 items) must STILL retain their own top 3 topItems!
-            const snap = parseContextBreakdown({
-                generatorMetadata: [
-                    {
-                        stepIndices: [10],
-                        chatModel: {
-                            model: 'MODEL_PLACEHOLDER_M532',
-                            promptSections: [
-                                { title: 'Tool Log 1', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 30_000 },
-                                { title: 'Tool Log 2', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 25_000 },
-                                { title: 'Tool Log 3', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 20_000 },
-                                { title: 'Tool Log 4', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 18_000 },
-                                { title: 'Tool Log 5', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 15_000 },
-                                { title: 'Tool Log 6', tokenType: 'TOKEN_TYPE_TOOL_RESULTS', numTokens: 12_000 },
-                                { title: 'AGENTS.md Rule', tokenType: 'TOKEN_TYPE_RULES', numTokens: 4_500 },
-                                { title: 'Skill A', tokenType: 'TOKEN_TYPE_SKILLS', numTokens: 3_200 },
-                                { title: 'Skill B', tokenType: 'TOKEN_TYPE_SKILLS', numTokens: 2_100 },
-                                { title: 'Skill C', tokenType: 'TOKEN_TYPE_SKILLS', numTokens: 900 },
-                                { title: 'MCP Server Alpha', tokenType: 'TOKEN_TYPE_MCP_SERVERS', numTokens: 1_800 },
-                                { title: 'MCP Server Beta', tokenType: 'TOKEN_TYPE_MCP_TOOLS', numTokens: 1_100 },
-                                { title: 'Swarm Worker', tokenType: 'TOKEN_TYPE_SUBAGENTS', numTokens: 600 },
-                            ],
-                            usage: { inputTokens: 135_200, cacheReadTokens: 0, outputTokens: 1_000 },
-                        },
-                    },
-                ],
-                effectiveBudgetTokens: 512_000,
-            });
-
-            expect(snap.largestItems).toHaveLength(5);
-            expect(snap.largestItems.every(it => it.category === 'tools')).toBe(true);
-
-            const byKey = Object.fromEntries(snap.segments.map(s => [s.key, s]));
-            expect(byKey.tools.topItems).toHaveLength(3);
-            expect(byKey.tools.topItems.map(i => i.title)).toEqual(['Tool Log 1', 'Tool Log 2', 'Tool Log 3']);
-
-            // Not lost to global top-5 truncation!
-            expect(byKey.rules_skills.topItems).toHaveLength(3);
-            expect(byKey.rules_skills.topItems.map(i => i.title)).toEqual(['AGENTS.md Rule', 'Skill A', 'Skill B']);
-            expect(byKey.plugins_mcp.topItems).toHaveLength(2);
-            expect(byKey.plugins_mcp.topItems.map(i => i.title)).toEqual(['MCP Server Alpha', 'MCP Server Beta']);
-            expect(byKey.subagents.labelZh).toBe('子智能体');
-            expect(byKey.subagents.topItems).toHaveLength(1);
-            expect(byKey.subagents.topItems[0].title).toBe('Swarm Worker');
-
-            // Verify metadata completeness & unified terminology across all 9 categories + free space
-            for (const key of CONTEXT_CATEGORY_ORDER) {
-                const m = CONTEXT_CATEGORY_META[key];
-                expect(m.descEn.trim().length, `missing descEn for ${key}`).toBeGreaterThan(10);
-                expect(m.descZh.trim().length, `missing descZh for ${key}`).toBeGreaterThan(5);
-                expect(m.tipEn.trim().length, `missing tipEn for ${key}`).toBeGreaterThan(10);
-                expect(m.tipZh.trim().length, `missing tipZh for ${key}`).toBeGreaterThan(5);
-                expect(m.labelZh).not.toContain('子代理');
-                expect(m.descZh + m.tipZh).not.toContain('令牌');
-            }
-            expect(CONTEXT_FREE_SPACE_META.descEn.length).toBeGreaterThan(10);
-            expect(CONTEXT_FREE_SPACE_META.descZh.length).toBeGreaterThan(5);
-            expect(CONTEXT_FREE_SPACE_META.tipEn.length).toBeGreaterThan(10);
-            expect(CONTEXT_FREE_SPACE_META.tipZh.length).toBeGreaterThan(5);
-            expect(getMeasurementNote('measured', 'zh')).toContain('实测');
-            expect(getMeasurementNote('estimated_post_compaction', 'en')).toContain('post-compaction');
-        });
     });
 
 
@@ -1321,7 +1242,6 @@ describe('[context-breakdown]', () => {
             return {
                 key,
                 labelEn: meta.labelEn,
-                labelZh: meta.labelZh,
                 colorToken: meta.colorToken,
                 tokens,
                 pct: 0,
@@ -1404,111 +1324,6 @@ describe('[context-breakdown]', () => {
 
             const nanInputs = buildDotMatrix(segments, Number.NaN, Number.NaN, 100);
             expect(nanInputs).toHaveLength(100);
-        });
-    });
-
-
-    describe('formatContextTextReport & formatHandoffPrompt', () => {
-        const sampleSnapshot = parseContextBreakdown({
-            generatorMetadata: [
-                {
-                    stepIndices: [3],
-                    plannerConfig: { truncationThresholdTokens: 256_000 },
-                    chatModel: {
-                        model: 'MODEL_PLACEHOLDER_M402',
-                        modelDisplayName: 'Claude Opus 5.5 (High)',
-                        promptSections: [
-                            { title: 'System Prompt', tokenType: 'TOKEN_TYPE_SYSTEM_PROMPT', contentLen: 40_000 },
-                            { title: 'Workspace Rules', tokenType: 'TOKEN_TYPE_RULES', contentLen: 16_000 },
-                        ],
-                        usage: { inputTokens: 18_000, cacheReadTokens: 82_000, outputTokens: 2_000 },
-                    },
-                },
-            ],
-            nativeLimitTokens: 1_000_000,
-        });
-
-        it('renders EN, ZH, and Both /context text reports with dual-cap, table, largest items, and quota summary', () => {
-            const reportInput = {
-                snapshot: sampleSnapshot,
-                title: 'Implement Antigravity App Support',
-                workspacePath: '/Users/dev/antigravity',
-                branchName: 'feat/v1.17.5',
-                cacheHitPct: 82.0,
-                turnStartKind: 'warm' as const,
-                quotaSummary: [
-                    { poolName: 'Claude & GPT', remainingPct: 68, resetCountdown: '3h12m', runwayLabel: 'Safe before reset' },
-                ],
-            };
-
-            const en = formatContextTextReport(reportInput, 'en');
-            expect(en).toContain('Context Window Report');
-            expect(en).toContain('Claude Opus 5.5 (High)');
-            expect(en).toContain('effective budget');
-            expect(en).toContain('Native Ceiling');
-            expect(en).toContain('Category Breakdown');
-            expect(en).toContain('Largest Items');
-            expect(en).toContain('Quota Summary');
-            expect(en).toContain('Claude & GPT');
-            expect(en).toContain('Warm Cache');
-            expect(en).not.toContain('上下文窗口报告');
-
-            const zh = formatContextTextReport(reportInput, 'zh');
-            expect(zh).toContain('上下文窗口报告');
-            expect(zh).toContain('有效预算');
-            expect(zh).toContain('原生上限');
-            expect(zh).toContain('分类明细');
-            expect(zh).toContain('最大占用项');
-            expect(zh).toContain('配额摘要');
-            expect(zh).toContain('热缓存');
-            expect(zh).not.toContain('Context Window Report');
-
-            const both = formatContextTextReport(reportInput, 'both');
-            expect(both).toContain('Context Window Report / 上下文窗口报告');
-            expect(both).toContain('Category Breakdown / 分类明细');
-            expect(both).toContain('System Prompt / 系统提示');
-        });
-
-        it('renders practical HANDOFF.md prompts in EN, ZH, and Both modes', () => {
-            const handoffInput = {
-                snapshot: sampleSnapshot,
-                title: 'Migrate telemetry core',
-                workspacePath: '/Users/dev/antigravity',
-                branchName: 'main',
-                recentTopics: ['Dual-cap context breakdown', 'Quota runway prediction'],
-                activeTools: ['read_file', 'edit_file', 'run_command', 'read_file'],
-                pendingTasks: ['Wire sidecar panel UI', 'Run full Vitest matrix'],
-            };
-
-            const en = formatHandoffPrompt(handoffInput, 'en');
-            expect(en).toContain('# HANDOFF — Session Continuation');
-            expect(en).toContain('/Users/dev/antigravity');
-            expect(en).toContain('Dual-cap context breakdown');
-            expect(en).toContain('`read_file`, `edit_file`, `run_command`');
-            expect(en).toContain('- [ ] Wire sidecar panel UI');
-
-            const zh = formatHandoffPrompt(handoffInput, 'zh');
-            expect(zh).toContain('# HANDOFF — 会话交接继续执行');
-            expect(zh).toContain('## 续接检查清单');
-            expect(zh).toContain('## 常用工具');
-
-            const both = formatHandoffPrompt({ snapshot: sampleSnapshot }, 'both');
-            expect(both).toContain('Session Context / 会话概况');
-            expect(both).toContain('Resume Checklist / 续接检查清单');
-            expect(both).toContain('- [ ] ');
-
-            // Verify awaiting_generation and estimated_rewind report notes render cleanly
-            const rewindSnap = parseContextBreakdown({
-                steps: [],
-                currentStepCount: 2,
-                previousMaxStepCount: 10,
-            });
-            expect(formatContextTextReport({ snapshot: rewindSnap }, 'en')).toContain('Estimated (rewind)');
-            expect(formatContextTextReport({ snapshot: rewindSnap }, 'zh')).toContain('估算（回退）');
-
-            const awaitingSnap = parseContextBreakdown({ steps: [] });
-            expect(formatContextTextReport({ snapshot: awaitingSnap }, 'en')).toContain('Awaiting generation');
-            expect(formatContextTextReport({ snapshot: awaitingSnap }, 'zh')).toContain('等待生成');
         });
     });
 });

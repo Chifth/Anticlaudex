@@ -14,7 +14,8 @@
  *   (3) Process termination & binary tamper ban (`kill`, `pkill`, `killall`, `taskkill`,
  *       `Stop-Process`, `codesign`, `install_name_tool`, `patchelf`, `Set-AuthenticodeSignature`,
  *       `sqlite3`) across `spawn`/`exec`/`execFile`/`fork` AND shell command strings (`sh -c`, `cmd /c`, `powershell -Command`).
- *   (4) Positive outbound network module allowlist (loopback-only vs HTTPS `443` `ALLOWED_RELEASE_HOSTS`),
+ *   (4) Positive outbound network module allowlist (loopback-only vs HTTPS `443` `ALLOWED_RELEASE_HOSTS`,
+ *       plus the single opt-in Claude usage module pinned to HTTPS `443` `CLAUDE_USAGE_API_HOSTS`),
  *       non-loopback `rejectUnauthorized: false` ban, and `process.env` proxy/TLS mutation ban
  *       (including computed bracket writes, `delete process.env[...]`, and `Object.assign(process.env, ...)`).
  *   (5) Positive read-only ConnectRPC method allowlist across `src/` & `app-plugin/`.
@@ -85,6 +86,16 @@ const RELEASE_HTTPS_NETWORK_MODULES = new Set([
     'src/app/plugin-updater.ts',
     'src/cli/install-app-plugin-entry.ts',
     'scripts/install-app-plugin.mjs',
+]);
+
+// Opt-in (default off, user consent dialog) Claude Code usage poller. Pinned to
+// Anthropic's API host only; it may not reach release hosts or anything else.
+export const CLAUDE_USAGE_API_HOSTS = Object.freeze([
+    'api.anthropic.com',
+]);
+
+const CLAUDE_USAGE_API_NETWORK_MODULES = new Set([
+    'src/providers/claude-usage-api.ts',
 ]);
 
 const LOOPBACK_SELF_SIGNED_TLS_MODULES = new Set([
@@ -256,7 +267,11 @@ export function auditSourceText(filePath, sourceText) {
             flag('TOS-04', node, `forbidden module "${mod}"`);
         }
         if (NETWORK_MODULES.has(mod) && isProductionRuntimeOrInstaller) {
-            if (!LOOPBACK_NETWORK_MODULES.has(file) && !RELEASE_HTTPS_NETWORK_MODULES.has(file)) {
+            if (
+                !LOOPBACK_NETWORK_MODULES.has(file)
+                && !RELEASE_HTTPS_NETWORK_MODULES.has(file)
+                && !(CLAUDE_USAGE_API_NETWORK_MODULES.has(file) && mod === 'https')
+            ) {
                 flag('TOS-04', node, `network module "${mod}" imported outside allowlisted network modules`);
             }
         }
@@ -960,7 +975,8 @@ export function auditSourceText(filePath, sourceText) {
             if (isGlobalFetchCall || isWindowOrSidecarFetch || isNodeNetCall) {
                 const allowedInModule =
                     LOOPBACK_NETWORK_MODULES.has(file)
-                    || RELEASE_HTTPS_NETWORK_MODULES.has(file);
+                    || RELEASE_HTTPS_NETWORK_MODULES.has(file)
+                    || (CLAUDE_USAGE_API_NETWORK_MODULES.has(file) && receiver === 'https' && method === 'request');
                 if (!allowedInModule) {
                     flag('TOS-04', node, `outbound network call "${callee}" outside allowlisted network modules`);
                 }
@@ -976,7 +992,12 @@ export function auditSourceText(filePath, sourceText) {
                                     && (parsed.port === '' || parsed.port === '443')
                                     && ALLOWED_RELEASE_HOSTS.includes(host)
                                     && RELEASE_HTTPS_NETWORK_MODULES.has(file);
-                                if (!isLoopback && !isReleaseHost) {
+                                const isClaudeUsageHost =
+                                    parsed.protocol === 'https:'
+                                    && (parsed.port === '' || parsed.port === '443')
+                                    && CLAUDE_USAGE_API_HOSTS.includes(host)
+                                    && CLAUDE_USAGE_API_NETWORK_MODULES.has(file);
+                                if (!isLoopback && !isReleaseHost && !isClaudeUsageHost) {
                                     flag('TOS-04', node, `unapproved outbound network host "${host}"`);
                                 }
                             } catch {

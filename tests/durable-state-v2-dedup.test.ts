@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import * as http from 'node:http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     applySettings,
     buildOverlay,
@@ -155,6 +155,65 @@ describe('Phase 0 immutable generation storage on a disposable filesystem', () =
         expect(loadGeneration(root)?.shards).toEqual(third.shards);
     });
 
+    it('quarantines only foreign roots of already collected generations and resumes cleanup', async () => {
+        const first = await checkpoint(null, 1);
+        const second = await checkpoint(first, 2);
+        const third = await checkpoint(second, 3);
+        const start = Date.now();
+        await retireGenerations(root, third, fence, start);
+        await retireGenerations(root, third, fence, start + 60_000);
+        const file = path.join(root, 'manifest.g1.json');
+        const foreign = JSON.stringify({ shardPaths: { dangerous: '../outside' } });
+        fs.writeFileSync(file, foreign);
+        const fourth = await checkpoint(third, 4);
+        await retireGenerations(root, fourth, fence, start + 61_000);
+        const quarantine = fs.readdirSync(root).filter(name => name.startsWith('manifest.g1.json.quarantine-'));
+        expect(quarantine).toHaveLength(1);
+        expect(fs.readFileSync(path.join(root, quarantine[0]), 'utf8')).toBe(foreign);
+        expect(fs.existsSync(path.join(root, 'manifest.g2.json'))).toBe(false);
+        expect(loadGeneration(root)?.shards).toEqual(fourth.shards);
+    });
+
+    it.each(['manifest.g1.json', 'manifest.g2.json', 'receipts-a/1.json', 'gc-retirements.json'])(
+        'does not retire a single file on an unverified %s', async name => {
+            const third = await checkpoint(await checkpoint(await checkpoint(null, 1), 2), 3);
+            const start = Date.now();
+            await retireGenerations(root, third, fence, start);
+            fs.writeFileSync(path.join(root, name), '{}');
+            const files = fs.readdirSync(root);
+            await expect(retireGenerations(root, third, fence, start + 60_000)).rejects.toThrow();
+            expect(fs.readdirSync(root)).toEqual(files);
+        });
+
+    it('retires a shared obsolete shard once and leaves the protected pair readable', async () => {
+        const first = await checkpoint(null, 1);
+        const second = await checkpoint(first, 1);
+        const third = await checkpoint(second, 2);
+        const fourth = await checkpoint(third, 3);
+        const start = Date.now();
+        const shared = first.manifest.shardPaths['conversations/fixture'];
+        expect(shared).toBe(second.manifest.shardPaths['conversations/fixture']);
+        await retireGenerations(root, fourth, fence, start);
+        const unlink = vi.spyOn(fs.promises, 'unlink');
+        try {
+            await retireGenerations(root, fourth, fence, start + 60_000);
+            const files = unlink.mock.calls.map(([name]) => name);
+            expect(files).toContain(path.join(root, shared));
+            expect(new Set(files).size).toBe(files.length);
+            expect(files).toHaveLength(3);
+        } finally { unlink.mockRestore(); }
+        expect(loadGeneration(root)?.shards).toEqual(fourth.shards);
+    });
+
+    it('rejects a redirected shard directory without touching its files', async () => {
+        const first = await checkpoint(null, 1);
+        const outside = path.join(directory, 'moved');
+        fs.renameSync(path.join(root, 'conversations'), outside);
+        fs.symlinkSync(outside, path.join(root, 'conversations'), process.platform === 'win32' ? 'junction' : 'dir');
+        await expect(retireGenerations(root, first, fence)).rejects.toThrow();
+        expect(fs.readdirSync(outside)).toHaveLength(1);
+    });
+
     it('resumes an interrupted retirement without leaking old roots or deleting live shards', async () => {
         const first = await checkpoint(null, 1);
         const second = await checkpoint(first, 2);
@@ -273,6 +332,56 @@ describe('production DurableState read and write path', () => {
         fs.writeFileSync(path.join(root, generation.manifest.shardPaths[slot!]), 'damaged disposable shard');
         expect(() => new DurableState(file, options)).toThrow('ESTORAGEUNAVAILABLE');
         writer.dispose(); after.dispose();
+    });
+
+    it('measures unique files, respects grace and preserves both checkpoints on repeated maintenance', async () => {
+        const { DurableState } = await import('../src/durable-state');
+        const writer = new DurableState(file, { debounceMs: 0, maxRetryAttempts: 0 });
+        expect((await writer.storageDiagnostics()).status).toBe('unavailable');
+        for (const value of ['en', 'zh', 'both']) {
+            expect((await writer.updateGlobalWithReceipt('languagePreference', value)).committed).toBe(true);
+        }
+        const pending = await writer.storageDiagnostics();
+        expect(pending).toMatchObject({ status: 'ok', generation: 3, reclaimableBytes: 0 });
+        expect(pending.pendingBytes).toBeGreaterThan(0);
+        expect((await writer.optimizeStorage()).pendingBytes).toBe(pending.pendingBytes);
+        const journal = path.join(root, 'gc-retirements.json');
+        const { times, collected } = JSON.parse(fs.readFileSync(journal, 'utf8'));
+        times[1] -= 61_000;
+        fs.writeFileSync(journal, JSON.stringify({ times, collected, checksum: digest(canonical({ times, collected })) }));
+        const ready = await writer.storageDiagnostics();
+        expect(ready.reclaimableBytes).toBe(pending.pendingBytes);
+        const done = await writer.optimizeStorage();
+        expect(done).toMatchObject({ status: 'ok', generation: 3, pendingBytes: 0, reclaimableBytes: 0 });
+        expect(done.totalBytes).toBeLessThan(ready.totalBytes);
+        expect((await writer.optimizeStorage()).status).toBe('ok');
+        expect(fs.existsSync(path.join(root, 'manifest.g1.json'))).toBe(false);
+        expect(fs.existsSync(path.join(root, 'manifest.g2.json'))).toBe(true);
+        const reader = new DurableState(file);
+        expect(reader.globalBucket().get('languagePreference', '')).toBe('both');
+        expect((await reader.storageDiagnostics()).lastCleanupMs).toBeGreaterThan(0);
+        reader.dispose();
+        writer.dispose();
+    });
+
+    it('acknowledges a verified publication despite a broken retirement journal and persists the next edit', async () => {
+        const { DurableState } = await import('../src/durable-state');
+        const options = { debounceMs: 0, maxRetryAttempts: 0 };
+        const writer = new DurableState(file, options);
+        expect((await writer.updateGlobalWithReceipt('languagePreference', 'en')).committed).toBe(true);
+        const journal = path.join(root, 'gc-retirements.json');
+        fs.writeFileSync(journal, '{}');
+        expect((await writer.updateGlobalWithReceipt('languagePreference', 'zh')).committed).toBe(true);
+        const reopened = new DurableState(file, options);
+        expect(reopened.globalBucket().get('languagePreference', '')).toBe('zh');
+        expect(fs.readFileSync(journal, 'utf8')).toBe('{}');
+        expect((await writer.storageDiagnostics()).status).toBe('error');
+        fs.unlinkSync(journal);
+        expect((await writer.updateGlobalWithReceipt('languagePreference', 'en')).committed).toBe(true);
+        expect(loadGeneration(root)?.receipt.generation).toBe(3);
+        expect(fs.existsSync(journal)).toBe(true);
+        reopened.dispose();
+        writer.dispose();
     });
 
     it('reads a settings-only legacy edit after restart, then keeps the raw legacy file untouched while the overlay is active', async () => {

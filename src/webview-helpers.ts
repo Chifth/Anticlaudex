@@ -3,8 +3,6 @@
 // Eliminates duplication across overview, models, profile, chat-history,
 // pricing, activity, orchestrator-attribution, calendar, settings, and about tabs.
 
-import { tBi } from './i18n-core';
-export { tBiHtml } from './i18n-core';
 
 /** Escape HTML special characters. */
 export function esc(text: string): string {
@@ -178,22 +176,18 @@ export function richTipAttrs(
 }
 
 /**
- * Bilingual convenience wrapper for `richTipAttrs` used by Models and Profile tabs.
- * Evaluates English/Chinese strings through `tBi()` and emits leading-space attributes.
+ * Convenience wrapper for `richTipAttrs` used by Models and Profile tabs (leading-space attributes).
  */
 export function richTipBiAttrs(
     key: string,
     titleEn: string,
-    titleZh: string,
     bodyEn: string,
-    bodyZh: string,
     metaEn?: string,
-    metaZh?: string,
     options?: Pick<RichTipSpec, 'htmlId' | 'pin' | 'focusable' | 'leadingSpace'>,
 ): string {
-    const title = tBi(titleEn, titleZh);
-    const body = tBi(bodyEn, bodyZh);
-    const meta = metaEn || metaZh ? tBi(metaEn || '', metaZh || '') : undefined;
+    const title = titleEn;
+    const body = bodyEn;
+    const meta = metaEn || undefined;
     return richTipAttrs({
         key,
         title,
@@ -389,7 +383,7 @@ export function redactPrivacyString(
     if (fallbackAlias && fallbackAlias.trim()) {
         return fallbackAlias.trim();
     }
-    return tBi('[Masked]', '[已打码]');
+    return '[Masked]';
 }
 
 /**

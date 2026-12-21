@@ -73,7 +73,7 @@ export function resolveEffectiveMode(
     }
 
     // auto
-    const bilingualPenalty = lang === 'both' ? 1 : 0;
+    const bilingualPenalty = 0;
     if (zoomLevel >= 0.5) {
         return 'compact';
     }
@@ -220,7 +220,7 @@ export function poolSizeSuffix(poolSize: number, lang: Language = getLanguage())
     if (poolSize <= 1) {
         return '';
     }
-    return lang === 'zh' ? ` · ${poolSize} 个模型` : ` · ${poolSize} models`;
+    return ` · ${poolSize} models`;
 }
 
 function annotatePoolLabel<T extends QuotaSelectable>(rep: T, poolSize: number, lang: Language = getLanguage()): T {
@@ -358,7 +358,7 @@ export function isCtaLine(line: string): boolean {
     return line.includes(CTA_MARKER);
 }
 
-/** Quota section title: ⚡ Model Quota / 模型配额 (optionally with shown/total). */
+/** Quota section title: ⚡ Model Quota (optionally with shown/total). */
 export function isQuotaSectionTitle(line: string): boolean {
     return line.includes('⚡')
         && (/Model Quota/i.test(line) || /模型配额/.test(line));

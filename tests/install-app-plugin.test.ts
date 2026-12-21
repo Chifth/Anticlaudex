@@ -82,7 +82,8 @@ describe('install-app-plugin CLI parsing, security & cross-platform helpers', ()
     afterEach(() => {
         while (tmpDirs.length > 0) {
             const d = tmpDirs.pop();
-            if (d) { fs.rmSync(d, { recursive: true, force: true }); }
+            // Windows can briefly report ENOTEMPTY while launcher files are closing.
+            if (d) { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); }
         }
     });
 
@@ -866,7 +867,7 @@ describe('install-app-plugin CLI parsing, security & cross-platform helpers', ()
         expect(cdpGuide).toContain('--setup-cdp-launcher');
         expect(cdpGuide).toContain('--remove-cdp-launcher');
         expect(cdpGuide).toContain('while pgrep -f');
-        expect(cdpGuide).toMatch(/5-Second|5 秒/);
+        expect(cdpGuide).toMatch(/5-Second/);
         expect(cdpGuide).toContain('[macOS]');
         expect(cdpGuide).toContain('[Windows]');
         expect(cdpGuide).toContain('[Linux]');
@@ -1098,7 +1099,7 @@ describe('install-app-plugin CLI parsing, security & cross-platform helpers', ()
         const guide = installer.formatCdpGuide();
         expect(guide).toContain('/Applications/Antigravity (CDP).app');
         expect(guide).toContain('Keep in Dock');
-        expect(guide).toContain('在程序坞中保留');
+        expect(guide).toContain('Keep in Dock');
         expect(guide).toContain('Pin to taskbar');
         expect(guide).toContain('Pin to Dash');
 

@@ -13,10 +13,10 @@
 //     outputTokens > responseTokens > 0) is handled via effectiveThinkingTokens and
 //     visibleResponseTokens.
 
-import type { GMCallEntry, GMModelStats, GMSummary } from './gm/types';
+import { extractValidStepAnchor, type GMCallEntry, type GMModelStats, type GMSummary } from './gm/types';
 import { getContextLimit, getModelSpecs, normalizeModelDisplayName, resolveModelId } from './models';
 import {
-    costFromTokens,
+    measuredCallCost,
     createBatchPricingLookup,
     findPricingWithCustom,
     getOrchestratorPricingMode,
@@ -39,7 +39,7 @@ export const REP_MIN_STREAM_SECONDS = 0.25;
 /** Representative lower bound on output tokens for median/min/max spread. */
 export const REP_MIN_OUTPUT_TOKENS = 10;
 
-/** Sparse-sample speed guard minimum output tokens (below this -> Short sample / 短样本). */
+/** Sparse-sample speed guard minimum output tokens (below this -> Short sample). */
 export const SHORT_SAMPLE_MIN_OUTPUT_TOKENS = 16;
 
 /** Sparse-sample speed guard minimum streaming duration in seconds (below this -> Short sample). */
@@ -282,7 +282,7 @@ export type CacheMissCauseKind =
     | 'branch_change'
     | 'unknown';
 
-/** Explicit evidence confidence so UI labels unconfirmed items as "Possible cause / 可能原因". */
+/** Explicit evidence confidence so UI labels unconfirmed items as "Possible cause". */
 export type CacheMissCauseConfidence = 'confirmed_event' | 'possible_cause';
 
 export interface CacheMissCause {
@@ -1166,12 +1166,12 @@ function projectCall(
     const cascadeId = cascadeIdOverride ?? call.cascadeId ?? '';
     const model = resolveModelLabel(call);
     const createdAt = call.createdAt || '';
-    const validSteps = Array.isArray(call.stepIndices)
+    const validSteps = !call.executionId && Array.isArray(call.stepIndices)
         ? call.stepIndices.filter(n => Number.isSafeInteger(n) && n >= 0)
-        : [];
-    const stepAnchor = validSteps.length > 0 ? Math.min(...validSteps) : null;
+        : undefined;
+    const stepAnchor = call.executionId ? extractValidStepAnchor(call.stepIndices) : null;
     const callId = call.executionId
-        || (validSteps.length > 0
+        || (validSteps?.length
             ? `${cascadeId || 'call'}:${validSteps.join(',')}`
             : `${cascadeId || 'call'}:${createdAt || model || 'unknown'}`);
     const uniqueCallKey = call.executionId
@@ -2550,11 +2550,14 @@ function classifyCall<T extends TelemetryCallInput>(
     } else {
         const pricing = lookup(call);
         if (pricing) {
-            estimatedCostUsd = costFromTokens({
+            estimatedCostUsd = measuredCallCost({
                 inputTokens: point.inputTokens,
                 outputTokens: point.outputTokens,
                 thinkingTokens: point.thinkingTokens,
                 cacheReadTokens: point.cacheReadTokens,
+                cacheCreationTokens: point.cacheCreationTokens,
+                cacheCreation5mTokens: call.cacheCreation5mTokens,
+                cacheCreation1hTokens: call.cacheCreation1hTokens,
             }, pricing);
         }
     }

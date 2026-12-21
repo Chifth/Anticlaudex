@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { inPanelScope, projectionWindowId } from '../src/app/sidecar-types';
 import { buildDisplayMetadata, withDisplayMetadata, type DisplayScope } from '../src/core/display-identity';
 import type { RequestHistory } from '../src/core/request-history';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { findPricingForDate } from '../src/pricing-store';
 import { buildMonitorTabsPayload, type MonitorDocumentBuildParams } from '../src/webview-document';
 import { summarizeOverviewActivity } from '../src/webview-overview-activity';
@@ -27,7 +27,7 @@ const base = makeGMCall({
 });
 const history = [{ cascadeId, trajectoryId: 'private-track', calls: [base] }];
 function render(requestHistory: RequestHistory, scope = ide, extra: MonitorDocumentBuildParams = {}) {
-    const display = buildDisplayMetadata({ scope, secret: new Uint8Array(32).fill(3), language: getLanguage() }, {
+    const display = buildDisplayMetadata({ scope, secret: new Uint8Array(32).fill(3) }, {
         trajectories: extra.allTrajectories ?? [], fallbacks: [], active: [], settled: [], requestHistory,
     });
     const params = withDisplayMetadata({
@@ -41,11 +41,8 @@ function render(requestHistory: RequestHistory, scope = ide, extra: MonitorDocum
 }
 
 describe('bound local request history', () => {
-    beforeEach(() => setLanguageInMemory('zh'));
-    afterEach(() => setLanguageInMemory(originalLanguage));
 
-    it.each(['en', 'zh', 'both'] as const)('finds the same history item by full label or code in both tabs (%s)', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as const)('finds the same history item by full label or code in both tabs (%s)', lang => {
         const records = ['one', 'two', 'three', 'four'].map(cascadeId => ({ cascadeId, calls: [base] }));
         const allTrajectories = records.slice(2).map(({ cascadeId }) => ({
             cascadeId, stepCount: 4, summary: 'History · Shared review', workspaceUris: ['file:///root/HiddenProject'],
@@ -88,12 +85,12 @@ describe('bound local request history', () => {
         expect(rows[0]).toMatchObject({ source: 'history', id: expect.stringMatching(/^r:[a-f0-9]{24}$/) });
         expect(raw).not.toMatch(/&quot;|private-|example.org|accountEmail|toolNames|prompt|stepIndices|trajectoryId|contextTokensUsed/i);
         expect(tabs.sessions).not.toMatch(/private-|example.org|data-history-action/);
-        for (const html of [tabs.requests, tabs.sessions, tabs.overview]) { expect(html).toContain('本机历史'); }
+        for (const html of [tabs.requests, tabs.sessions, tabs.overview]) { expect(html).toMatch(/local history/i); }
         const empty = render([], scope).tabs;
         for (const key of ['usage','context','nativeHud','pricing','quotas','calendar','profile']) {
             expect(tabs[key]).toBe(empty[key]);
         }
-        expect(buildMonitorTabsPayload({ ...params, displayPolicy: 'strict' }).requests).not.toContain('本机历史');
+        expect(buildMonitorTabsPayload({ ...params, displayPolicy: 'strict' }).requests).not.toMatch(/local history/i);
         expect(render(history, { ...scope, explicitPrivacy: true }).rows).toHaveLength(1);
     });
 
@@ -135,12 +132,12 @@ describe('bound local request history', () => {
         expect(rows.slice(2).every(r => resolveRequestRowCost(r).costWithCacheUsd === null)).toBe(true);
         expect(rows[4].responseModel).toBeUndefined();
         expect(rows[2].cacheReadTokens).toBeNull();
-        expect(tabs.requests).toContain('<small>按 2 次估算，另 4 次缺少计价依据</small>');
+        expect(tabs.requests).toContain('<small>2 priced · 4 unpriced</small>');
         const technical = render([{ cascadeId, calls }], ide, { copyRegister: 'technical' });
-        expect(technical.tabs.requests).toContain('<small>已估算 2/6 · 未计入 4 次未计价请求</small>');
+        expect(technical.tabs.requests).toContain('<small>Estimated 2/6 · 4 unpriced calls excluded</small>');
         expect(technical.rows).toEqual(rows);
         expect(tabs.requests).not.toContain('待设单价');
-        expect(tabs.requests).toContain('时间未知');
+        expect(tabs.requests).toContain('Undated');
         expect(filterAndSortRequests(rows, { timeRange: 'custom' })).toHaveLength(4);
         expect(filterAndSortRequests(rows, { sourceFilter: 'ide' })).toHaveLength(0);
         const recent = filterAndSortRequests(rows, { timeRange: '7d', nowMs: now, sourceFilter: 'history' });

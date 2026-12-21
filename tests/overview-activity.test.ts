@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { buildOverviewActivity, summarizeOverviewActivity } from '../src/webview-overview-activity';
 import { buildOverviewTabContent } from '../src/webview-overview-tab';
 import { filterAndSortRequests, summarizeFilteredRequests, type RequestLedgerRow } from '../src/webview-requests-tab';
@@ -18,17 +18,14 @@ function row(id: string, ms: number | null, overrides: Partial<RequestLedgerRow>
 }
 
 describe('Overview activity and navigation', () => {
-    beforeEach(() => setLanguageInMemory('zh'));
-    afterEach(() => setLanguageInMemory(originalLanguage));
 
-    it.each(['en','zh'] as const)('excludes missing historical rates and marks partial estimates in %s', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as Array<'en' | 'zh' | 'both'>)('excludes missing historical rates and marks partial estimates in %s', lang => {
         const absent = row('old', now, { source:'history', tariff:null, costUsdWithCache:null });
         const html = buildOverviewActivity([row('known',now),absent],now);
         expect(html).toContain('$0.20+');
-        expect(html).toContain(lang === 'zh' ? '未计入' : 'excluded');
+        expect(html).toContain('excluded');
         const unknown = buildOverviewActivity([absent],now);
-        expect(unknown).toContain(lang === 'zh' ? '未知' : 'Unknown');
+        expect(unknown).toContain('Unknown');
         expect(unknown).not.toContain('$0.00');
     });
 
@@ -54,7 +51,7 @@ describe('Overview activity and navigation', () => {
         }
         const html = buildOverviewActivity(rows, now);
         expect(html).toContain('40.0%');
-        expect(html).toContain('1 次待设单价');
+        expect(html).toContain('1 unpriced');
         expect(html).toContain('data-req-status="failed"');
         expect(html).toContain('data-req-model="Model B"');
         expect(html).toContain(`data-req-from="${start}" data-req-to="${now}"`);
@@ -70,7 +67,7 @@ describe('Overview activity and navigation', () => {
         const html = buildOverviewActivity(rows, now);
         expect(html).toContain('1.13B');
         expect(html).toContain('$0.40+');
-        expect(html).toContain('待设单价');
+        expect(html).toContain('unpriced');
         expect(html).not.toContain('$0.00');
         expect(html.match(/background:var\(--c3\)/g)).toHaveLength(3);
         const span = `data-req-from="${new Date(2026, 9, 4).getTime()}" data-req-to="${new Date(2026, 9, 5).getTime() - 1}"`;
@@ -104,10 +101,10 @@ describe('Overview activity and navigation', () => {
 
     it('distinguishes no records, missing timing, missing tokens, and measured zero cache reads', () => {
         expect(buildOverviewActivity([], now)).not.toContain('ova-bars');
-        expect(buildOverviewActivity([row('x', null)], now)).toContain('没有带时间记录');
+        expect(buildOverviewActivity([row('x', null)], now)).toContain('No dated requests in this period.');
         const bare = { id: 'one', model: 'M', timestampMs: now };
         const html = buildOverviewActivity([bare], now);
-        expect(html).toContain('暂无计量');
+        expect(html).toContain('Not measured');
         expect(html).not.toMatch(/\$0\.00|>0\.0%</);
         expect(summarizeOverviewActivity([bare], now).metric).toBe('count');
         expect(buildOverviewActivity([{ ...bare, uncachedInput: 20, cacheTelemetryAvailable: true }], now)).toContain('>0.0%<');

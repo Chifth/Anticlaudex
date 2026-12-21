@@ -8,6 +8,9 @@ import type { GMCallEntry, GMConversationData, GMSummary } from '../gm/types';
 import type { ModelQuotaGroup } from '../model-quota';
 import type { ContextBreakdownSnapshot } from '../context-breakdown';
 import type { ContextUsage } from '../tracker';
+import type { ClaudeUsageApiStatus } from './claude-usage-api';
+
+export type { ClaudeUsageApiState, ClaudeUsageApiStatus } from './claude-usage-api';
 
 export type ProviderId = 'antigravity' | 'claude-code' | 'codex';
 
@@ -166,6 +169,8 @@ export interface MultiProviderSnapshot {
     extraQuotaGroups: ModelQuotaGroup[];
     /** Per-provider ContextUsage compatible projections (for active workspace). */
     contextUsagesByProvider: Partial<Record<ExternalProviderId, ContextUsage>>;
+    /** Opt-in Claude Code usage API poller status (token-free). */
+    claudeUsageApi?: ClaudeUsageApiStatus;
 }
 
 export const DEFAULT_PROMPT_CACHE_TTL_SECONDS = 300;
@@ -327,4 +332,18 @@ export interface ClaudeBridgeInstallStatus {
     bridgeScriptPath: string;
     settingsPath: string;
     hasBackup?: boolean;
+}
+
+/** Quota readings older than 10 minutes are displayed with a `~` prefix and muted/gray color. */
+export const DEFAULT_QUOTA_STALE_MS = 10 * 60_000;
+
+export function isQuotaDataStale(
+    updatedAtMs: number | null | undefined,
+    nowMs: number,
+    staleThresholdMs: number = DEFAULT_QUOTA_STALE_MS,
+): boolean {
+    if (typeof updatedAtMs !== 'number' || !Number.isFinite(updatedAtMs) || updatedAtMs <= 0) {
+        return false;
+    }
+    return nowMs - updatedAtMs > staleThresholdMs;
 }

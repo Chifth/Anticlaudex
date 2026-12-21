@@ -238,10 +238,11 @@ describe('[wave36-final-fixes]', () => {
             await panel.act({ command: 'syncHostFocus', conversationId: 'cid-app-secret', focusRevision: 1 });
             const snap = await panel.snapshot();
             expect(snap).toMatchObject({ activeConversationId: 'cid-app-secret', privacyMasked: true });
-            const gmHtml = String(snap.tabs?.gm ?? '');
+            expect(Object.keys(snap.tabs ?? {})).toContain('requests');
+            const gmHtml = String(snap.tabs.requests);
             expect(gmHtml).toContain('[Redacted]');
-            expect(gmHtml).not.toContain('APP_PRIVATE_SYSTEM_PROSE_991');
-            expect(gmHtml).not.toContain('APP_PRIVATE_CHECKPOINT_PROSE_992');
+            expect(JSON.stringify(snap)).not.toContain('APP_PRIVATE_SYSTEM_PROSE_991');
+            expect(JSON.stringify(snap)).not.toContain('APP_PRIVATE_CHECKPOINT_PROSE_992');
         });
     });
 
@@ -550,9 +551,9 @@ describe('[wave36-final-fixes]', () => {
             }
         };
         const connectedStatus: CdpStatus = { state: 'connected', composerEnabled: true, topBarEnabled: true,
-            platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+            platformGuide: { platform: 'linux', command: '', en: '' } };
         const launcher: CdpLauncherStatus = { platform: 'linux', supported: true, installed: true, launcherPath: '',
-            displayName: 'Fixture', targetAppFound: false, safeTerminalCommand: '', noteEn: '', noteZh: '' };
+            displayName: 'Fixture', targetAppFound: false, safeTerminalCommand: '', noteEn: '' };
         const createLauncher = vi.fn(() => ({ ok: true, messageEn: 'ok', messageZh: 'ok', status: launcher }));
         const root: TrajectorySummary = { cascadeId: 'cid-root', trajectoryId: 'traj-root', summary: 'SecretSwarmRootTitle',
             stepCount: 4, status: CascadeStatus.IDLE, lastModifiedTime: '2026-11-28T00:00:01Z', createdTime: '2026-11-27T23:00:00Z',

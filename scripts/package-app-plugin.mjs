@@ -75,19 +75,19 @@ export const APP_BUNDLED_RUNTIME_FILES = Object.freeze([
 export const ARTIFACT_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_866_465,                  // <= 1.78 MB pre-README-trim hard ceiling
     vsixCompressedMaxBytes: 532_480,                      // <= 520 KB pre-README-trim hard ceiling
-    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),       // <= 0.72 MB hard ceiling (incl. multi-provider scanners)
+    appZipMaxBytes: 1024 * 1024,                            // <= 1024 KB (1.00 MB) hard ceiling (incl. multi-provider & orchestrator)
 });
 
 export const POST_README_TRIM_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_835_008,                  // <= 1.75 MB post-README-trim (+changelog) base ceiling
     vsixCompressedMaxBytes: 527_360,                      // <= 515 KB post-README-trim (+changelog) base ceiling
-    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),       // <= 0.72 MB hard ceiling (incl. multi-provider scanners)
+    appZipMaxBytes: 1024 * 1024,                            // <= 1024 KB (1.00 MB) hard ceiling (incl. multi-provider & orchestrator)
 });
 
 export const RELEASE_STRICT_SIZE_CEILINGS = Object.freeze({
     vsixUncompressedMaxBytes: 1_887_436,
-    vsixCompressedMaxBytes: Math.floor(0.72 * 1024 * 1024),
-    appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),
+    vsixCompressedMaxBytes: Math.floor(0.80 * 1024 * 1024),  // raised from 0.72 MB for plans orchestrator + usage API modules
+    appZipMaxBytes: 1024 * 1024,
 });
 
 // Pre-Plan-C §4.3 blueprint VSIX estimate retained for transparent console comparison.
@@ -117,7 +117,7 @@ export function resolveSizeCeilings(version, options = {}) {
 const README_TRIMMED_THRESHOLD_BYTES = 20_480; // <= 20 KB indicates Phase 4 README trim landed
 
 const BANNED_ARTIFACT_EXTENSIONS = ['.map', '.png', '.d.ts'];
-const BANNED_BASENAMES = new Set(['CHANGELOG.md', 'DESIGN.md', 'PRODUCT.md', 'readme_CN.md', 'AGENTS.md']);
+const BANNED_BASENAMES = new Set(['CHANGELOG.md', 'DESIGN.md', 'PRODUCT.md', 'AGENTS.md']);
 
 // ─── CRC-32 (IEEE 802.3) ─────────────────────────────────────────────────────
 

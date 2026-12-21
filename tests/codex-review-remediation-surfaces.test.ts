@@ -88,7 +88,6 @@ import {
 import { buildSummaryFromConversations } from '../src/gm/summary';
 import { makeGMCall, makeModelConfig } from './helpers/factories';
 import { makeTrajectory, makeUsage } from './helpers/host-sync';
-import { setLanguage, setLanguageInMemory } from '../src/i18n';
 import type { FullUserStatus, ModelConfig, UserQuotaSummary, UserStatusInfo } from '../src/models';
 import { buildQuotaCapUiSummary, formatIsolatedAgyQuotaSummaryText, sanitizeQuotaSummaryForPrivacy } from '../src/monitor-overview';
 import { StatusBarManager, TOOLTIP_MAX_CHARS, TOOLTIP_MAX_LINES } from '../src/statusbar';
@@ -755,7 +754,6 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
         resetIdePanelHostBridge();
         setIdeAgyUsageRunnerForTesting(null, undefined);
         vi.restoreAllMocks();
-        setLanguageInMemory('en');
         if (origStateEnv === undefined) {
             delete process.env.ANTIGRAVITY_CONTEXT_MONITOR_STATE_PATH;
         } else {
@@ -1588,8 +1586,7 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
         const ctx = makeVscodeContext();
         for (const density of ['compact', 'auto', 'full'] as const) {
             activeDensity = density;
-            for (const lang of ['en', 'zh', 'both'] as const) {
-                await setLanguage(lang, ctx);
+            for (const lang of ['en'] as const) {
                 manager.update(usage);
                 const md = (item.tooltip as vscode.MarkdownString).value;
                 const totalMarkdownLines = md.split('\n').length;
@@ -1886,7 +1883,6 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
         expect(sessionsHtml).not.toContain('&amp;lt;');
 
         // 3. `buildModelQuotaGrid` in `'both'` mode never duplicates EN/ZH disclaimers or values in `data-tip-*`
-        setLanguageInMemory('both');
         const est = new QuotaCapEstimator();
         seedCalibratedAccount(est, 'alice@corp.example', 'gemini', 40);
         const gridHtml = buildModelQuotaGrid(makeModelConfigs(0.90, 0.90), {
@@ -1905,9 +1901,7 @@ describe('Codex Adversarial Review Remediation — Surfaces (#4, #5, #11, #12, #
         const dualAttrs = firstDualItemMatch![0];
         const attrEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         expect(countOccurrences(dualAttrs, attrEsc(QUOTA_CAP_DISCLAIMER_EN))).toBe(1);
-        expect(countOccurrences(dualAttrs, attrEsc(QUOTA_CAP_DISCLAIMER_ZH))).toBe(1);
         expect(countOccurrences(dualAttrs, 'Current Cycle')).toBe(1);
-        expect(countOccurrences(dualAttrs, '当前周期')).toBe(1);
 
         // 4. `src/extension.ts` contains zero forbidden `额度` glossary strings
         const extSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'extension.ts'), 'utf8');

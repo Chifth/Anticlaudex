@@ -31,9 +31,9 @@ describe('Production static text packing', () => {
                 copyFileSync(join(__dirname, '../src', file + '.ts'), join(src, file + '.ts'));
             }
             const ui = [
-                'import { setLanguageInMemory } from "./i18n-core";',
+                'import { getLanguage } from "./i18n-core";',
                 'import { formatSpeedUnitLabel } from "./webview-requests-tab";',
-                'export function label(lang) { setLanguageInMemory(lang); return formatSpeedUnitLabel(); }',
+                'export function label(lang) { return (lang ?? getLanguage()) && formatSpeedUnitLabel(); }',
             ].join('\n');
             writeFileSync(join(src, 'labels.ts'), ui);
             writeFileSync(join(browser, 'webview-main.ts'), 'export { label } from "../../labels";');
@@ -49,9 +49,8 @@ describe('Production static text packing', () => {
             const client = readFileSync(join(stageClientDir, 'webview-client.js'), 'utf8').trimEnd();
             const host = require(outFile);
             expect(host.activate()).toBe(client);
-            expect(host.getCachedCliUsageDays('zh')).toBe('词元/秒');
-            expect(host.getCachedCliUsageDays('en')).toBe('tok/s');
-            expect(runFixture(client + '\nprocess.stdout.write(__ACM_WEBVIEW_FACTORY__.label("zh"))')).toBe('词元/秒');
+                        expect(host.getCachedCliUsageDays('en')).toBe('tok/s');
+            expect(runFixture(client + '\nprocess.stdout.write(__ACM_WEBVIEW_FACTORY__.label("en"))')).toBe('tok/s');
             const tampered = join(repoRoot, 'modified.cjs');
             writeFileSync(tampered, readFileSync(outFile, 'utf8') + '\n');
             expect(() => require(tampered)).toThrow(/Shared UI checksum mismatch/);

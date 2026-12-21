@@ -17,7 +17,7 @@ const item: SessionItem = {
     saved:false, steps:18, model:'B',
     calls:[call(1,date),call(2,date + 1000),call(3,date + 2000,'B'),call(4,date + 86400000),call(5,null)],
 };
-const source: SessionsSource = { language:'zh', items:[item], today:dayShift(date,1) };
+const source: SessionsSource = { language:'en', items:[item], today:dayShift(date,1) };
 const filters = { ...defaultSessionFilters(), project:item.workspace, model:'A', span:2, hour:sessionHour(date), tool:'edit' };
 const state = {metric:'tokens', top:'cost', histogram:'requests'} as const;
 
@@ -31,7 +31,7 @@ describe('B35 session scopes', () => {
         expect(pending).not.toMatch(/No visible sessions|暂无可见会话|data-sx-source/);
     });
 
-    it.each(['en','zh','both'] as const)('opens the latest timed match and retains full-session access in %s', language => {
+    it.each(['en'] as const)('opens the latest timed match and retains full-session access in %s', language => {
         const view = sessionsView({...source,language});
         const { calls } = selectSessions(source,filters).results[0];
         const detail = view.detail(item,undefined,calls);
@@ -66,7 +66,7 @@ describe('B35 session scopes', () => {
         expect(sessionCallIndex([])).toBe(-1);
         const untimed = {...item,calls:[call(7,null)]};
         expect(selectSessions({...source,items:[untimed]},defaultSessionFilters()).results[0].last).toBeNull();
-        expect(view.detail(untimed)).toContain('时间未知');
+        expect(view.detail(untimed)).toContain('Time unknown');
         expect(view.detail(untimed,id(7))).toContain('<dd>0</dd>');
     });
 
@@ -79,9 +79,9 @@ describe('B35 session scopes', () => {
             expect(chips).toContain('id="sx-clear-' + k + '"');
         }
         const html = view.analytics(result,filters,state,true);
-        expect(html).toContain('日期趋势 · 词元');
-        expect(html).toContain('会话排行 · 估算费用');
-        expect(html).toContain('有时间的请求 2 / 2');
+        expect(html).toContain('Trend · Tokens');
+        expect(html).toContain('Top sessions · Est. cost');
+        expect(html).toContain('Timed requests 2 / 2');
         expect(html).toContain('data-sx-field="bucket"');
         expect(html).toContain('data-sx-field="hour"');
         expect(html).toContain('width:100%;background:var(--c1)');

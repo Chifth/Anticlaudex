@@ -53,7 +53,7 @@ import {
 } from '../src/models';
 import { verifiedModelCatalog } from './fixtures/model-catalog-2026-10-31';
 import { buildOverviewTabContent } from '../src/webview-overview-tab';
-import { type Language, setLanguageToState } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import { MonitorStore } from '../src/monitor-store';
 
 vi.mock('../src/rpc-client', () => ({ rpcCall: vi.fn() }));
@@ -1221,7 +1221,6 @@ describe('[image-workflow]', () => {
         vi.restoreAllMocks();
         vi.useRealTimers();
         resetImageWorkflowCache();
-        await setLanguageToState('both', state);
     });
 
 
@@ -1357,14 +1356,13 @@ describe('[image-workflow]', () => {
             expect(store.getSnapshot('parent')?.imageGenerationIncomplete).toBe(true);
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('shows the image count, true image model and partial-data warning in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('shows the image count, true image model and partial-data warning in %s', async language => {
             const overview = buildOverviewTabContent({
                 ...usage(), imageGenStepCount: 1, imageGenerationModels: ['MODEL_PLACEHOLDER_M21'], imageGenerationIncomplete: true,
             }, [], null);
             expect(overview).toContain('Gemini 3.1 Flash Image');
-            expect(overview).toContain(language === 'zh' ? '图片模型' : 'Image model');
-            expect(overview).toContain(language === 'zh' ? '图片工作流数据不完整' : 'Image workflow data is incomplete');
+            expect(overview).toContain('Image model');
+            expect(overview).toContain('Image workflow data is incomplete');
             expect(overview).not.toContain('M322');
         });
     });

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseContextBreakdown } from '../src/context-breakdown';
 import { buildPublishedMonitorObservation, type BuildObservationInput } from '../src/core/context-display';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { summarizeQuotaReadings, type ModelQuotaGroup } from '../src/model-quota';
 import type { QuotaWindowSummary } from '../src/models';
 import type { ContextUsage } from '../src/tracker';
@@ -46,14 +46,15 @@ function quota(short: number | null, weekly: number | null): ModelQuotaGroup {
 }
 
 describe('B35 overview', () => {
-    beforeEach(() => setLanguageInMemory('en'));
-    afterEach(() => setLanguageInMemory(lang));
 
     it('renders unified active AI cards with Compacts, TTFT and Cache metrics without legacy hero clutter', () => {
         const html = overview({
             gmConversations: { 'A & B': { cascadeId: 'A & B', calls: [{ executionId: 'e1', stepIndices: [1], model: 'm', responseModel: 'm', createdAt: new Date(now).toISOString(), inputTokens: 100, outputTokens: 20, thinkingTokens: 0, cacheReadTokens: 80, cacheCreationTokens: 0, ttftSeconds: 1.4, streamingSeconds: 1, timeSinceLastInvocation: 0, retries: 0, hasError: false, checkpointSummaries: [], systemContextItems: [], toolNames: [], toolCallsByStep: {} }] } as never },
         });
-        expect(html).not.toContain('overview-context');
+        // Keep the keyboard focus anchor while the full meter stays collapsed.
+        expect(html).not.toContain('class="overview-context"');
+        expect(html).toMatch(/<details id="ovMeasurement">\s*<summary>[^<]+<\/summary>\s*<div class="overview-session"/);
+        expect(html.indexOf('ov-all-providers')).toBeLessThan(html.indexOf('id="ovMeasurement"'));
         expect(html).toContain('ov-all-providers');
         expect(html).toContain('Compacts');
         expect(html).toContain('TTFT');

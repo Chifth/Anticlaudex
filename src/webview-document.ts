@@ -6,26 +6,26 @@
 // ZERO `vscode` runtime imports — safe in pure Node / Sidecar / unit tests.
 
 import {
-    detectHostLocaleLanguage,
     DUAL_LAYER_TIPS,
     formatClockTime,
     getCopyRegister,
     getLanguage,
-    getLanguagePreference,
-    getRuntimeLocaleSources,
-    resolvePerViewEffectiveLanguage,
     t,
-    tBi,
     tHtml,
     tReg,
     tRegHtml,
     type CopyRegister,
-    type LanguagePreference,
-    type PrimaryLanguage,
+    type Language,
+    escapeHtml,
 } from './i18n-core';
 import { randomBytes } from 'node:crypto';
 import {
-    buildDisplayMetadata, currentDisplayMetadata, getRequestHistory, withDisplayMetadata, type DisplayIdentity, type DisplayMetadata,
+    buildDisplayMetadata,
+    currentDisplayMetadata,
+    getRequestHistory,
+    withDisplayMetadata,
+    type DisplayIdentity,
+    type DisplayMetadata,
 } from './core/display-identity';
 import type { ContextUsage, TrajectorySummary } from './tracker';
 import {
@@ -54,13 +54,14 @@ import type {
     SwarmGroupAttributionSpec,
 } from './daily-ledger';
 import { buildPricingTabContent, getPricingTabStyles } from './pricing-panel';
-import { createBatchPricingLookup, getOrchestratorBaseMapping, PricingStore, selectPricingModel, type ModelPricing, type OrchestratorPricingMode } from './pricing-store';
+import { cacheWriteSplit } from './gm/types';
+import { cacheWriteRates, createBatchPricingLookup, getOrchestratorBaseMapping, PricingStore, selectPricingModel, type ModelPricing, type OrchestratorPricingMode } from './pricing-store';
 import { buildSummaryFromConversations, type GMCallEntry, type GMConversationData, type GMSummary } from './gm-tracker';
 import { isValidCallTimestamp } from './gm/parser';
 import { extractValidStepAnchor } from './gm/tracker';
 import type { RequestHistoryCall } from './core/request-history';
 import { ICON } from './webview-icons';
-import { esc, richTipAttrs as docRichTipAttrs, skeletonCard, tBiHtml } from './webview-helpers';
+import { esc, richTipAttrs as docRichTipAttrs, skeletonCard } from './webview-helpers';
 import { buildModelsTabContent, getModelsTabStyles } from './webview-models-tab';
 import { buildProfileContent, computeQuotaWindowElapsedPct, quotaGroupAt, resolveQuotaUsedBarVisual } from './webview-profile-tab';
 import {
@@ -82,6 +83,13 @@ import {
 import { buildSessionsDashboardContent } from './webview-chat-history-tab';
 import { getRequestsTabStyles } from './webview-requests-styles';
 import { getSessionsStyles } from './webview-sessions-styles';
+import { getPlansSectionStyles } from './webview-plans-section';
+import {
+    collectProviderQuotaStandings,
+    recommendProviderByQuota,
+    type RoadmapSnapshot,
+} from './providers/plan-orchestrator';
+import type { CliDetectionResult } from './providers/plan-cli-runner';
 import {
     allocateWaffle400,
     buildContextTabContent,
@@ -119,7 +127,6 @@ import {
 import { DailyStore, type DailyStoreState } from './daily-store';
 import {
     maskAccountText,
-    maskedOutputKeys,
     maskModelConfigOutput,
     maskQuotaCapOutput,
 } from './core/privacy-mask';
@@ -338,8 +345,6 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     lockPendingUnavailable?: boolean;
     retargetOfferId?: string | null;
     retargetOfferTitle?: string | null;
-    languagePreference?: LanguagePreference;
-    primaryCompactLang?: PrimaryLanguage;
     viewportWidthPx?: number | null;
     nativeHudAutoHideOnOverview?: boolean;
     showPanelHoverTooltips?: boolean;
@@ -372,6 +377,9 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     agentActivityState?: AgentActivityStateMap | null;
     providerFilter?: DashboardProviderFilter;
     claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
+    roadmapPlans?: RoadmapSnapshot | null;
+    planCliStatuses?: CliDetectionResult[] | null;
+    planCliRunnerEnabled?: boolean;
 }
 
 export interface MonitorDocumentBuildParams extends MonitorDocumentV1175Extras {
@@ -514,7 +522,7 @@ export interface NativeHudBuildInput {
 // ─── Internal Helpers ────────────────────────────────────────────────────────
 
 function buildEocSentinel(): string {
-    return `<div class="eoc-sentinel"><span class="eoc-sentinel-text">${tBiHtml('End of content', '已到底')}</span></div>`;
+    return `<div class="eoc-sentinel"><span class="eoc-sentinel-text">${'End of content'}</span></div>`;
 }
 
 function resolveExtras(params: MonitorDocumentBuildParams): MonitorDocumentV1175Extras {
@@ -569,8 +577,6 @@ function resolveExtras(params: MonitorDocumentBuildParams): MonitorDocumentV1175
         lockPendingUnavailable: pick('lockPendingUnavailable'),
         retargetOfferId: pick('retargetOfferId'),
         retargetOfferTitle: pick('retargetOfferTitle'),
-        languagePreference: pick('languagePreference') ?? appS?.languagePreference,
-        primaryCompactLang: pick('primaryCompactLang'),
         viewportWidthPx: pick('viewportWidthPx'),
         nativeHudAutoHideOnOverview: pick('nativeHudAutoHideOnOverview') ?? appS?.nativeHudAutoHideOnOverview ?? params.settings?.nativeHudAutoHideOnOverview,
         showPanelHoverTooltips: pick('showPanelHoverTooltips')
@@ -748,11 +754,11 @@ function safeJsonForDataScript(value: unknown): string {
 
 function formatConversationOptionLabel(opt: ConversationOption, index: number, display?: DisplayIdentity): string {
     const tags: string[] = [];
-    if (opt.isRunning) { tags.push(tBi('Running', '运行中')); }
-    if (opt.isSubagent) { tags.push(tBi('Subagent', '子智能体')); }
-    if (opt.isLockedMain) { tags.push(tBi('Main', '主会话')); }
+    if (opt.isRunning) { tags.push('Running'); }
+    if (opt.isSubagent) { tags.push('Subagent'); }
+    if (opt.isLockedMain) { tags.push('Main'); }
     if (display?.workspaceLabel) { tags.push(truncateText(display.workspaceLabel, 24)); }
-    const rawTitle = display?.sessionLabel || tBi('Session', '会话') + ' #' + (index + 1);
+    const rawTitle = display?.sessionLabel || 'Session' + ' #' + (index + 1);
     const titlePart = truncateText(rawTitle, 38);
     return tags.length > 0 ? `${titlePart} [${tags.join(' · ')}]` : titlePart;
 }
@@ -780,10 +786,10 @@ function requestModelLookup(custom: Record<string, ModelPricing>, mode?: Orchest
         if (!price) { return { ...meta, tariff: null }; }
         let tariff = tariffs.get(price);
         if (!tariff) {
+            const { cacheWrite5m, cacheWrite1h } = cacheWriteRates(price);
             tariff = {
                 inUsd: price.input, outUsd: price.output, cacheReadUsd: price.cacheRead,
-                cacheWrite5mUsd: price.cacheWrite5m ?? price.cacheWrite,
-                cacheWrite1hUsd: price.cacheWrite1h,
+                cacheWrite5mUsd: cacheWrite5m, cacheWrite1hUsd: cacheWrite1h,
                 thinkingUsd: price.thinking ?? price.output,
             };
             tariffs.set(price, tariff);
@@ -798,7 +804,12 @@ function measuredCacheTokens(call: RequestHistoryCall) {
         && typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
     const read = measure(nullable ? call.cacheReadTokensNullable : call.cacheReadTokens);
     const created = measure(nullable ? call.cacheCreationTokensNullable : call.cacheCreationTokens);
-    return { cacheReadTokens: read, cacheCreationTokens: created, cacheTelemetryAvailable: read !== null || created !== null };
+    const split = cacheWriteSplit(measure(call.cacheCreation5mTokens), measure(call.cacheCreation1hTokens));
+    return {
+        cacheReadTokens: read, cacheCreationTokens: created, ...split,
+        cacheTelemetryAvailable: read !== null || created !== null
+            || split.cacheCreation5mTokens !== undefined || split.cacheCreation1hTokens !== undefined,
+    };
 }
 
 // Only an execution and its first step prove a duplicate within a trajectory.
@@ -851,14 +862,19 @@ function encodeRequestHistory(display: DisplayMetadata, live: RequestLedgerRow[]
                 model: exact, modelDisplay: '', responseModel: exact, createdAt: c.createdAt,
             }).tariff;
             const cache = measuredCacheTokens(c);
-            calls.push([
+            const row: typeof calls[number] = [
                 display.displayRequestHandle(identity.sessionHandle, fingerprint),
-                index(models, c.modelDisplay || resolveModelId(c.model) || c.model || tBi('Unknown', '未知模型')),
+                index(models, c.modelDisplay || resolveModelId(c.model) || c.model || 'Unknown'),
                 exact ? index(models, exact) : null, timestamp,
                 c.inputTokens, c.outputTokens, c.thinkingTokens, cache.cacheReadTokens, cache.cacheCreationTokens,
                 c.ttftSeconds > 0 ? c.ttftSeconds : null, c.streamingSeconds > 0 ? c.streamingSeconds : null,
                 c.hasError ?? null, c.retries ?? null, rate ? index(tariffs, rate) : null,
-            ]);
+            ];
+            // Keep the legacy tuple intact when the provider reported no lifetimes.
+            const { cacheCreation5mTokens: five, cacheCreation1hTokens: hour } = cache;
+            if (five !== undefined || hour !== undefined) { row.push(five ?? null); }
+            if (hour !== undefined) { row.push(hour); }
+            calls.push(row);
         }
         if (calls.length) {
             // Put the distinguishing code before the text that narrow tables truncate.
@@ -940,13 +956,14 @@ function buildRequestLedgerRowsFromTelemetry(options: {
             }
             const cache = measuredCacheTokens(call);
             const writeTok = cache.cacheCreationTokens ?? 0;
-            const cacheTtlFields = writeTok > 0 && call.creditType === 'claude-cache-1h'
+            const cacheTtlFields = cache.cacheCreation5mTokens != null || cache.cacheCreation1hTokens != null ? {} : writeTok > 0 && call.creditType === 'claude-cache-1h'
                 ? { cacheCreation1hTokens: writeTok, cacheCreation5mTokens: 0, inferredWriteTtl: '1h' as const }
                 : (writeTok > 0 && call.creditType === 'claude-cache-5m'
                     ? { cacheCreation5mTokens: writeTok, cacheCreation1hTokens: 0, inferredWriteTtl: '5m' as const }
                     : {});
             const isPriceableUnpriced = !tariff && ((call.inputTokens ?? 0) > 0 || (call.outputTokens ?? 0) > 0
-                || (cache.cacheReadTokens ?? 0) > 0 || (cache.cacheCreationTokens ?? 0) > 0);
+                || (cache.cacheReadTokens ?? 0) > 0 || (cache.cacheCreationTokens ?? 0) > 0
+                || (cache.cacheCreation5mTokens ?? 0) > 0 || (cache.cacheCreation1hTokens ?? 0) > 0);
             const compacted = (call.checkpointSummaries?.length ?? 0) > 0;
             const retries = call.retries ?? 0;
             rows.push({
@@ -1044,7 +1061,7 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
 
     const ctxDetails: string[] = [];
     const native = obsProj?.actualBasis === 'native';
-    const missing = tBi('Not reported', '未上报');
+    const missing = 'Not reported';
     const usedLimit = reading && reading.used !== null && reading.limit !== null
         ? `${formatCompactTokens(reading.used)} / ${formatCompactTokens(reading.limit)}` : '';
     const basis = (isNative: boolean, cap: string) =>
@@ -1062,21 +1079,21 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
             ctxDetails.push(basis(true, formatCompactTokens(watermarks.physicalContextWindow)));
         }
         if (obsProj?.markers.some(m => m.id === 'tier_200k') || watermarks?.showLongContextMarker) {
-            ctxDetails.push(reading.used > 200_000 ? tBi('> 200k tier', '已超 200k 阶梯') : tBi('≤ 200k tier', '未超 200k 阶梯'));
+            ctxDetails.push(reading.used > 200_000 ? '> 200k tier' : '≤ 200k tier');
         }
     }
-    const pressure = ringTone === ' is-danger' ? tBi('High', '高危')
-        : ringTone === ' is-warn' ? tBi('Elevated', '预警') : '';
+    const pressure = ringTone === ' is-danger' ? 'High'
+        : ringTone === ' is-warn' ? 'Elevated' : '';
     const compaction = native && obsProj?.compactionWarningActive
-        ? `${tBi('Auto-summary', '自动整理')} ${obsProj.compactionPct}%` : '';
+        ? `${'Auto-summary'} ${obsProj.compactionPct}%` : '';
     const ctxNote = [pressure, compaction].filter(Boolean).join(' · ');
-    const ctxDetail = ctxDetails.join(' · ') || (obsProj?.isZeroStepFresh ? tBi('New conversation', '新会话') : missing);
+    const ctxDetail = ctxDetails.join(' · ') || (obsProj?.isZeroStepFresh ? 'New conversation' : missing);
     const ctxTipAttr = docRichTipAttrs({
         key: 'hud:chip:context',
-        title: tBi('Context used', '上下文已用'),
+        title: 'Context used',
         body: ctxDetail,
         // A published observation carries the actual level, not its configurable thresholds.
-        meta: obsProj ? ctxNote : tBi(`Warn ≥${warnThreshold}% · High ≥${critThreshold}%`, `预警 ≥${warnThreshold}% · 高危 ≥${critThreshold}%`),
+        meta: obsProj ? ctxNote : `Warn ≥${warnThreshold}% · High ≥${critThreshold}%`,
     });
 
     const telemetry = obsProj && !current
@@ -1103,30 +1120,30 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const effectiveSpeed = obsProj ? obsProj.displaySpeedTps
         : e2e ? primary?.latestEndToEndTokPerSec ?? avgSpeed : primary && telemetry?.speedPrimary;
     const speedTitle = plain
-        ? e2e ? tBi('Including first-token wait', '含首字等待') : tBi('Output speed', '输出速度')
+        ? e2e ? 'Including first-token wait' : 'Output speed'
         : t(e2e ? 'speed.e2eModelCall' : 'speed.decode');
     let speedValHtml = '—';
     let speedChipCls = ' is-muted';
     let speedAttr = '';
     let speedTip = missing;
     if (effectiveSpeed != null && (obsProj || !(speedSample?.isWaitingTtft || speedSample?.isShortSample))) {
-        const unit = plain ? tBiHtml('tok/s', '词元/秒') : speedUnitStr;
+        const unit = plain ? 'tok/s' : speedUnitStr;
         speedValHtml = `${effectiveSpeed.toFixed(1)} ${unit}`;
         speedChipCls = '';
-        speedTip = avgSpeed != null ? `${tBi('Avg', '均值')} ${fmtHudSpeed(avgSpeed)}` : speedTitle;
+        speedTip = avgSpeed != null ? `${'Avg'} ${fmtHudSpeed(avgSpeed)}` : speedTitle;
         if (obsProj?.speedSampleScope === 'conversation_weighted') {
-            speedValHtml = `${tBiHtml('Avg', '均值')} ${speedValHtml}`;
+            speedValHtml = `${'Avg'} ${speedValHtml}`;
         }
     } else if (speedSample?.isWaitingTtft) {
-        speedValHtml = tBiHtml(plain ? 'Waiting first token' : 'Waiting TTFT', '等待首字');
+        speedValHtml = escapeHtml(plain ? 'Waiting first token' : 'Waiting TTFT');
         speedAttr = ' data-hud-speed="waiting-ttft"';
-        speedTip = tBi('Waiting for first token', '等待首字输出');
+        speedTip = 'Waiting for first token';
     } else if (speedSample?.isShortSample) {
-        speedValHtml = tBiHtml('Short sample', '短样本');
+        speedValHtml = 'Short sample';
         speedAttr = ' data-hud-speed="short-sample"';
         speedTip = speedSample.rawSpeed !== null
-            ? `${tBi('Raw output', '原始输出')}: ${fmtHudSpeed(speedSample.rawSpeed)}`
-            : tBi('<16 tokens or <0.3s', '<16 词元或 <0.3s');
+            ? `${'Raw output'}: ${fmtHudSpeed(speedSample.rawSpeed)}`
+            : '<16 tokens or <0.3s';
     }
     const speedTipAttr = docRichTipAttrs({
         key: 'hud:chip:speed', title: speedTitle, body: speedTip,
@@ -1136,14 +1153,14 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const ttftVal = primary && !speedSample?.isWaitingTtft ? formatLatency(telemetry?.ttftPrimary) : '—';
     const ttftCls = ttftVal === '—' ? ' is-muted' : '';
     const ttftDetails = [
-        primary?.avgTtftSeconds != null ? `${tBi('Avg', '均值')}: ${formatLatency(primary.avgTtftSeconds)}` : '',
+        primary?.avgTtftSeconds != null ? `${'Avg'}: ${formatLatency(primary.avgTtftSeconds)}` : '',
         primary?.medianTtftSeconds != null ? `p50: ${formatLatency(primary.medianTtftSeconds)}` : '',
-        primary?.cachedAvgTtftSeconds != null ? `${tBi('Cached', '缓存')}: ${formatLatency(primary.cachedAvgTtftSeconds)}` : '',
-        primary?.uncachedAvgTtftSeconds != null ? `${tBi('Cache Miss', '缓存未命中')}: ${formatLatency(primary.uncachedAvgTtftSeconds)}` : '',
+        primary?.cachedAvgTtftSeconds != null ? `${'Cached'}: ${formatLatency(primary.cachedAvgTtftSeconds)}` : '',
+        primary?.uncachedAvgTtftSeconds != null ? `${'Cache Miss'}: ${formatLatency(primary.uncachedAvgTtftSeconds)}` : '',
     ].filter(Boolean);
     const ttftTipAttr = docRichTipAttrs({
         key: 'hud:chip:ttft',
-        title: plain ? tBi('First token', '首字响应') : t('speed.ttft'),
+        title: plain ? 'First token' : t('speed.ttft'),
         body: ttftDetails.join(' · ') || missing,
     });
 
@@ -1151,7 +1168,7 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const cacheCls = primary?.tokenCacheHitRate != null && primary.tokenCacheHitRate > 0 ? ' is-good' : ' is-muted';
     const cacheTipAttr = docRichTipAttrs({
         key: 'hud:chip:cache',
-        title: tBi('Prompt Cache Hit', '缓存命中率'),
+        title: 'Prompt Cache Hit',
         body: primary && primary.totalPromptTokens > 0
             ? `${formatCompactTokens(primary.totalCacheReadTokens)} / ${formatCompactTokens(primary.totalPromptTokens)} tokens · ${primary.cachedCallCount}/${primary.totalCalls}`
             : missing,
@@ -1168,12 +1185,12 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const costCls = costDisplay === '—' ? ' is-muted' : '';
     const costRefLine = primaryCostUsd !== null
         ? (currencyPreset.code !== 'USD' ? formatDualCurrencyAmount(primaryCostUsd, input.displayCurrency) : costDisplay)
-        : tBi('No priced calls yet.', '暂无计价调用。');
+        : 'No priced calls yet.';
     const costTipAttr = docRichTipAttrs({
         key: 'hud:chip:cost',
-        title: todayOnly ? tBi('Today’s estimate', '今日估算') : tBi('Session estimate', '当前会话估算'),
+        title: todayOnly ? 'Today’s estimate' : 'Session estimate',
         body: costRefLine,
-        meta: tBi('API reference, not a bill.', '按 API 参考价估算，非实扣。'),
+        meta: 'API reference, not a bill.',
     });
 
     // Tightest Quota % + reset tag + optional v1.18.4 implied `$` value
@@ -1198,7 +1215,7 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const isWideHudViewport = input.viewportWidthPx === undefined || input.viewportWidthPx === null || input.viewportWidthPx > 480;
     const showHudChipQuotaValue = Boolean((input.showQuotaValue ?? resolvedHudCapSummary?.showQuotaValue) && isWideHudViewport);
 
-    const awaiting = tBi('Awaiting update', '等待读取');
+    const awaiting = 'Awaiting update';
     const quotaRows = quotaGroups.map(raw => {
         const group = quotaGroupAt(raw, now);
         // A picker-only sample can stand in for the legacy single window,
@@ -1218,21 +1235,21 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
         const pct = remaining === null ? '' : formatQuotaLevelPercent(used ? 100 - remaining * 100 : remaining * 100, used);
         const pending = quota.isUnavailable && ((quota.requestedWindowMode !== '7d' && group.expired5h)
             || (quota.requestedWindowMode !== '5h' && group.expired7d));
-        const label = pending ? `${tBi(quota.windowLabelEn, quota.windowLabelZh)} · ${awaiting}`
-            : `${tBi(quota.metricLabelEn, quota.metricLabelZh)} ${pct}`.trim();
+        const label = pending ? `${quota.windowLabelEn} · ${awaiting}`
+            : `${quota.metricLabelEn} ${pct}`.trim();
         const pool = resolvedHudCapSummary?.pools[(group.pool || group.key).toLowerCase()];
         return { group, quota, remaining, pct, label, pending, reset: win?.resetTime, pool, cap: weekly ? pool?.weekly : pool?.fiveHour };
     });
     let quotaHtml = '—';
     let quotaCls = ' is-muted';
-    let quotaTip = tBi('Waiting for quota data.', '等待配额数据。');
+    let quotaTip = 'Waiting for quota data.';
     let quotaNote = '';
     let shownGroup = '';
-    let quotaLabel = tBiHtml('Quota', '配额');
+    let quotaLabel = 'Quota';
     if (input.isCustomModelActive) {
-        quotaHtml = tBiHtml(plain ? 'Custom' : 'BYOK', '自定义');
+        quotaHtml = escapeHtml(plain ? 'Custom' : 'BYOK');
         quotaCls = '';
-        quotaTip = tBi('Custom model quota is separate.', '自定义模型配额独立。');
+        quotaTip = 'Custom model quota is separate.';
     } else {
         const lowest = quotaRows.filter(r => r.remaining !== null).sort((a, b) => a.remaining! - b.remaining!)[0];
         if (lowest) {
@@ -1245,8 +1262,8 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
             const chipVal = showHudChipQuotaValue && cap?.compactChipValueText
                 ? `<span class="native-hud-chip-cap" data-hud-quota-value="true"> · ${esc(cap.compactChipValueText)}</span>` : '';
             const showRemaining = quota.directionMode === 'remaining';
-            const period = weekly ? tBiHtml('Week', '每周') : '5h';
-            const usedText = tBiHtml('used', '已用');
+            const period = weekly ? 'Week' : '5h';
+            const usedText = 'used';
             // The elapsed-time tick shares an axis with consumption. Keep the
             // used value adjacent to the fill even when the user asks for remaining.
             const pattern = vis.barTone === 'is-healthy' ? '' :
@@ -1254,25 +1271,25 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
             const meter = elapsed === null ? '' : ` <span style="white-space:nowrap"><span class="native-hud-quota-track" data-quota-horizon="${horizon}" aria-hidden="true"><span class="native-hud-quota-fill" style="width:${used}%">${pattern}</span><span class="q-elapsed" style="left:${elapsed}%"></span></span>${showRemaining ? ` ${usedText} ${esc(formatQuotaLevelPercent(used, true))}` : ''}</span>`;
             shownGroup = group.key;
             quotaLabel = esc(group.label);
-            quotaHtml = `${period} ${showRemaining ? tBiHtml('left', '剩余') : usedText} ${esc(pct)}${chipVal}${meter}`;
+            quotaHtml = `${period} ${showRemaining ? 'left' : usedText} ${esc(pct)}${chipVal}${meter}`;
             quotaCls = vis.showHankoAlert ? ' is-danger' : vis.barTone === 'is-warn' ? ' is-warn' : ' is-good';
             const resetMs = Date.parse(reset || '');
             const countdown = resetCountdown(resetMs, now);
-            const resetText = resetMs > now ? `${tBi('Resets in', '距重置')} ${countdown}` : countdown;
-            const tick = elapsed === null ? '' : ` · ${tBi('Tick: time elapsed', '刻度为已过时间')} ${formatQuotaWindowPercent(elapsed / 100)}`;
-            const alert = remaining === 0 ? tBi('Exhausted', '已用尽') : vis.showHankoAlert ? tBi('Very low', '即将用尽') : vis.barTone === 'is-warn' ? tBi('Low', '偏低') : '';
+            const resetText = resetMs > now ? `${'Resets in'} ${countdown}` : countdown;
+            const tick = elapsed === null ? '' : ` · ${'Tick: time elapsed'} ${formatQuotaWindowPercent(elapsed / 100)}`;
+            const alert = remaining === 0 ? 'Exhausted' : vis.showHankoAlert ? 'Very low' : vis.barTone === 'is-warn' ? 'Low' : '';
             quotaNote = [group.label, label, alert, resetText].filter(Boolean).join(' · ') + tick;
             quotaTip = quotaNote + (cap?.projection.isEstimated ? ` · ${cap.valueText}` : '');
         } else if (quotaRows.some(row => row.pending)) {
-            quotaLabel = input.quotaWindowMode === '7d' ? tBiHtml('Week', '每周')
+            quotaLabel = input.quotaWindowMode === '7d' ? 'Week'
                 : input.quotaWindowMode === 'tightest' ? quotaLabel : '5h';
-            quotaHtml = tBiHtml('Awaiting update', '等待读取');
-            quotaTip = tBi('The reset time has passed. Refresh to check this cycle.', '已到重置时间，请刷新以读取本周期配额。');
+            quotaHtml = 'Awaiting update';
+            quotaTip = 'The reset time has passed. Refresh to check this cycle.';
         }
     }
     const quotaTipAttr = docRichTipAttrs({
         key: 'hud:chip:quota',
-        title: shownGroup ? tBi('Lowest remaining quota', '剩余最少的配额') : tBi('Model quota', '模型配额'),
+        title: shownGroup ? 'Lowest remaining quota' : 'Model quota',
         body: quotaTip,
     });
 
@@ -1283,8 +1300,8 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const teamChipCls = teamHelperCount ? ' is-good' : ' is-muted';
     const teamTipAttr = docRichTipAttrs({
         key: 'hud:chip:team',
-        title: plain ? tBi('Parallel helpers', '协作助手') : tBi('Swarm workers', 'Swarm 子代理'),
-        body: teamHelperCount === null ? missing : tBi(`${teamHelperCount} helpers, excluding the main session.`, `关联 ${teamHelperCount} 个助手，不含主会话。`),
+        title: plain ? 'Parallel helpers' : 'Swarm workers',
+        body: teamHelperCount === null ? missing : `${teamHelperCount} helpers, excluding the main session.`,
     });
 
     // Turn cache start (for expanded micro-breakdown drawer)
@@ -1306,7 +1323,7 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
     const model = obsProj?.measuredModel || usage?.model;
     const rawModelLabel = model
         ? localizePickerEffortLabel(resolveModelId(model) || model, model === usage?.model && usage.modelDisplayName || getModelDisplayName(model), getLanguage())
-        : activeCascadeId ? tBi('Model not reported', '模型未上报') : tBi('No active conversation', '无活跃会话');
+        : activeCascadeId ? 'Model not reported' : 'No active conversation';
     const activeRoute = current && usage ? resolveActiveOrchestratorRoute(usage) : null;
     const route = activeRoute ? ` · ${activeRoute.plannerLabel} → ${activeRoute.executorLabel}` : '';
     const worker = obsProj?.subjectKind === 'worker' || obsProj?.subjectKind === 'subagent';
@@ -1314,23 +1331,23 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
 
     const segments = current && usage && !obsProj?.isIncomplete ? input.contextBreakdown?.segments : null;
     const topSegmentsText = segments?.length
-        ? segments.slice(0, 3).map(s => `${tBi(s.labelEn, s.labelZh)} ${formatCompactTokens(s.tokens)}`).join(' · ')
+        ? segments.slice(0, 3).map(s => `${s.labelEn} ${formatCompactTokens(s.tokens)}`).join(' · ')
         : ctxDetail;
 
     const turnCacheLabel = turnCache?.latestTurn && turnCache.latestTurn.cacheStart !== 'unknown'
         ? (() => {
             const lt = turnCache.latestTurn;
             const stateStr = lt.cacheStart === 'warm'
-                ? tBi('Warm', '热缓存')
+                ? 'Warm'
                 : lt.cacheStart === 'partial'
-                    ? tBi('Partial', '部分命中')
-                    : tBi('Cold', '未命中');
+                    ? 'Partial'
+                    : 'Cold';
             const deltaStr = lt.netContextDeltaTokens !== null
                 ? ` · Δ ${lt.netContextDeltaTokens >= 0 ? '+' : '−'}${formatCompactTokens(Math.abs(lt.netContextDeltaTokens))}`
                 : '';
             return `${stateStr}${lt.cacheHitPct !== null ? ` (${lt.cacheHitPct.toFixed(0)}%)` : ''}${deltaStr}`;
         })()
-        : tBi('Turn not reported', '本轮未上报');
+        : 'Turn not reported';
 
     const quotaSummaryText = input.isCustomModelActive ? quotaTip
         : [quotaNote, ...quotaRows.filter(row => row.group.key !== shownGroup)
@@ -1348,7 +1365,7 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
         ? ` data-observation-subject="${esc(obsProj.subjectCascadeId ?? '')}" data-observation-data-rev="${obsProj.dataRevision}" data-observation-pct="${esc(obsProj.primaryPctText)}" data-observation-denom="${obsProj.denominatorTokens ?? ''}" data-observation-basis="${esc(obsProj.actualBasis)}" data-observation-health="${esc(obsProj.healthStatus)}" data-observation-fill="${obsProj.geometryFillPct}" data-compaction-warning="${esc(obsProj.compactionWarningActive ? obsProj.compactionWarningLevel : 'none')}"`
         : '';
 
-    return `<section class="native-hud-bar" id="nativeHudBar" data-native-hud="true" data-hud-expanded="false"${hudObsAttrs} aria-label="${esc(tBi('Session and quota summary', '会话与配额简栏'))}">
+    return `<section class="native-hud-bar" id="nativeHudBar" data-native-hud="true" data-hud-expanded="false"${hudObsAttrs} aria-label="${esc('Session and quota summary')}">
         <div class="native-hud-strip">
             <div class="native-hud-metrics">
                 <button type="button" class="native-hud-chip${ringTone}" data-hud-metric="context" data-hud-target-tab="context" data-navigate-tab="context"${ctxTipAttr}>
@@ -1356,20 +1373,20 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
                         <circle class="native-hud-ring-track" cx="12" cy="12" r="8"></circle>
                         <circle class="native-hud-ring-fill" cx="12" cy="12" r="8" stroke-dasharray="${ringCircumference.toFixed(2)}" stroke-dashoffset="${ringOffset.toFixed(2)}"></circle>
                     </svg>
-                    <span class="native-hud-chip-label">${tBiHtml('Context', '上下文')}</span>
+                    <span class="native-hud-chip-label">${'Context'}</span>
                     <span class="native-hud-chip-val">${esc(ctxPctText)}</span>${compaction ? `<span class="sr-only">${esc(compaction)}</span>` : ''}
                 </button>
                 <button type="button" class="native-hud-chip${speedChipCls}" data-hud-metric="speed" data-hud-target-tab="requests" data-navigate-tab="requests"${speedAttr}${speedTipAttr}>
-                    <span class="native-hud-chip-label">${tBiHtml('Speed', '速度')}</span>
+                    <span class="native-hud-chip-label">${'Speed'}</span>
                     <span class="native-hud-chip-val">${speedValHtml}</span>
-                    <span class="native-hud-ttft-inline${ttftCls}" data-hud-metric="ttft" data-navigate-tab="requests"${ttftTipAttr}> · <span class="native-hud-chip-val"><span class="sr-only">${tBiHtml('First token', '首字响应')}</span>${esc(ttftVal)}</span></span>
+                    <span class="native-hud-ttft-inline${ttftCls}" data-hud-metric="ttft" data-navigate-tab="requests"${ttftTipAttr}> · <span class="native-hud-chip-val"><span class="sr-only">${'First token'}</span>${esc(ttftVal)}</span></span>
                 </button>
                 <button type="button" class="native-hud-chip${cacheCls}" data-hud-metric="cache" data-hud-target-tab="context" data-navigate-tab="context"${cacheTipAttr}>
-                    <span class="native-hud-chip-label">${tBiHtml('Cache', '缓存')}</span>
+                    <span class="native-hud-chip-label">${'Cache'}</span>
                     <span class="native-hud-chip-val">${esc(cacheVal)}</span>
                 </button>
                 <button type="button" class="native-hud-chip${costCls}" data-hud-metric="cost" data-hud-target-tab="usage" data-navigate-tab="usage"${costTipAttr}>
-                    <span class="native-hud-chip-label">${todayOnly ? tBiHtml('Today', '今日') : tBiHtml('Cost', '费用')}</span>
+                    <span class="native-hud-chip-label">${todayOnly ? 'Today' : 'Cost'}</span>
                     <span class="native-hud-chip-val">${primaryCostUsd === null ? '—' : `≈${esc(costDisplay)}`}</span>
                 </button>
                 <button type="button" class="native-hud-chip${quotaCls}" data-hud-metric="quota" data-hud-target-tab="quotas" data-navigate-tab="quotas"${quotaTipAttr}>
@@ -1377,41 +1394,41 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
                     <span class="native-hud-chip-val">${quotaHtml}</span>
                 </button>
                 <button type="button" class="native-hud-chip${teamChipCls}" data-hud-metric="team" data-hud-target-tab="sessions" data-navigate-tab="sessions" data-hud-team-count="${teamHelperCount ?? ''}"${teamTipAttr}>
-                    <span class="native-hud-chip-label">${copyReg === 'plain' ? tBiHtml('Team', '协作') : tBiHtml('Swarm', 'Swarm')}</span>
+                    <span class="native-hud-chip-label">${copyReg === 'plain' ? 'Team' : 'Swarm'}</span>
                     <span class="native-hud-chip-val tnum">${teamHelperCount ?? '—'}</span>
                 </button>
             </div>
             <button type="button" class="native-hud-toggle" id="nativeHudToggle"
                 data-action="toggleNativeHud" aria-expanded="false" aria-controls="nativeHudDrawer"
-                aria-label="${esc(tBi('Toggle details', '展开或收起明细'))}">
-                <span>${tBiHtml('Details', '明细')}</span>
+                aria-label="${esc('Toggle details')}">
+                <span>${'Details'}</span>
                 ${ICON.chevron}
             </button>
         </div>
         <div class="native-hud-drawer" id="nativeHudDrawer" data-hud-masked="${input.privacyMasked ? 'true' : 'false'}" hidden>
             <div class="native-hud-drawer-head">
                 <span class="native-hud-drawer-model">${worker ? `${esc(t('swarm.inspectedWorker'))} · ` : ''}${esc(modelLabel)}</span>
-                ${usedLimit ? `<span>${esc(usedLimit)} ${tBiHtml('tokens', '词元')}</span>` : ''}
+                ${usedLimit ? `<span>${esc(usedLimit)} ${'tokens'}</span>` : ''}
             </div>
             <div class="native-hud-drawer-grid">
                 <div class="native-hud-card">
-                    <span class="native-hud-card-label">${tBiHtml('Context Breakdown', '上下文构成')}</span>
+                    <span class="native-hud-card-label">${'Context Breakdown'}</span>
                     <span class="native-hud-card-val">${esc(ctxPctText)}${ctxNote ? ` · ${esc(ctxNote)}` : ''}</span>
                     <span class="native-hud-card-sub">${esc(topSegmentsText)}</span>
                 </div>
                 <div class="native-hud-card">
-                    <span class="native-hud-card-label">${copyReg === 'plain' ? tBiHtml('Speed & First Token', '速度与首字响应') : tBiHtml('Speed & TTFT', '速度与首字延迟')}</span>
+                    <span class="native-hud-card-label">${copyReg === 'plain' ? 'Speed &amp; First Token' : 'Speed &amp; TTFT'}</span>
                     <span class="native-hud-card-val">${speedValHtml} · ${esc(ttftVal)}</span>
                     <span class="native-hud-card-sub">${esc(speedTip)}</span>
                 </div>
                 <div class="native-hud-card">
-                    <span class="native-hud-card-label">${tBiHtml('Prompt Cache & Turn', '提示词缓存与轮次')}</span>
+                    <span class="native-hud-card-label">${'Prompt Cache &amp; Turn'}</span>
                     <span class="native-hud-card-val">${esc(cacheVal)}</span>
                     <span class="native-hud-card-sub">${esc(turnCacheLabel)}</span>
                 </div>
                 <div class="native-hud-card">
-                    <span class="native-hud-card-label">${tBiHtml('Estimates & quotas', '费用估算与配额')}</span>
-                    <span class="native-hud-card-val">${tBiHtml('Session', '会话')} ${esc(session === null ? '—' : costDisplay)}${today !== null ? ` · ${tBiHtml('Today', '今日')} ${esc(formatCurrencyAmount(today, input.displayCurrency))}` : ''}</span>
+                    <span class="native-hud-card-label">${'Estimates &amp; quotas'}</span>
+                    <span class="native-hud-card-val">${'Session'} ${esc(session === null ? '—' : costDisplay)}${today !== null ? ` · ${'Today'} ${esc(formatCurrencyAmount(today, input.displayCurrency))}` : ''}</span>
                     <span class="native-hud-card-sub">${esc(quotaSummaryText)}</span>
                     ${hudDrawerCapsText ? `<span class="native-hud-card-sub native-hud-quota-caps" data-hud-quota-caps="true">${esc(hudDrawerCapsText)}</span>` : ''}
                 </div>
@@ -1442,9 +1459,7 @@ export function buildMonitorMastheadControlsHtml(extras: MonitorDocumentV1175Ext
     const followSuffix = !pinnedId && activeOption
         ? ` · ${truncateText(activeOption.sessionLabel, 30)}`
         : '';
-    const follow = currentLang === 'both' && extras.primaryCompactLang
-        ? tBi('Follow Active', '跟随活跃会话', ' / ', extras.primaryCompactLang) : tBi('Follow Active', '跟随活跃会话');
-    const followLabel = follow + followSuffix;
+    const followLabel = 'Follow Active' + followSuffix;
 
     const optionTags: string[] = [
         `<option value=""${!pinnedId ? ' selected' : ''}>${esc(followLabel)}</option>`,
@@ -1460,84 +1475,80 @@ export function buildMonitorMastheadControlsHtml(extras: MonitorDocumentV1175Ext
     }
 
     const surfaceLabelHtml = surface === 'app-sidecar'
-        ? tBiHtml('Antigravity App', 'Antigravity App')
-        : tBiHtml('Antigravity IDE', 'Antigravity IDE');
+        ? 'Antigravity App'
+        : 'Antigravity IDE';
 
     const staleBadgeHtml = extras.staleState?.isStale ? (() => {
         const ts = extras.staleState.lastSuccessAtMs ? ` · ${esc(formatClockTime(new Date(extras.staleState.lastSuccessAtMs), currentLang))}` : '';
         const errLine = extras.staleState.lastError ? `\n${extras.staleState.lastError}` : '';
         const staleTipAttrs = docRichTipAttrs({
             key: 'topbar:stale-badge',
-            title: tBi('Cached / Stale Data', '缓存数据（待刷新）'),
-            body: `${tBi('Local service unreachable; keeping last snapshot.', '暂时无法连接本地服务，保留上次快照。')}${errLine}`,
+            title: 'Cached / Stale Data',
+            body: `${'Local service unreachable; keeping last snapshot.'}${errLine}`,
             focusable: true,
         });
-        return `<span class="stale-badge" id="staleBadge" role="status"${staleTipAttrs}><span class="stale-dot" aria-hidden="true"></span><span>${tBiHtml('Cached / Stale', '缓存数据（待刷新）')}${ts}</span></span>`;
+        return `<span class="stale-badge" id="staleBadge" role="status"${staleTipAttrs}><span class="stale-dot" aria-hidden="true"></span><span>${'Cached / Stale'}${ts}</span></span>`;
     })() : '';
 
     const lockTipAttrs = docRichTipAttrs({
         key: 'topbar:lock-main',
-        title: tBi('Lock to Main Agent', '锁定主会话'),
-        body: tBi('Stay on the main session while assistants work in the background.', '后台助手继续运行，面板保持显示主会话。'),
-        meta: locked ? tBi('Locked', '已锁定') : tBi('Unlocked', '未锁定'),
+        title: 'Lock to Main Agent',
+        body: 'Stay on the main session while assistants work in the background.',
+        meta: locked ? 'Locked' : 'Unlocked',
     });
 
     const surfaceTipAttrs = docRichTipAttrs({
         key: 'topbar:surface-badge',
         title: surface === 'app-sidecar' ? 'Antigravity App' : 'Antigravity IDE',
         body: surface === 'app-sidecar'
-            ? tBi('Native Antigravity App Sidecar plugin.', 'Antigravity App 原生 Sidecar 插件。')
-            : tBi('Antigravity IDE extension webview.', 'Antigravity IDE 扩展面板。'),
+            ? 'Native Antigravity App Sidecar plugin.'
+            : 'Antigravity IDE extension webview.',
         focusable: true,
     });
 
     const activeFilter = normalizeDashboardProviderFilter(extras.providerFilter ?? extras.appSettings?.dashboardProviderFilter);
-    const providerButtons: Array<{ id: DashboardProviderFilter; en: string; zh: string; bodyEn: string; bodyZh: string }> = [
+    const providerButtons: Array<{ id: DashboardProviderFilter; en: string; bodyEn: string; }> = [
         {
-            id: 'all', en: 'All', zh: '全部',
+            id: 'all', en: 'All',
             bodyEn: 'Combine Antigravity, Claude Code, and Codex telemetry across tabs.',
-            bodyZh: '合并显示 Antigravity、Claude Code 与 Codex 数据。',
         },
         {
-            id: 'antigravity', en: 'Antigravity', zh: 'Antigravity',
+            id: 'antigravity', en: 'Antigravity',
             bodyEn: 'Show Antigravity local language service telemetry only.',
-            bodyZh: '仅显示 Antigravity 本地服务遥测数据。',
         },
         {
-            id: 'claude-code', en: 'Claude Code', zh: 'Claude Code',
+            id: 'claude-code', en: 'Claude Code',
             bodyEn: 'Show Claude Code (~/.claude) sessions, costs, context, and 5h/7d quotas only.',
-            bodyZh: '仅显示 Claude Code (~/.claude) 会话、费用、上下文与 5h/7d 配额。',
         },
         {
-            id: 'codex', en: 'Codex', zh: 'Codex',
+            id: 'codex', en: 'Codex',
             bodyEn: 'Show ChatGPT / Codex (~/.codex) sessions, costs, context, and 5h/7d quotas only.',
-            bodyZh: '仅显示 ChatGPT / Codex (~/.codex) 会话、费用、上下文与 5h/7d 配额。',
         },
     ];
-    const providerFilterHtml = `<div class="masthead-provider-filter" id="providerFilterGroup" role="group" aria-label="${esc(tBi('Filter by provider', '按提供商筛选'))}" data-provider-filter="${activeFilter}">${
+    const providerFilterHtml = `<div class="masthead-provider-filter" id="providerFilterGroup" role="group" aria-label="${esc('Filter by provider')}" data-provider-filter="${activeFilter}">${
         providerButtons.map(btn => {
             const isActive = activeFilter === btn.id;
             const pTip = docRichTipAttrs({
                 key: `topbar:provider:${btn.id}`,
-                title: tBi(btn.en, btn.zh),
-                body: tBi(btn.bodyEn, btn.bodyZh),
+                title: btn.en,
+                body: btn.bodyEn,
             });
-            return `<button type="button" class="provider-filter-btn${isActive ? ' is-active' : ''}" id="providerFilterBtn-${btn.id}" data-action="setProviderFilter" data-provider="${btn.id}" aria-pressed="${isActive ? 'true' : 'false'}"${pTip}>${esc(tBi(btn.en, btn.zh))}</button>`;
+            return `<button type="button" class="provider-filter-btn${isActive ? ' is-active' : ''}" id="providerFilterBtn-${btn.id}" data-action="setProviderFilter" data-provider="${btn.id}" aria-pressed="${isActive ? 'true' : 'false'}"${pTip}>${esc(btn.en)}</button>`;
         }).join('')
     }</div>`;
 
     return `
         <div class="masthead-context-controls">
             <label class="conv-switcher-wrap" for="conversationSwitcher">
-                <span class="sr-only">${tBiHtml('Conversation Switcher', '会话切换器')}</span>
-                <select id="conversationSwitcher" class="conv-switcher-select" aria-label="${esc(tBi('Conversation Switcher', '会话切换器'))}" data-active-id="${esc(activeId)}" data-pinned-id="${esc(pinnedId)}">
+                <span class="sr-only">${'Conversation Switcher'}</span>
+                <select id="conversationSwitcher" class="conv-switcher-select" aria-label="${esc('Conversation Switcher')}" data-active-id="${esc(activeId)}" data-pinned-id="${esc(pinnedId)}">
                     ${optionTags.join('')}
                 </select>
             </label>
             <button type="button" class="lock-main-btn${locked ? ' is-locked' : ''}" id="lockMainBtn"
                 data-action="toggleLockMain" aria-pressed="${locked ? 'true' : 'false'}"${lockTipAttrs}>
                 ${locked ? ICON.lock : ICON.unlock}
-                <span>${tBiHtml('Lock to Main Agent', '锁定主会话')}</span>
+                <span>${'Lock to Main Agent'}</span>
             </button>
             ${providerFilterHtml}
         </div>
@@ -1609,7 +1620,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         // a local label grant. Rebuild aliases without retaining any old labels.
         const current = params.currentUsage ?? params.data;
         display = buildDisplayMetadata({
-            scope: { host: 'standalone' }, secret: fallbackDisplaySecret, language: getLanguage(),
+            scope: { host: 'standalone' }, secret: fallbackDisplaySecret,
         }, {
             trajectories: params.allTrajectories ?? [],
             fallbacks: [current ? [current] : [], params.allTrajectoryUsages ?? [], Object.values(params.gmConversations ?? {}),
@@ -1776,8 +1787,6 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
                 privacyMask: privacyMasked,
                 isCustomModelActive: extras.isCustomModelActive,
                 showQuotaValue: extras.showQuotaValue,
-                language: extras.languagePreference,
-                primaryCompactLang: extras.primaryCompactLang,
                 viewportWidthPx: extras.viewportWidthPx,
                 agyUsageCliStatus: extras.agyUsageCliStatus,
             })
@@ -1963,8 +1972,24 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         displayIdentities: extras.displayIdentities,
         activeCascadeId: resolvedActiveCascadeId ?? undefined,
     };
+    const planStandings = collectProviderQuotaStandings({
+        externalProviders,
+        quotaSummary,
+        modelConfigs,
+    });
+    const chatOptionsWithPlans = {
+        ...chatOptions,
+        roadmapPlans: extras.roadmapPlans ?? null,
+        planRecommendations: {
+            planner: recommendProviderByQuota('planner', planStandings),
+            implementer: recommendProviderByQuota('implementer', planStandings),
+            reviewer: recommendProviderByQuota('reviewer', planStandings),
+        },
+        planCliStatuses: extras.planCliStatuses ?? null,
+        planCliRunnerEnabled: Boolean(extras.planCliRunnerEnabled),
+    };
     const chatsHtml = buildSessionsDashboardContent(
-        allTrajectories, usage, gmSummary, gmConversations, workspaceUri, undefined, chatOptions,
+        allTrajectories, usage, gmSummary, gmConversations, workspaceUri, undefined, chatOptionsWithPlans,
     );
 
     const externalCalendarRecords = buildExternalProviderDailyRecords(
@@ -1979,16 +2004,16 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
     const monthCosts = pricingStore
         ? mergeMonthCostBreakdowns(agyMonthCosts, externalCalendarRecords, nowDate.getFullYear(), nowDate.getMonth() + 1)
         : undefined;
-    const modelKey = monthCosts && privacyMasked ? maskedOutputKeys(monthCosts.models.map(model => model.name)) : undefined;
     const pricingHtml = pricingStore
         ? buildPricingTabContent(
             gmFullSummary,
             pricingStore,
-            monthCosts && modelKey ? { ...monthCosts, models: monthCosts.models.map(model => ({ ...model, name: modelKey(model.name) })) } : monthCosts,
+            monthCosts,
             isExternalOnlyFilter ? [] : ledgerSettled,
             isExternalOnlyFilter ? [] : todayLedgerActive,
             [usage, ...allUsages].some(item => (item?.imageGenStepCount || 0) > 0),
             {
+                privacyMasked,
                 orchestratorSettings: params.orchestratorSettings,
                 ledgerDateKey: params.ledgerDateKey,
                 now,
@@ -1997,7 +2022,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
                 currency: displayCurrency,
             },
         )
-        : `<p class="empty-msg">${tBiHtml('Initializing...', '初始化中...')}</p>`;
+        : `<p class="empty-msg">${'Initializing...'}</p>`;
 
     const modelsHtml = buildModelsTabContent(userInfo, modelConfigs, {
         copyRegister,
@@ -2191,17 +2216,6 @@ export function buildMonitorShellHtml(params: MonitorShellParams): string {
     const surface: MonitorSurface = extras.surface ?? 'ide';
     const privacyMasked = extras.privacyMasked !== false;
     const currentLang = getLanguage();
-    const langPref = extras.languagePreference ?? extras.appSettings?.languagePreference ?? getLanguagePreference();
-    const primaryCompactLang: PrimaryLanguage = extras.primaryCompactLang
-        ?? detectHostLocaleLanguage(getRuntimeLocaleSources());
-    const viewLang = resolvePerViewEffectiveLanguage(
-        currentLang === 'both' ? 'both' : currentLang,
-        {
-            hostLocale: primaryCompactLang === 'zh' ? 'zh-CN' : 'en-US',
-            viewportWidthPx: extras.viewportWidthPx ?? null,
-        },
-    );
-    const htmlLang = viewLang === 'zh' ? 'zh-CN' : 'en';
     const eoc = buildEocSentinel();
     const imagesAttr = extras.imagesBaseUri ? ` data-images-base-uri="${esc(extras.imagesBaseUri)}"` : '';
     const nativeHudHtml = typeof tabs.nativeHud === 'string' ? tabs.nativeHud : '';
@@ -2230,30 +2244,29 @@ export function buildMonitorShellHtml(params: MonitorShellParams): string {
     const initialAnchorAttr = initialAnchor ? ` data-initial-anchor="${esc(initialAnchor)}"` : '';
 
     const hints: Record<CanonicalMainTabId, string> = {
-        overview: tBi('Current conversation, recent requests and quotas.', '查看当前会话、近期请求和配额。'),
-        requests: tBi('Find slow, retried or failed requests.', '查找耗时较长、重试或失败的请求。'),
-        sessions: tBi('Browse sessions and their requests by project.', '按项目查看会话和相关请求。'),
-        context: tBi('See what takes up space and when it changed.', '查看上下文构成和占用变化。'),
-        usage: tBi('Daily usage, estimated costs and pricing.', '按日查看用量、估算费用和计价依据。'),
-        quotas: tBi('Check model groups, quota periods and resets.', '查看各模型组的配额周期和重置时间。'),
-        settings: tBi('Theme, language, currency, overlays, Global Rules and updates.', '管理主题、语言、币种、悬浮层、全局规则和版本更新。'),
+        overview: 'Current conversation, recent requests and quotas.',
+        requests: 'Find slow, retried or failed requests.',
+        sessions: 'Browse sessions and their requests by project.',
+        context: 'See what takes up space and when it changed.',
+        usage: 'Daily usage, estimated costs and pricing.',
+        quotas: 'Check model groups, quota periods and resets.',
+        settings: 'Theme, language, currency, overlays, Global Rules and updates.',
     };
     const aboutActive = activeView === 'about';
-    const compactZh = currentLang === 'both' ? primaryCompactLang === 'zh' : currentLang === 'zh';
-    const mainTabButtonsHtml = CANONICAL_TABS.map(({ id, glossaryKey, shortZh, shortEn }, idx) => {
+    const mainTabButtonsHtml = CANONICAL_TABS.map(({ id, glossaryKey, shortEn }, idx) => {
         const active = activeView === id;
         const tabIndex = active || (aboutActive && idx === 0) ? 0 : -1;
         const name = tReg(glossaryKey, undefined, copyRegister);
-        const short = compactZh ? shortZh : shortEn;
+        const short = shortEn;
         const tip = docRichTipAttrs({ key: `nav:tab:${id}`, title: name, body: hints[id] });
         const alias = name.includes(short) ? '' : ` aria-label="${esc(name)} · ${esc(short)}"`;
         return `<button type="button" class="tab-btn${active ? ' active' : ''}" id="tabBtn-${id}" role="tab" data-tab="${id}" aria-selected="${active}" aria-controls="tab-${id}" tabindex="${tabIndex}"${active ? ' aria-current="page"' : ''}${alias}${tip}><span class="tab-icon icon" aria-hidden="true">${ICON[id]}</span><span class="tab-label tab-label-wide">${tRegHtml(glossaryKey, undefined, copyRegister)}</span><span class="tab-label-short" aria-hidden="true">${esc(short)}</span></button>`;
     }).join('');
     const plain = copyRegister === 'plain';
-    const freezeLabel = plain ? tBi('Pause updates', '暂停刷新') : t('panel.freeze');
-    const unfreezeLabel = plain ? tBi('Resume updates', '继续刷新') : t('panel.unfreeze');
-    const pauseHint = tBi('Pause automatic updates in this panel.', '暂停这个面板的自动刷新。');
-    const pausedText = plain ? tBi('Paused', '已暂停') : tBi('FROZEN', '已冻结');
+    const freezeLabel = plain ? 'Pause updates' : t('panel.freeze');
+    const unfreezeLabel = plain ? 'Resume updates' : t('panel.unfreeze');
+    const pauseHint = 'Pause automatic updates in this panel.';
+    const pausedText = plain ? 'Paused' : 'FROZEN';
     const frozenHint = t('panel.frozenHint');
     const requestsSlotHtml = typeof tabs.requests === 'string'
         ? tabs.requests
@@ -2277,11 +2290,11 @@ export function buildMonitorShellHtml(params: MonitorShellParams): string {
     const palette = normalizePaletteView(extras.paletteView);
 
     return `<!DOCTYPE html>
-<html lang="${htmlLang}" data-acm-theme="${effectiveTheme}" data-theme="${effectiveTheme}" data-theme-mode="${themeMode}" data-auto-theme-pair="${autoThemePair}" data-a11y-pattern="${a11yPatternOverlay ? 'true' : 'false'}" data-copy-register="${copyRegister}" data-hide-scrollbar="${panelHintPrefs.showScrollbar ? 'false' : 'true'}">
+<html lang="en" data-acm-theme="${effectiveTheme}" data-theme="${effectiveTheme}" data-theme-mode="${themeMode}" data-auto-theme-pair="${autoThemePair}" data-a11y-pattern="${a11yPatternOverlay ? 'true' : 'false'}" data-copy-register="${copyRegister}" data-hide-scrollbar="${panelHintPrefs.showScrollbar ? 'false' : 'true'}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">${cspMetaHtml}
-<title>${esc(tBi('Anticlaudex', 'Anticlaudex 监控面板'))}</title>
+<title>${esc('Anticlaudex')}</title>
 <style>
 ${getStyles()}
 ${getOverviewStyles()}
@@ -2294,24 +2307,23 @@ ${getAboutTabStyles()}
 ${getEditorialStyles()}
 ${getModelsTabStyles()}
 ${getSessionsStyles()}
+${getPlansSectionStyles()}
 ${getRequestsTabStyles()}
 ${paletteEditorStyles()}
-#paletteLanguageHint { grid-column: 1 / -1; }
-#paletteLanguageHint:empty { display: none; }
 .native-hud-quota-fill svg { display:none; }
 body[data-a11y-pattern="true"] .native-hud-quota-fill svg { display:block; }
 </style>
 <style id="acm-palette" data-view="${esc(JSON.stringify(palette))}">${paletteCss(palette)}</style>
 ${extras.extraHeadHtml || ''}
 </head>
-<body data-editorial="true" data-acm-surface="${surface}" data-acm-theme="${effectiveTheme}" data-theme="${effectiveTheme}" data-theme-mode="${themeMode}" data-auto-theme-pair="${autoThemePair}" data-a11y-pattern="${a11yPatternOverlay ? 'true' : 'false'}" data-copy-register="${copyRegister}" data-lang="${currentLang}" data-lang-pref="${esc(langPref)}" data-primary-lang="${primaryCompactLang}" data-view-lang="${viewLang}" data-active-tab="${activeView}" data-hud-auto-hide-overview="${hudAutoHideOnOverview ? 'true' : 'false'}" data-hide-hover-tips="${showPanelHoverTooltips ? 'false' : 'true'}"${initialTabAttr}${initialAnchorAttr}${imagesAttr} data-display-policy="${extras.displayPolicy === 'local' ? 'local' : 'strict'}" data-display-local-available="${extras.displayLocalAvailable === true}" data-privacy-default="true" data-privacy-masked="${privacyMasked ? 'true' : 'false'}" data-zoom="${zoomLevel}" data-tab-hint-enabled="false" data-hide-scrollbar="${panelHintPrefs.showScrollbar ? 'false' : 'true'}" data-hide-eoc="${panelHintPrefs.showEndOfContent ? 'false' : 'true'}">
+<body data-editorial="true" data-acm-surface="${surface}" data-acm-theme="${effectiveTheme}" data-theme="${effectiveTheme}" data-theme-mode="${themeMode}" data-auto-theme-pair="${autoThemePair}" data-a11y-pattern="${a11yPatternOverlay ? 'true' : 'false'}" data-copy-register="${copyRegister}" data-active-tab="${activeView}" data-hud-auto-hide-overview="${hudAutoHideOnOverview ? 'true' : 'false'}" data-hide-hover-tips="${showPanelHoverTooltips ? 'false' : 'true'}"${initialTabAttr}${initialAnchorAttr}${imagesAttr} data-display-policy="${extras.displayPolicy === 'local' ? 'local' : 'strict'}" data-display-local-available="${extras.displayLocalAvailable === true}" data-privacy-default="true" data-privacy-masked="${privacyMasked ? 'true' : 'false'}" data-zoom="${zoomLevel}" data-tab-hint-enabled="false" data-hide-scrollbar="${panelHintPrefs.showScrollbar ? 'false' : 'true'}" data-hide-eoc="${panelHintPrefs.showEndOfContent ? 'false' : 'true'}">
     ${buildSvgPatternDefsHtml()}
     <div class="panel-topbar">
         <header class="topbar-title">
             <div class="topbar-title-left">
                 <h1>
                     ${ICON.brandLogo}
-                    <span class="topbar-brand-text">${tBiHtml('Anticlaudex', 'Anticlaudex')}</span>
+                    <span class="topbar-brand-text">${'Anticlaudex'}</span>
                 </h1>
                 <div class="acct-popover-anchor">
                     ${(() => {
@@ -2321,18 +2333,18 @@ ${extras.extraHeadHtml || ''}
                             : (tabs.accountPopoverHasReady || hasAccountReadyPool(accountSnapshots) ? countAccountReadyAccounts(accountSnapshots) || 1 : 0);
                         const hasReady = readyCount > 0 || Boolean(tabs.accountPopoverHasReady);
                         const tipBody = hasReady
-                            ? tBi(`${readyCount || 1} account(s) have a reset quota. Open to view account names, subscription tier, and pools.`, `有 ${readyCount || 1} 个账号的配额已重置，点击查看账号、订阅级别与模型池。`)
-                            : tBi('View account status, subscription tiers, and quota resets.', '查看账号状态、订阅级别和配额重置时间。');
+                            ? `${readyCount || 1} account(s) have a reset quota. Open to view account names, subscription tier, and pools.`
+                            : 'View account status, subscription tiers, and quota resets.';
                         const dotHtml = hasReady
                             ? `<span class="acct-popover-dot${readyCount > 1 ? ' has-count' : ''}" aria-hidden="true">${readyCount > 1 ? readyCount : ''}</span>`
                             : '';
                         return `<button type="button" class="acct-popover-trigger${hasReady ? ' has-ready' : ''}" id="acctPopoverTrigger" aria-expanded="false" aria-controls="acctPopoverPanel"${docRichTipAttrs({
                             key: 'topbar:account',
-                            title: tBi('Account Panel', '账号面板'),
+                            title: 'Account Panel',
                             body: tipBody,
                         })}>
                         ${ICON.user}
-                        <span>${tBiHtml('Account Panel', '账号面板')}</span>
+                        <span>${'Account Panel'}</span>
                         ${dotHtml}
                     </button>`;
                     })()}
@@ -2354,18 +2366,18 @@ ${extras.extraHeadHtml || ''}
             : '<path fill="currentColor" d="M5.5 3.5A1.5 1.5 0 0 1 7 5v6a1.5 1.5 0 0 1-3 0V5a1.5 1.5 0 0 1 1.5-1.5m5 0A1.5 1.5 0 0 1 12 5v6a1.5 1.5 0 0 1-3 0V5a1.5 1.5 0 0 1 1.5-1.5"/>'
         }</svg>
                 </button>
-                <button type="button" class="action-btn" id="refreshBtn" aria-label="${esc(tBi('Refresh', '刷新'))}"
+                <button type="button" class="action-btn" id="refreshBtn" aria-label="${esc('Refresh')}"
                     data-popover-key="topbar:refresh"
-                    data-tip-title="${esc(tBi('Refresh Now', '立即刷新'))}"
-                    data-tip-body="${esc(tBi('Check the latest readings.', '读取最新数据。'))}">
+                    data-tip-title="${esc('Refresh Now')}"
+                    data-tip-body="${esc('Check the latest readings.')}">
                     ${ICON.refresh}
                 </button>
                 <button type="button" class="action-btn topbar-util-btn${aboutActive ? ' active' : ''}" id="topbarAboutBtn"
                     data-utility-view="about" aria-pressed="${aboutActive ? 'true' : 'false'}" aria-controls="tab-about"
                     aria-label="${esc(t('nav.about'))}"
                     data-popover-key="topbar:about"
-                    data-tip-title="${esc(tBi('About Anticlaudex', '关于 Anticlaudex'))}"
-                    data-tip-body="${esc(tBi('Version, supported features, privacy, and project links.', '查看运行版本、各项功能、隐私说明与开源项目链接。'))}">
+                    data-tip-title="${esc('About Anticlaudex')}"
+                    data-tip-body="${esc('Version, supported features, privacy, and project links.')}">
                     ${ICON.about}
                 </button>
                 <span class="update-time">${paused ? `<span class="paused-indicator">${esc(pausedText)}</span>` : ''} ${esc(lastUpdatedTime)}</span>
@@ -2377,13 +2389,12 @@ ${extras.extraHeadHtml || ''}
         </div>
 
         <div class="tab-bar-wrapper" id="primaryTabNav">
-        <nav class="tab-bar is-v2-seven-tabs" id="tabBar" data-tab-count="7" role="tablist" aria-label="${esc(tBi('Monitor sections', '监控面板分区'))}">
+        <nav class="tab-bar is-v2-seven-tabs" id="tabBar" data-tab-count="7" role="tablist" aria-label="${esc('Monitor sections')}">
         <div class="tab-slider" aria-hidden="true"></div>
         ${mainTabButtonsHtml}
     </nav>
     </div>
 
-    <div id="paletteLanguageHint" role="alert"></div>
     <div class="acct-popover-dropdown" id="acctPopoverPanel" hidden>
         <div class="acct-popover-body" id="acctPopoverBody">
             ${tabs.accountPopover || (accountSnapshots.length > 0 ? buildAccountStatusPanel(accountSnapshots, billingDays, {
@@ -2393,8 +2404,8 @@ ${extras.extraHeadHtml || ''}
                 quotaWindowMode: extras.quotaWindowMode,
                 quotaDirectionMode: extras.quotaDirectionMode,
             }) : (extras.externalProvidersLoading
-                ? skeletonCard(2, tBi('Loading account status…', '正在加载账号状态…'))
-                : `<p class="empty-msg">${tBiHtml('No account data yet.', '暂无账号数据。')}</p>`))}
+                ? skeletonCard(2, 'Loading account status…')
+                : `<p class="empty-msg">${'No account data yet.'}</p>`))}
         </div>
     </div>
     </div>
@@ -2438,13 +2449,13 @@ ${extras.extraHeadHtml || ''}
     </div>
 
     </main>
-    <aside id="acmPersistentDrawerRoot" class="acm-persistent-drawer" role="complementary" aria-label="${esc(tBi('Detail Inspector', '明细抽屉'))}" hidden>
+    <aside id="acmPersistentDrawerRoot" class="acm-persistent-drawer" role="complementary" aria-label="${esc('Detail Inspector')}" hidden>
         <div class="acm-drawer-header">
             <div class="acm-drawer-title-wrap">
                 <h3 class="acm-drawer-title" id="acmPersistentDrawerTitle"></h3>
                 <p class="acm-drawer-subtitle" id="acmPersistentDrawerSubtitle" hidden></p>
             </div>
-            <button type="button" class="acm-drawer-close-btn" id="acmPersistentDrawerCloseBtn" data-action="closePersistentDrawer" aria-label="${esc(tBi('Close', '关闭'))}">${ICON.close}</button>
+            <button type="button" class="acm-drawer-close-btn" id="acmPersistentDrawerCloseBtn" data-action="closePersistentDrawer" aria-label="${esc('Close')}">${ICON.close}</button>
         </div>
         <div class="acm-drawer-body" id="acmPersistentDrawerBody" data-scroll-key="drawer-body"></div>
     </aside>
@@ -2452,7 +2463,7 @@ ${extras.extraHeadHtml || ''}
     <div id="acmRichTipPopover" class="acm-rich-tip" role="tooltip" hidden data-pinned="false" data-placement="top" aria-hidden="true">
         <div class="acm-rich-tip-head" id="acmRichTipHead" hidden>
             <div class="acm-rich-tip-title" id="acmRichTipTitle"></div>
-            <button type="button" class="acm-rich-tip-close" id="acmRichTipClose" aria-label="${esc(tBi('Close tip', '关闭说明'))}" hidden>${ICON.close}</button>
+            <button type="button" class="acm-rich-tip-close" id="acmRichTipClose" aria-label="${esc('Close tip')}" hidden>${ICON.close}</button>
         </div>
         <div class="acm-rich-tip-body" id="acmRichTipBody"></div>
         <div class="acm-rich-tip-meta" id="acmRichTipMeta" hidden></div>
@@ -2503,7 +2514,6 @@ export function buildMonitorDocumentHtml(params: MonitorDocumentBuildParams): st
 
     const mergedAppSettingsForSettingsTab: Partial<AppSettingsWithV118> | undefined = (
         extras.appSettings
-        || extras.languagePreference !== undefined
         || extras.nativeHudAutoHideOnOverview !== undefined
         || extras.showPanelHoverTooltips !== undefined
         || extras.contextPctBasis !== undefined
@@ -2513,7 +2523,6 @@ export function buildMonitorDocumentHtml(params: MonitorDocumentBuildParams): st
     )
         ? {
             ...(extras.appSettings ?? {}),
-            ...(extras.languagePreference !== undefined ? { languagePreference: extras.languagePreference } : {}),
             ...(extras.nativeHudAutoHideOnOverview !== undefined ? { nativeHudAutoHideOnOverview: extras.nativeHudAutoHideOnOverview } : {}),
             ...(extras.showPanelHoverTooltips !== undefined ? { showPanelHoverTooltips: extras.showPanelHoverTooltips } : {}),
             ...(extras.contextPctBasis !== undefined ? { contextPctBasis: extras.contextPctBasis } : {}),
@@ -2612,14 +2621,14 @@ export function buildInlineWidgetPreviewHtml(options: InlineWidgetPreviewOptions
             const fill = usePatterns ? `url(#${meta.patternId})` : meta.colorVar;
             return `<span class="wf-cell" data-partition-key="${pk}"><svg viewBox="0 0 8 8" width="100%" height="100%" preserveAspectRatio="none" aria-hidden="true"><rect width="8" height="8" fill="${fill}"/></svg></span>`;
         }).join('')
-        : `<p class="empty-msg">${tBiHtml('No active session evidence', '暂无会话上下文数据')}</p>`;
+        : `<p class="empty-msg">${'No active session evidence'}</p>`;
 
     const legendButtonsHtml = PARTITION_VISUAL_ORDER.map((pk) => {
         const meta = PARTITION_VISUAL_META[pk];
         const count = waffle?.counts[pk] ?? 0;
         const lbl = reg === 'technical'
-            ? tBi(meta.techEn, meta.techZh)
-            : tBi(meta.plainEn, meta.plainZh);
+            ? meta.techEn
+            : meta.plainEn;
         return `<button type="button" class="inline-legend-btn" data-partition-key="${pk}" style="min-width:24px;min-height:24px;"><span>${esc(lbl)}</span><span class="tnum">${count}</span></button>`;
     }).join('');
 
@@ -2631,25 +2640,25 @@ export function buildInlineWidgetPreviewHtml(options: InlineWidgetPreviewOptions
     const speedTps = options.speedTps ?? 48.2;
     const ttftSec = ((options.ttftMs ?? 620) / 1000).toFixed(2);
     const cliLine = masked
-        ? `[Masked] · Neon · 42% · ${tBi(`${qRem}% left`, `剩 ${qRem}%`)}`
-        : (options.cliLinePreview ?? `antigravity · Neon · 42% · ${tBi(`${qRem}% left`, `剩 ${qRem}%`)}`);
+        ? `[Masked] · Neon · 42% · ${`${qRem}% left`}`
+        : (options.cliLinePreview ?? `antigravity · Neon · 42% · ${`${qRem}% left`}`);
 
     return `<div id="acm-inline-root" data-acm-theme="${theme}" data-theme="${theme}" data-a11y-pattern="${options.a11yPatternOverlay ? 'true' : 'false'}" data-copy-register="${reg}" data-privacy-masked="${masked ? 'true' : 'false'}">
     <style>${getInlineWidgetStyles()}${paletteCss(normalizePaletteView(options.paletteView), true)}</style>
     ${buildSvgPatternDefsHtml({ svgId: 'acmInlinePatternDefs' })}
-    <div class="inline-widget-tabs" role="tablist" aria-label="${esc(tBi('Inline preview tabs', '内联小组件分区'))}">
+    <div class="inline-widget-tabs" role="tablist" aria-label="${esc('Inline preview tabs')}">
         <button type="button" role="tab" data-inline-tab="context" aria-selected="${activeTab === 'context' ? 'true' : 'false'}">${tRegHtml('nav.context', undefined, reg)}</button>
         <button type="button" role="tab" data-inline-tab="quotas" aria-selected="${activeTab === 'quotas' ? 'true' : 'false'}">${tRegHtml('nav.quotas', undefined, reg)}</button>
         <button type="button" role="tab" data-inline-tab="waterfall" aria-selected="${activeTab === 'waterfall' ? 'true' : 'false'}">${tRegHtml('nav.requests', undefined, reg)}</button>
-        <button type="button" role="tab" data-inline-tab="ambient" aria-selected="${activeTab === 'ambient' ? 'true' : 'false'}">${tBiHtml('Surfaces', '常驻表面')}</button>
+        <button type="button" role="tab" data-inline-tab="ambient" aria-selected="${activeTab === 'ambient' ? 'true' : 'false'}">${'Surfaces'}</button>
     </div>
     <section data-inline-pane="context"${activeTab === 'context' ? '' : ' hidden'}>
         <div class="ctx-waffle-400" data-waffle-total="${waffle?.totalCells ?? 0}">${cellsHtml}</div>
-        <div class="ctx-v2-legend" role="group" aria-label="${esc(tBi('Context partitions', '上下文构成图例'))}">${legendButtonsHtml}</div>
+        <div class="ctx-v2-legend" role="group" aria-label="${esc('Context partitions')}">${legendButtonsHtml}</div>
     </section>
     <section data-inline-pane="quotas" data-quota-preset="${quotaPreset}"${activeTab === 'quotas' ? '' : ' hidden'}>
         <div class="inline-quota-row">
-            <span class="tnum">${tBiHtml('Used', '已用')} ${esc(formatQuotaLevelPercent(qUsed, true))}</span>
+            <span class="tnum">${'Used'} ${esc(formatQuotaLevelPercent(qUsed, true))}</span>
             <div class="inline-quota-bar" style="position:relative;height:6px;background:var(--ed-track);border:1px solid var(--ed-control-border);">
                 <div style="width:${qUsed.toFixed(1)}%;height:100%;background:${qColor};"></div>
                 <span class="wm-tick q-elapsed" style="left:${qElap.toFixed(1)}%;"></span>

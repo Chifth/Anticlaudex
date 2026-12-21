@@ -27,7 +27,7 @@ function getFeatureRows(register: CopyRegister): string {
     const rows = [
         ['overview', tech
             ? 'Live AI provider cards (Antigravity Gemini & Claude, Codex, Claude Code), 7-day stacked activity, and compact multi-provider quotas.'
-            : 'Monitor Antigravity, Codex, and Claude Code quotas, context windows, TTFT, cache hit %, compactions, and 7-day usage in one view.'],
+            : 'Monitor Antigravity, Codex, and Claude Code quotas, context windows, first-token wait, cache hit %, compactions, and 7-day usage in one view.'],
         ['requests', tech
             ? 'Unified multi-AI request ledger with TTFT, decode speed, cache reuse, retries, and 5-stage request waterfall.'
             : 'Inspect every request across Antigravity, Codex, and Claude Code with timing, cache reuse, and cost estimates.'],

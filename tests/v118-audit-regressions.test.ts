@@ -425,7 +425,7 @@ describe('v1.18.0 Wave 1 Core Bridge, Theme, IDE IPC, Onboarding & Audit Regress
         });
         expect(brief).not.toBeNull();
         expect(brief!.eventKey).toBe(key);
-        const maskedBrief = formatCompactionRecoveryBriefForPrivacy(brief!, { privacyMasked: true, lang: 'en' });
+        const maskedBrief = formatCompactionRecoveryBriefForPrivacy(brief!, { privacyMasked: true });
         expect(maskedBrief.branch).toBe('[Redacted Branch]');
         expect(maskedBrief.summaryText).not.toContain('top-secret-client-branch');
 

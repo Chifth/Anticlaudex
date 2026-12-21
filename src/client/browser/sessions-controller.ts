@@ -119,6 +119,8 @@ export function mountSessionsController({ container, drawer, onOpenRequests, onR
             if (!row) { return; }
             const line = row.querySelector<HTMLElement>('[data-sx-open]');
             if (line) { line.innerHTML = view.line(result); }
+            const hotlinksEl = row.querySelector<HTMLElement>('[data-sx-hotlinks]');
+            if (hotlinksEl) { hotlinksEl.innerHTML = view.hotlinks(result); }
             row.style.setProperty('--sx-depth', String(Math.min(4, depth)));
             if (layout === 'project') {
                 let group = groups.get(item.workspace);
@@ -231,6 +233,19 @@ export function mountSessionsController({ container, drawer, onOpenRequests, onR
         if (!btn || btn.disabled || !source || !root) { return; }
         const d = btn.dataset;
         if (d.sxBack !== undefined) { close(); return; }
+        if (d.planFocus) {
+            if (drawer?.getActiveKind() === 'session') { close(false); }
+            const targetCard = doc.querySelector<HTMLElement>(`[data-plan-card="${d.planFocus.replace(/"/g, '')}"]`);
+            if (targetCard) {
+                const det = targetCard.querySelector<HTMLDetailsElement>('details.plans-details');
+                if (det) { det.open = true; }
+                targetCard.classList.remove('is-focus-pulse');
+                void targetCard.offsetWidth;
+                targetCard.classList.add('is-focus-pulse');
+                targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            return;
+        }
         if (d.sxOpen) {
             const isAlreadyOpen = detail?.key === d.sxOpen
                 && (drawer

@@ -1173,7 +1173,7 @@ const SHARED_UI_MODULES = [
     'webview-requests-tab', 'webview-sessions-view', 'webview-sessions-data',
     'webview-context-history', 'webview-helpers', 'core/currency',
 ];
-const UI_LOCALE = 'tBi,tBiHtml,getLanguage,formatNumber,formatClockTime';
+const UI_LOCALE = 'escapeHtml,getLanguage,formatNumber,formatClockTime';
 
 async function buildSharedUi(repoRoot) {
     // Older standalone renderer fixtures have no palette modules. An actual

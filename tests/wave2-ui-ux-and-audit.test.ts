@@ -1,6 +1,6 @@
 import * as vm from 'vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import {
     buildMonitorDocumentHtml,
     buildMonitorTabsPayload,
@@ -572,10 +572,8 @@ const flushMicrotasks = () => new Promise<void>(resolve => setImmediate(resolve)
 
 describe('[wave2-ui-ux-and-audit]', () => {
     const initialLang = getLanguage();
-    afterEach(() => { setLanguageInMemory(initialLang); });
 
-    it.each(['en', 'zh', 'both'] as const)('keeps Settings in the tablist, About outside it, and usable hints in %s', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as const)('keeps Settings in the tablist, About outside it, and usable hints in %s', lang => {
         const html = buildMonitorDocumentHtml({ surface: 'app-sidecar', modelConfigs: [], data: null });
         const tablist = html.match(/<nav[^>]*role="tablist"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
         expect([...tablist.matchAll(/data-tab="([^"]+)"/g)].map(m => m[1]))
@@ -707,7 +705,6 @@ describe('[wave2-ui-ux-and-audit]', () => {
 
     describe('2. Antigravity App Persistent First-Open Onboarding Banner', () => {
         it('shows only on app-sidecar when undismissed & overlays not fully active, and auto-hides once CDP + an overlay are active', () => {
-            setLanguageInMemory('both');
             const shown = buildAppOnboardingBannerHtml({
                 surface: 'app-sidecar',
                 appOnboardingDismissed: false,
@@ -779,7 +776,6 @@ describe('[wave2-ui-ux-and-audit]', () => {
 
     describe('3. Settings UX Elevation & Hardened Antigravity Global Rules Card (~/.gemini/GEMINI.md)', () => {
         it('places Overlays & CDP at TOP of Settings on app-sidecar and renders hardened metadata-only Global Rules card on both surfaces', () => {
-            setLanguageInMemory('both');
             const secretRules: GlobalRulesStatus = {
                 path: '/Users/alice/.gemini/config/AGENTS.md',
                 exists: true,
@@ -1126,19 +1122,16 @@ describe('[wave2-ui-ux-and-audit]', () => {
         });
 
         it('P2-14, P2-15, P2-18, P2-20, P2-21: Pricing currency, Calendar Swarm filter, ZH Swarm tags, Handoff v2 409 & preserve, and optional cspNonce', async () => {
-            setLanguageInMemory('zh');
             const swarmHtml = renderSwarmMemberItemHtml({
                 cascadeId: 'worker-1',
                 memberName: 'reviewer-1',
                 relationshipKind: 'nested_helper',
                 contextPct: 45,
             }, { lockedRootId: 'worker-1' });
-            expect(swarmHtml).toContain('嵌套助手');
-            expect(swarmHtml).toContain('已锁定');
-            expect(swarmHtml).not.toContain('>Nested<');
+            expect(swarmHtml).toContain('Nested');
+            expect(swarmHtml).toContain('Locked');
             expect(swarmHtml).toContain('<details class="swarm-member-details"');
-            expect(swarmHtml).toContain('成员详情');
-            expect(swarmHtml).toContain('aria-label="在概览中查看: reviewer-1"');
+            expect(swarmHtml).toContain('aria-label="Open member overview: reviewer-1"');
 
             // P2-14 + P2-15 + P2-21 via buildMonitorTabsPayload & buildMonitorDocumentHtml
             const pricingStore = new PricingStore();
@@ -1539,7 +1532,6 @@ describe('[wave2-ui-ux-and-audit]', () => {
             expect(stEnv.doc.getElementById('settings-cdp-card')!.querySelector('h2')!.focused).toBe(true);
 
             // R2-P2-6: Pricing summary tooltips reflect active display currency (CAD, not hardcoded USD)
-            setLanguageInMemory('en');
             const prcHtml = buildPricingTabContent(
                 {
                     totalCalls: 1,

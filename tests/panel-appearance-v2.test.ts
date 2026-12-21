@@ -11,7 +11,7 @@ import {
     panelAppearanceSettings, type PanelAppearanceSettings,
 } from '../src/durable-state';
 import { activate, deactivate, flushDurableState, getSharedAppSettings, syncFromDurableStateIfChanged } from '../src/extension';
-import { getCopyRegister, getLanguage, setCopyRegisterInMemory, setLanguageInMemory, type Language } from '../src/i18n-core';
+import { getCopyRegister, getLanguage, setCopyRegisterInMemory, type Language } from '../src/i18n-core';
 import { showMonitorPanel } from '../src/webview-panel';
 import { buildSettingsContent, normalizeMonitorDocumentSettings } from '../src/webview-settings-tab';
 import { resolveEffectiveThemeId } from '../src/webview-editorial-styles';
@@ -61,7 +61,6 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    setLanguageInMemory(previousLanguage);
     setCopyRegisterInMemory(previousRegister);
     rmSync(directory, { recursive: true, force: true });
 });
@@ -95,7 +94,6 @@ describe('Shared panel appearance', () => {
     });
 
     it('keeps a settings-only document, its controls and its incremental views on one register and palette', () => {
-        setLanguageInMemory('en');
         setCopyRegisterInMemory('technical');
         const html = buildMonitorDocumentHtml({ surface: 'ide', settings: { ...custom, copyRegister: 'plain' } });
         expect(html).toMatch(/<body[^>]*data-theme-mode="ink"[^>]*data-auto-theme-pair="paper-ink"[^>]*data-a11y-pattern="true"[^>]*data-copy-register="plain"/);
@@ -111,7 +109,7 @@ describe('Shared panel appearance', () => {
         const params = {
             surface: 'ide' as const, backendStatus: 'connected' as const, gmSummary: null,
             settings: { showNativeHudBar: true },
-            ...buildDisplayMetadata({ scope: { host: 'ide', windowId: 'test' }, language: 'en', secret: new Uint8Array(32) }, {
+            ...buildDisplayMetadata({ scope: { host: 'ide', windowId: 'test' }, secret: new Uint8Array(32) }, {
                 trajectories: [{ cascadeId: 'test-session' }], fallbacks: [], active: [], settled: [],
             }),
             activeConversationId: 'test-session', orchestratorPricingMode: 'strict' as const,
@@ -238,8 +236,7 @@ describe('Shared panel appearance', () => {
         }
     });
 
-    it.each(['en', 'zh', 'both'] as Language[])('exposes the real controls in the open appearance section in %s', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as Language[])('exposes the real controls in the open appearance section in %s', lang => {
         for (const surface of ['app-sidecar', 'ide'] as const) {
             const settings = buildSettingsContent([], undefined, undefined, { surface, appSettings: custom });
             expect(settings).toMatch(/id="settingsGroupDisplay"[^>]* open>/);
@@ -249,8 +246,7 @@ describe('Shared panel appearance', () => {
             expect(settings).toContain('fill="url(#acm-pat-hatch45)"');
             expect(settings).toContain('data-register-example="technical"');
             expect(settings).not.toMatch(/Wording Register|8-State|正交几何纹理|自动成对主题方案/);
-            if (lang !== 'en') { expect(settings).toContain('外观与语言'); }
-            if (lang !== 'zh') { expect(settings).toContain('Appearance &amp; Language'); }
+            expect(settings).toContain('Appearance');
         }
     });
 

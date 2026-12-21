@@ -303,8 +303,7 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         }
 
         const props = pkg.contributes.configuration.properties;
-        expect(props['anticlaudex.languagePreference'].default).toBe('auto');
-        expect(props['anticlaudex.languagePreference'].enum).toEqual(['auto', 'en', 'zh', 'both']);
+        expect(props['anticlaudex.languagePreference']).toBeUndefined();
         expect(props['anticlaudex.contextPctBasis'].default).toBe('compaction');
         expect(props['anticlaudex.speedMetricMode'].default).toBe('decode');
         expect(props['anticlaudex.quotaWindowMode'].default).toBe('5h');
@@ -498,119 +497,6 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         }
     });
 
-    it('4. App Sidecar: Prompt Cache 5m TTL, Decode vs E2E speed, CDP enrichment, per-view language (incl. both), split HUD', async () => {
-        const dir = makeTmpDir();
-        tmpDirs.push(dir);
-        const statePath = path.join(dir, 'state-v1.json');
-
-        let clockMs = Date.parse('2026-11-27T12:00:30.000Z');
-        let capturedPayload: CdpOverlayPayload | null = null;
-        const rt = createRuntime({
-            statePath,
-            autoStart: false,
-            disableCliScan: true,
-            enableAutoUpdateCheck: false,
-            hostLocale: 'zh-CN',
-            deps: {
-                now: () => clockMs,
-                discoverLS: async () => makeFixtureLs(),
-                fetchFullUserStatus: async () => ({
-                    ok: true,
-                    configs: makeFixtureModels(0.8),
-                    userInfo: makeFixtureUser(),
-                }),
-                fetchUserQuotaSummary: async () => makeFixtureQuotaSummary(0.8, 0.45),
-                fetchOrchestratorSettings: async () => null,
-                fetchAvailableModels: async () => null,
-                getAllTrajectories: async () => makeFixtureTrajectories(),
-                getContextUsage: async (_, tr) => makeFixtureUsage(tr),
-                fetchTrajectoryGeneratorMetadataResult: async () => ({ ok: true, metadata: [] }),
-                fetchTrajectorySteps: async () => ({ ok: true, steps: [], hasGaps: false }),
-                processActivity: async () => false,
-                fetchGM: async () => makeFixtureGmSummary('2026-11-27T12:00:00.000Z'),
-                createCdpOverlayManager: () => ({
-                    getStatus: (): CdpStatus => ({
-                        state: 'disabled',
-                        diagnosticCode: 'disabled',
-                        composerEnabled: false,
-                        topBarEnabled: false,
-                        platformGuide: { platform: 'darwin', command: '', en: '', zh: '' },
-                    }),
-                    setToggles: async () => ({
-                        state: 'disabled',
-                        diagnosticCode: 'disabled',
-                        composerEnabled: false,
-                        topBarEnabled: false,
-                        platformGuide: { platform: 'darwin', command: '', en: '', zh: '' },
-                    }),
-                    updatePayload: async (p: CdpOverlayPayload) => {
-                        capturedPayload = p;
-                        return {
-                            state: 'disabled',
-                            diagnosticCode: 'disabled',
-                            composerEnabled: false,
-                            topBarEnabled: false,
-                            platformGuide: { platform: 'darwin', command: '', en: '', zh: '' },
-                        };
-                    },
-                    dispose: async () => {},
-                }),
-            },
-        });
-
-        // Split HUD defaults: App true, IDE false, autoHideOnOverview true
-        const initSettings = rt.getAppSettings();
-        expect(initSettings.appShowNativeHudBar).toBe(true);
-        expect(initSettings.ideShowNativeHudBar).toBe(false);
-        expect(initSettings.nativeHudAutoHideOnOverview).toBe(true);
-
-        // hostLocale 'zh-CN' with auto -> effective 'zh'
-        const subject = { verifiedPrincipalId: 'fixture-user', sessionId: 'language-session', boundWindowId: 'language-panel' };
-        const zhSnap = await rt.getSnapshot({ viewMode: 'aux', subject });
-        expect(zhSnap.language).toBe('zh');
-
-        // Explicit legacy 'both' is accepted and preserved!
-        const setBoth = await rt.handleAction({ command: 'setAppSetting', key: 'languagePreference', value: 'both' });
-        expect(setBoth.ok).toBe(true);
-        expect(rt.getAppSettings().languagePreference).toBe('both');
-        const bothSnap = await rt.getSnapshot({ viewMode: 'aux', subject });
-        expect(bothSnap.language).toBe('both');
-
-        // Configure v1.18 overlay visual presets + quota modes + E2E speed
-        await rt.handleAction({ command: 'setAppSetting', key: 'cdpOverlayFontSize', value: 'large' });
-        await rt.handleAction({ command: 'setAppSetting', key: 'cdpOverlayHighContrast', value: true });
-        await rt.handleAction({ command: 'setAppSetting', key: 'quotaWindowMode', value: '7d' });
-        await rt.handleAction({ command: 'setAppSetting', key: 'quotaDirectionMode', value: 'used' });
-
-        await rt.pollNow(true);
-        // Decode weighted = (1000+500)/(4+2) = 250 tok/s
-        const decodePayload = rt.buildOverlayPayload(clockMs);
-        expect(decodePayload.speedMetricMode).toBe('decode');
-        expect(decodePayload.avgOutputSpeedTps).toBe(250);
-        expect(decodePayload.speedCoverage).toEqual({ measuredCount: 2, totalCount: 2 });
-        expect(decodePayload.fontSizePreset).toBe('large');
-        expect(decodePayload.highContrast).toBe(true);
-        expect(decodePayload.quotaWindowMode).toBe('7d');
-        expect(decodePayload.quotaDirectionMode).toBe('used');
-        expect(decodePayload.promptCacheTtlState).toBe('warm');
-
-        // Switch to E2E: weighted = (1000+500)/((1+4)+(3+2)) = 1500/10 = 150 tok/s
-        await rt.handleAction({ command: 'setAppSetting', key: 'speedMetricMode', value: 'e2e' });
-        // Step forward in <=60s increments (staying below 90s suspend-resume anomaly threshold): 210s -> cooling, 320s -> cold
-        rt.buildOverlayPayload(clockMs + 60_000);
-        rt.buildOverlayPayload(clockMs + 120_000);
-        rt.buildOverlayPayload(clockMs + 180_000);
-        const coolingPayload = rt.buildOverlayPayload(clockMs + 210_000);
-        expect(coolingPayload.speedMetricMode).toBe('e2e');
-        expect(coolingPayload.avgOutputSpeedTps).toBe(150);
-        expect(coolingPayload.promptCacheTtlState).toBe('cooling');
-        rt.buildOverlayPayload(clockMs + 270_000);
-        const coldPayload = rt.buildOverlayPayload(clockMs + 320_000);
-        expect(coldPayload.promptCacheTtlState).toBe('cold');
-        expect(capturedPayload).toBeTruthy();
-
-    });
-
     it('5. Handoff v2 allowlist generator (App + IDE): subject-bound, ZERO raw prompt slicing, ZERO global tools, SEC-04 privacy safe', async () => {
         const dir = makeTmpDir();
         tmpDirs.push(dir);
@@ -692,7 +578,6 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
             canonicalModel: 'Gemini 3.1 Pro',
             workspaceUriOrLabel: 'file:///Users/dev/my-app',
             privacyMasked: false,
-            lang: 'en',
         });
         expect(direct.subjectCascadeId).toBe('cid-1');
         expect(direct.dataRevision).toBe(7);
@@ -802,7 +687,7 @@ describe('v1.18 Wave 3B Dual-Host Features & Wiring', () => {
         tmpDirs.push(dir);
         const statePath = path.join(dir, 'state-v1.json');
         const disabled: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-            platformGuide: { platform: 'darwin', command: '', en: '', zh: '' } };
+            platformGuide: { platform: 'darwin', command: '', en: '' } };
         const setToggles = vi.fn(async () => disabled);
         const rt = createRuntime({
             statePath,

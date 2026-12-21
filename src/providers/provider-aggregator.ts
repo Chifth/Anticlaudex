@@ -27,6 +27,7 @@ import { normalizeModelDisplayName } from '../models';
 import type { ContextUsage } from '../tracker';
 import type { AccountSnapshot, ResetPool } from '../webview-account-popover';
 import { ClaudeCodeScanner } from './claude-code-scanner';
+import { ClaudeUsageApiPoller } from './claude-usage-api';
 import { CodexScanner } from './codex-scanner';
 import {
     toModelQuotaGroup,
@@ -51,6 +52,8 @@ export interface ProviderAggregatorConfig {
     codexPluginInstalled?: boolean;
     claudeCompactWindowTokens?: number;
     contextPctBasis?: 'compaction' | 'native';
+    /** Opt-in: poll Anthropic's usage API with Claude Code's OAuth access token. Default off. */
+    claudeUsageApiEnabled?: boolean;
 }
 
 export function toProviderContextUsage(snapshot: ProviderContextSnapshot): ContextUsage {
@@ -129,8 +132,13 @@ function disabledAggregate(provider: ExternalProviderId, nowMs: number): Provide
 export class ProviderAggregator {
     private readonly claudeScanner = new ClaudeCodeScanner();
     private readonly codexScanner = new CodexScanner();
+    private readonly claudeUsageApi: ClaudeUsageApiPoller;
     private lastSnapshot: MultiProviderSnapshot | null = null;
     private lastScanAtMs = 0;
+
+    constructor(claudeUsageApi: ClaudeUsageApiPoller = new ClaudeUsageApiPoller()) {
+        this.claudeUsageApi = claudeUsageApi;
+    }
 
     clearCache(): void {
         this.claudeScanner.clearCache();
@@ -149,6 +157,18 @@ export class ProviderAggregator {
             return this.lastSnapshot;
         }
 
+        const usageApiEnabled = config.enableClaudeCode && config.claudeUsageApiEnabled === true;
+        if (usageApiEnabled) {
+            // Fire-and-forget: the result is picked up by the next scan.
+            void this.claudeUsageApi.maybeRefresh({
+                claudeHomeDir: config.claudeHomeDir,
+                homedir: config.homedir,
+                nowMs,
+            });
+        } else {
+            this.claudeUsageApi.reset();
+        }
+
         const claudeCode = config.enableClaudeCode
             ? this.claudeScanner.scan({
                 claudeHomeDir: config.claudeHomeDir,
@@ -161,6 +181,7 @@ export class ProviderAggregator {
                 pluginInstalled: config.claudePluginInstalled,
                 compactWindowTokens: config.claudeCompactWindowTokens,
                 contextPctBasis: config.contextPctBasis,
+                liveUsageSnapshot: usageApiEnabled ? this.claudeUsageApi.getSnapshot() : null,
             })
             : disabledAggregate('claude-code', nowMs);
 
@@ -218,6 +239,7 @@ export class ProviderAggregator {
             combinedSummary,
             extraQuotaGroups,
             contextUsagesByProvider,
+            claudeUsageApi: this.claudeUsageApi.getStatus(usageApiEnabled),
         };
         this.lastSnapshot = snapshot;
         this.lastScanAtMs = nowMs;

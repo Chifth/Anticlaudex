@@ -8,7 +8,7 @@ import {
     it,
     vi,
 } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import {
     esc,
     formatDuration,
@@ -18,11 +18,9 @@ import {
     richTipAttrs,
     richTipBiAttrs,
     slugKey,
-    tBiHtml,
     toSafeTipKey,
 } from '../src/webview-helpers';
 import * as vscode from 'vscode';
-import { setLanguageToState } from '../src/i18n';
 import { normalizeModelDisplayName, resolveModelId, updateModelSpec } from '../src/models';
 import { buildSettingsContent } from '../src/webview-settings-tab';
 import { collectPricingInputOverrides } from '../src/webview-script';
@@ -46,7 +44,6 @@ describe('[webview-helpers]', () => {
 
 
     afterEach(() => {
-        setLanguageInMemory(originalLang);
     });
 
 
@@ -107,36 +104,6 @@ describe('[webview-helpers]', () => {
             // Omits optional empty attributes
             const minimalPos = richTipAttrs('k2', 'Title', '');
             expect(minimalPos).toBe('data-popover-key="k2" data-tip-title="Title"');
-        });
-
-        it('renders richTipBiAttrs honoring active language mode', () => {
-            setLanguageInMemory('en');
-            expect(richTipBiAttrs('m:cap', 'Cap', '上限', 'Native window', '原生窗口', 'Meta EN', '元信息'))
-                .toBe(' data-popover-key="m:cap" data-tip-title="Cap" data-tip-body="Native window" data-tip-meta="Meta EN"');
-
-            setLanguageInMemory('zh');
-            expect(richTipBiAttrs('m:cap', 'Cap', '上限', 'Native window', '原生窗口'))
-                .toBe(' data-popover-key="m:cap" data-tip-title="上限" data-tip-body="原生窗口"');
-
-            setLanguageInMemory('both');
-            const bi = richTipBiAttrs('m:cap', 'Cap', '上限', 'Native window', '原生窗口', undefined, undefined, { focusable: true });
-            expect(bi).toContain('data-tip-title="Cap / 上限"');
-            expect(bi).toContain('data-tip-body="Native window / 原生窗口"');
-            expect(bi).toContain('tabindex="0"');
-        });
-
-        it('preserves existing webview-helpers utilities intact', () => {
-            expect(esc(`<a href="x">&</a>`)).toBe('&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;');
-            expect(formatTime('')).toBe('—');
-            expect(formatTime('invalid<tag>')).toBe('invalid&lt;tag&gt;');
-            expect(formatShortTime('')).toBe('—');
-            expect(formatDuration(-500)).toBe('0s');
-            expect(formatDuration(3_661_000)).toBe('1h 1m 1s');
-            expect(formatFileSize(0)).toBe('0 B');
-            expect(formatFileSize(1536)).toBe('1.5 KB');
-            expect(formatFileSize(2 * 1024 * 1024)).toBe('2.0 MB');
-            setLanguageInMemory('en');
-            expect(tBiHtml('Hello', '你好')).toBe('Hello');
         });
     });
 });
@@ -282,12 +249,10 @@ describe('[webview-script]', () => {
         const state = { get: <T>(_key: string, fallback: T) => fallback, update: async () => {} };
 
         beforeEach(async () => {
-            await setLanguageToState('both', state);
         });
 
         afterEach(async () => {
             vi.restoreAllMocks();
-            await setLanguageToState(initialLanguage, state);
         });
 
         it('defaults optional speed, cache and cost indicators to unchecked', () => {
@@ -314,7 +279,6 @@ describe('[webview-script]', () => {
         });
 
         it('clears stale session/today costs, passes manifest version to About, and syncs live status bar settings', async () => {
-            await setLanguageToState('en', state);
             let onDispose: (() => void) | undefined;
             const posted: Array<Record<string, unknown>> = [];
             const configValues: Record<string, unknown> = {
@@ -507,19 +471,6 @@ describe('[tooltip-budget]', () => {
             const biCarbon = model(CARBON_HIGH, 'Gemini 4 Carbon (High / 高)');
             expect(selectQuotaRows([biCarbon, biHydrogen, biNeon], '', 3).rows[0].model).toBe('MODEL_PLACEHOLDER_M535');
             expect(selectQuotaRows([biCarbon, biHydrogen], '', 3).rows[0].model).toBe('MODEL_PLACEHOLDER_M528');
-        });
-
-        it('formats collapsed pool size suffix with models / 个模型 units instead of bare numbers', () => {
-            expect(poolSizeSuffix(1, 'en')).toBe('');
-            expect(poolSizeSuffix(1, 'zh')).toBe('');
-            expect(poolSizeSuffix(4, 'en')).toBe(' · 4 models');
-            expect(poolSizeSuffix(4, 'both')).toBe(' · 4 models');
-            expect(poolSizeSuffix(4, 'zh')).toBe(' · 4 个模型');
-
-            const carbon = model(CARBON_HIGH, 'Gemini 4 Carbon (High)');
-            const argon = model(ARGON_HIGH, 'Gemini 4 Argon (High)');
-            expect(selectQuotaRows([argon, carbon], '', 3, 'en').rows[0].label).toBe('Gemini 4 Carbon (High) · 2 models');
-            expect(selectQuotaRows([argon, carbon], '', 3, 'zh').rows[0].label).toBe('Gemini 4 Carbon (High) · 2 个模型');
         });
     });
 

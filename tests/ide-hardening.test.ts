@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 import { createFastDurableState, makeGMCall, makeUserStatusInfo } from './helpers/factories';
 import * as fs from 'fs';
 import * as http from 'http';
@@ -46,7 +47,6 @@ import {
     isRepollNeeded,
     inspectSwarmMember,
     getWindowSelectionState,
-    markDisplayLanguageModified,
     syncFromDurableStateIfChanged,
     updateSharedAppSetting,
 } from '../src/extension';
@@ -493,66 +493,6 @@ describe('Wave 1B IDE Wiring: minFraction null, fullStatus.ok, cache gating, mul
         expect(olderView!.status).toBe('update_available');
     });
 
-    it('runs legacy migration asynchronously with settingsGuard so concurrent user language edits are never clobbered', async () => {
-        const tmp = makeTmpDir('acm-mig-guard-');
-        const stateFile = path.join(tmp, 'state.json');
-        process.env.ANTIGRAVITY_CONTEXT_MONITOR_STATE_PATH = stateFile;
-
-        let resolveExtract!: (res: legacyMigrationModule.LegacyMigrationResult) => void;
-        vi.spyOn(legacyMigrationModule, 'extractLegacyDataAsync').mockImplementation(
-            () => new Promise((resolve) => { resolveExtract = resolve; }),
-        );
-        vi.spyOn(backendConnection, 'discoverPreferredBackend').mockResolvedValue(null);
-        (vscode.workspace as unknown as Record<string, unknown>).onDidChangeWorkspaceFolders = () => ({ dispose: () => {} });
-
-        const { context } = makeFakeContext('1.18.0');
-        // activate() returns immediately without blocking on async extraction
-        activate(context);
-        const migPromise = getLegacyMigrationPromise();
-        expect(migPromise).not.toBeNull();
-
-        // User edits language while async legacy extraction is still in flight
-        markDisplayLanguageModified();
-        const langBefore = getLanguage();
-
-        resolveExtract({
-            status: 'imported',
-            data: {
-                displayLanguage: langBefore === 'zh' ? 'en' : 'zh',
-                dailyStoreState: {
-                    version: 1,
-                    records: {
-                        '2026-10-15': {
-                            date: '2026-10-15',
-                            cycles: [{
-                                startTime: '2026-10-15T00:00:00Z',
-                                endTime: '2026-10-15T23:59:59Z',
-                                totalReasoning: 5,
-                                totalToolCalls: 3,
-                                totalErrors: 0,
-                                totalInputTokens: 1000,
-                                totalOutputTokens: 200,
-                                estSteps: 8,
-                                modelNames: ['Gemini 4 Neon'],
-                                gmTotalCalls: 2,
-                                gmTotalTokens: 1200,
-                            }],
-                        },
-                    },
-                },
-            },
-        });
-
-        await migPromise;
-        // User's concurrent language edit MUST NOT be overwritten
-        expect(getLanguage()).toBe(langBefore);
-        // Calendar history WAS still imported and persisted
-        const disk = createFastDurableState(stateFile);
-        const migratedDaily = disk.globalBucket().get<{ records?: Record<string, unknown> } | null>('dailyStoreState', null);
-        disk.dispose();
-        expect(migratedDaily?.records?.['2026-10-15']).toBeDefined();
-    });
-
     it('supports multi-root workspaceFolders, worker isolation via resolveIdeAutoFollowConversation, repollNeeded mid-poll, fullStatus.ok & step/meta cache gating', async () => {
         const tmp = makeTmpDir('acm-multiroot-');
         const stateFile = path.join(tmp, 'state.json');
@@ -975,8 +915,7 @@ describe('Wave 1B Positive IDE File Reveal Auth (APFS / WSL / Symlink / Multi-ro
         fs.writeFileSync(outsideFile, 'secret', 'utf8');
 
         // Symlink inside ws1 pointing outside ws1 -> MUST BE REJECTED!
-        const escapeLink = path.join(ws1, 'escape-link.pem');
-        fs.symlinkSync(outsideFile, escapeLink);
+        const escapeLink = fixtureLink(outsideFile, path.join(ws1, 'escape-link.pem'), 'escape');
 
         const activeRoots = [`file://${ws1}`, `file://${ws2}`];
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { buildPublishedMonitorObservation } from '../src/core/context-display';
 import { buildContextTabContent, buildCtxInspectorDrawerHtml, type ContextTabBuildInput } from '../src/webview-context-tab';
 import { contextPoints, renderHistory } from '../src/webview-context-history';
@@ -16,8 +16,6 @@ const req = (n: number, fields: Partial<RequestLedgerRow> = {}): RequestLedgerRo
 });
 const input: ContextTabBuildInput = { activeIdentity: identity, usedTokens: 200, compactionLimitTokens: 1000 };
 const previous = getLanguage();
-beforeEach(() => setLanguageInMemory('en'));
-afterEach(() => setLanguageInMemory(previous));
 
 describe('Context request counts', () => {
     it('restricts the payload to matching opaque handles and computes changes from actual samples', () => {

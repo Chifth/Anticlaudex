@@ -26,6 +26,8 @@ export interface ValidatedModelPricing {
     output: number;
     cacheRead: number;
     cacheWrite: number;
+    cacheWrite5m?: number;
+    cacheWrite1h?: number;
     thinking: number;
 }
 
@@ -39,7 +41,6 @@ export type SubscriptionPlanPresetId =
 export interface SubscriptionPlanPreset {
     readonly id: SubscriptionPlanPresetId;
     readonly labelEn: string;
-    readonly labelZh: string;
     /** Indicative US monthly fee in USD (`0` for `'none'` and `'custom'`). */
     readonly monthlyUsd: number;
 }
@@ -53,11 +54,11 @@ export const SUBSCRIPTION_PLAN_PRESET_ORDER: readonly SubscriptionPlanPresetId[]
 ] as const;
 
 export const SUBSCRIPTION_PLAN_PRESETS: Readonly<Record<SubscriptionPlanPresetId, SubscriptionPlanPreset>> = Object.freeze({
-    none: Object.freeze({ id: 'none', labelEn: 'Off', labelZh: '未启用', monthlyUsd: 0 }),
-    'google-ai-pro': Object.freeze({ id: 'google-ai-pro', labelEn: 'Google AI Pro', labelZh: 'Google AI Pro', monthlyUsd: 19.99 }),
-    'google-ai-ultra-5x': Object.freeze({ id: 'google-ai-ultra-5x', labelEn: 'Google AI Ultra 5x', labelZh: 'Google AI Ultra 5x', monthlyUsd: 99.99 }),
-    'google-ai-ultra-20x': Object.freeze({ id: 'google-ai-ultra-20x', labelEn: 'Google AI Ultra 20x', labelZh: 'Google AI Ultra 20x', monthlyUsd: 199.99 }),
-    custom: Object.freeze({ id: 'custom', labelEn: 'Custom Plan', labelZh: '自定义订阅', monthlyUsd: 0 }),
+    none: Object.freeze({ id: 'none', labelEn: 'Off', monthlyUsd: 0 }),
+    'google-ai-pro': Object.freeze({ id: 'google-ai-pro', labelEn: 'Google AI Pro', monthlyUsd: 19.99 }),
+    'google-ai-ultra-5x': Object.freeze({ id: 'google-ai-ultra-5x', labelEn: 'Google AI Ultra 5x', monthlyUsd: 99.99 }),
+    'google-ai-ultra-20x': Object.freeze({ id: 'google-ai-ultra-20x', labelEn: 'Google AI Ultra 20x', monthlyUsd: 199.99 }),
+    custom: Object.freeze({ id: 'custom', labelEn: 'Custom Plan', monthlyUsd: 0 }),
 });
 
 /** Sanity ceiling for custom per-1M-token prices in USD (generous upper bound to block overflow/corrupt data). */
@@ -143,6 +144,16 @@ export function validateModelPricingEntry(raw: unknown): ValidationResult<Valida
         return { ok: false, error: `Invalid cacheWrite price (must be a finite number in [0, ${MAX_MODEL_PRICE_PER_MILLION_USD}])` };
     }
 
+    const split: Pick<ValidatedModelPricing, 'cacheWrite5m' | 'cacheWrite1h'> = {};
+    for (const field of ['cacheWrite5m', 'cacheWrite1h'] as const) {
+        if (raw[field] === undefined) { continue; }
+        const rate = parseStrictFiniteNumber(raw[field]);
+        if (rate === null || rate < 0 || rate > MAX_MODEL_PRICE_PER_MILLION_USD) {
+            return { ok: false, error: `Invalid ${field} price` };
+        }
+        split[field] = rate;
+    }
+
     const thinkingRaw = raw.thinking === undefined ? output : raw.thinking;
     const thinking = parseStrictFiniteNumber(thinkingRaw);
     if (thinking === null || thinking < 0 || thinking > MAX_MODEL_PRICE_PER_MILLION_USD) {
@@ -156,6 +167,7 @@ export function validateModelPricingEntry(raw: unknown): ValidationResult<Valida
             output,
             cacheRead,
             cacheWrite,
+            ...split,
             thinking,
         },
     };

@@ -1518,6 +1518,25 @@ export async function applyAppPluginUpdate(
             now: nowFn,
         });
 
+        // 2b. Running Sidecar can outlive an install. Compare on-disk version under the shared lock,
+        // then re-check after async downloads and staging so equal/newer installs are never overwritten.
+        const checkInstalled = (): boolean => {
+            if (!fs.existsSync(targetPluginDir)) { return false; }
+            const manifest = JSON.parse(
+                fs.readFileSync(path.join(targetPluginDir, 'plugin.json'), 'utf8').replace(/^\uFEFF/, ''),
+            ) as { name?: string; version?: string };
+            const diskVersion = typeof manifest?.version === 'string' ? manifest.version.trim() : '';
+            if (manifest?.name !== EXPECTED_PLUGIN_NAME || !parseSemver(diskVersion)) {
+                throw new Error('Cannot verify installed plugin');
+            }
+            previousDiskVersion = diskVersion;
+            if (!isNewerVersion(boundIdentity.version, previousDiskVersion)) {
+                throw new Error(`v${previousDiskVersion} already installed. Reload before checking again.`);
+            }
+            return true;
+        };
+        const existed = checkInstalled();
+
         // 3. Download ZIP archive
         const zipRes = await fetchAllowedHttps(boundIdentity.assetUrl, {
             headers: reqHeaders,
@@ -1577,24 +1596,9 @@ export async function applyAppPluginUpdate(
             throw new Error('Lost plugin update lock ownership before filesystem swap');
         }
 
-        // Capture actual pre-update on-disk version (which may differ from the running process's
-        // `currentVersion` when a previous upgrade is awaiting reload) so rollback verifies honestly.
-        const hadExisting = fs.existsSync(targetPluginDir);
-        if (hadExisting) {
-            try {
-                const existingManifest = path.join(targetPluginDir, 'plugin.json');
-                if (fs.existsSync(existingManifest)) {
-                    const parsedExisting = JSON.parse(
-                        fs.readFileSync(existingManifest, 'utf8').replace(/^\uFEFF/, ''),
-                    ) as { version?: unknown };
-                    if (typeof parsedExisting?.version === 'string' && parseSemver(parsedExisting.version.trim())) {
-                        previousDiskVersion = parsedExisting.version.trim();
-                    }
-                }
-            } catch {
-                // Keep fallback `currentVersion` when existing manifest is unreadable
-            }
-        }
+        // Re-check disk version immediately before mutating the live plugin directory
+        const hadExisting = checkInstalled();
+        if (existed && !hadExisting) { throw new Error('Plugin removed during update'); }
 
         // 7. Atomic swap with backup & Windows locked-dir transactional staging swap fallback
         if (hadExisting) {
@@ -1644,11 +1648,11 @@ export async function applyAppPluginUpdate(
 
         return {
             ok: true,
-            previousVersion: currentVersion,
+            previousVersion: previousDiskVersion,
             installedVersion: validated.version,
             requiresReload: true,
             checksumVerified,
-            message: `Updated antigravity-context-monitor from v${currentVersion} to v${validated.version}. Reload or toggle the plugin in Antigravity Customizations to apply.`,
+            message: `Updated antigravity-context-monitor from v${previousDiskVersion} to v${validated.version}. Reload or toggle the plugin in Antigravity Customizations to apply.`,
         };
     } catch (err) {
         let rolledBack = false;

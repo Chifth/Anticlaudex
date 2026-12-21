@@ -266,8 +266,6 @@ export interface BuildConversationOptionsConfig {
     caseSensitive?: boolean;
     isCaseSensitivePath?: (fsPath: string) => boolean | null;
     wslDistro?: string;
-    /** Optional language for untitled fallback label (`'en' | 'zh' | 'both'`). Defaults to `'en'`. */
-    lang?: 'en' | 'zh' | 'both';
     /** If true, omit subagent trajectories from the returned options list. Defaults to `false`. */
     excludeSubagents?: boolean;
     /** If true and `workspaceUris` is non-empty, place workspace-matching conversations first. Defaults to `true`. */
@@ -2498,7 +2496,6 @@ export function resolveIdeAutoFollowConversation(
 
 function formatConversationTitle(
     summary: ConversationTrajectoryLike,
-    lang: 'en' | 'zh' | 'both',
 ): { title: string; isUntitled: boolean } {
     const cascadeId = nonEmptyString(summary.cascadeId);
     const raw = (nonEmptyString(summary.summary) || nonEmptyString(summary.title))
@@ -2508,11 +2505,8 @@ function formatConversationTitle(
 
     if (!raw || raw === cascadeId || /^untitled$/i.test(raw)) {
         const shortId = cascadeId ? cascadeId.slice(0, 8) : 'unknown';
-        const prefix = lang === 'zh'
-            ? '未命名会话'
-            : (lang === 'both' ? 'Untitled / 未命名' : 'Untitled');
         return {
-            title: `${prefix} (${shortId})`,
+            title: `Untitled (${shortId})`,
             isUntitled: true,
         };
     }
@@ -2542,7 +2536,6 @@ export function buildConversationOptions(
         isCaseSensitivePath: config.isCaseSensitivePath,
         wslDistro: config.wslDistro,
     };
-    const lang = config.lang ?? 'en';
     const excludeSubagents = config.excludeSubagents === true;
     const prioritizeWorkspace = config.prioritizeWorkspace !== false;
     const workspaceSet = buildNormalizedWorkspaceSet(config.workspaceUris, normOptions);
@@ -2561,7 +2554,7 @@ export function buildConversationOptions(
         const subagent = isSubagentTrajectory(traj, config.knownSubagentIds);
         if (excludeSubagents && subagent) { continue; }
 
-        const { title, isUntitled } = formatConversationTitle(traj, lang);
+        const { title, isUntitled } = formatConversationTitle(traj);
         const matchesWorkspace = trajectoryMatchesWorkspaceSet(traj, workspaceSet, normOptions);
 
         options.push({

@@ -9,7 +9,7 @@
 //   AND body chunks BEFORE pagination (handling multi-chunk tokens, PEM blocks, YAML block scalars,
 //   unterminated quotes, standalone `key`/`token`/`dsn`, CLI flags, URL userinfo/query, cookies, CSRF)
 // - Surrogate- & grapheme-safe `<= 20,000` UTF-16 code-unit continuation paginator (`<= 512 KiB` stream cap)
-// - Transient memory-only `<= 256 KiB` local image guard (`[已打码图片 / Masked Image]` when `privacyMasked`)
+// - Transient memory-only `<= 256 KiB` local image guard (`[Masked Image]` when `privacyMasked`)
 // - `Cache-Control: no-store`, zero disk cache, zero network transmission
 
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
@@ -23,7 +23,7 @@ export const CTXTEXT_CHUNK_READ_BYTES = 64 * 1024;            // 64 KiB read chu
 export const CTXTEXT_CARRY_WINDOW_BYTES = 1024;               // >= 512 B stateful cross-chunk carry window
 export const CTXTEXT_MAX_PAGE_CODE_UNITS = 20_000;            // <= 20,000 UTF-16 code units per page
 export const CTXTEXT_MAX_IMAGE_BYTES = 256 * 1024;            // <= 256 KiB transient local image guard
-export const MASKED_IMAGE_PLACEHOLDER_TEXT = '[已打码图片 / Masked Image]';
+export const MASKED_IMAGE_PLACEHOLDER_TEXT = '[Masked Image]';
 
 export const NO_STORE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
     'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -741,7 +741,7 @@ function sniffImageMimeType(buf: Buffer): string | null {
 
 /**
  * Inspect a local attachment image transiently in memory (`<= 256 KiB` cap, zero disk cache).
- * Immediately substitutes `[已打码图片 / Masked Image]` without reading image payload when `privacyMasked` is active.
+ * Immediately substitutes `[Masked Image]` without reading image payload when `privacyMasked` is active.
  */
 export function inspectLocalImageTransient(options: {
     principal: CtxtextPrincipalContext;

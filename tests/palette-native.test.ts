@@ -68,7 +68,6 @@ function managerFixture() {
     const manager = new StatusBarManager();
     const item = create.mock.results[0].value as vscode.StatusBarItem;
     const { modelConfigs, quotaSummary } = quota();
-    manager.setLanguagePreferenceOverride('en');
     manager.setModelConfigs(modelConfigs);
     manager.setQuotaSummary(quotaSummary);
     const hover = () => {

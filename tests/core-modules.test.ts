@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -487,7 +488,6 @@ describe('src/core/cdp-launcher-core — cross-platform launcher core helpers', 
     it('macOS: enforces Cancel default button, first-entry AppleLanguages, and bundle ownership/symlink guards', () => {
         const script = buildMacOsLauncherScript('/Applications/Antigravity.app');
         expect(script).toContain('default button "Cancel" cancel button "Cancel"');
-        expect(script).toContain('default button "取消" cancel button "取消"');
         expect(script).toContain('AppleLanguages');
         expect(script).toContain('--remote-debugging-port=0');
 
@@ -510,7 +510,7 @@ describe('src/core/cdp-launcher-core — cross-platform launcher core helpers', 
         expect(buildMacOsInfoPlist()).toContain(MACOS_CDP_LAUNCHER_BUNDLE_ID);
 
         const symlinkBundle = path.join(dir, 'Symlink.app');
-        fs.symlinkSync(bundleDir, symlinkBundle);
+        fixtureLink(bundleDir, symlinkBundle, 'directory');
         expect(isOwnedMacCdpBundle(symlinkBundle)).toBe(false);
     });
 

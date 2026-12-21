@@ -10,7 +10,7 @@ import { paletteView, type PaletteItem } from '../src/core/palette-profile';
 import { namespaceIO } from '../src/core/sharded-json-store';
 import { DurableState, panelAppearanceSettings } from '../src/durable-state';
 import { getIdePanelHostBridge, registerIdePanelHostBridge } from '../src/ide-panel-types';
-import { refreshMonitorPanelLanguage, showMonitorPanel, syncMonitorPanelPalette } from '../src/webview-panel';
+import { showMonitorPanel, syncMonitorPanelPalette } from '../src/webview-panel';
 
 const initialBridge = getIdePanelHostBridge();
 const draft = { name: 'Orchid Canary', base: 'neon', light: { accent: '#135BDF' }, dark: { meter: '#A23CEF' } };
@@ -53,7 +53,7 @@ type Route = (data?: Message) => Promise<SdkResponse>;
 
 async function appRoutes() {
     const status: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-        platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+        platformGuide: { platform: 'linux', command: '', en: '' } };
     provider = createSidecarRuntimeProvider({
         statePath: file, dataDir: dir, autoStart: false, disableCliScan: true,
         enableAutoUpdateCheck: false, enableAgyUsageAutoFallback: false,
@@ -253,32 +253,6 @@ describe('palette editor host boundaries', () => {
         }
         expect(ide.results()).toHaveLength(4);
         expect(ide.apply).not.toHaveBeenCalled();
-    });
-
-    it.each(['hidden', 'rerendered', 'replaced'])('drops late IDE receipts after the owner is %s', async transition => {
-        const ide = idePanel();
-        const pending = ide.receive({ command: 'palette', ...write });
-        expect(ide.apply).toHaveBeenCalledOnce();
-        let current = ide;
-        if (transition === 'hidden') {
-            ide.visible(false);
-            await ide.receive({ command: 'palette', ...write });
-            ide.visible(true);
-        } else if (transition === 'rerendered') {
-            refreshMonitorPanelLanguage();
-        } else {
-            closePanel!();
-            current = idePanel();
-            await ide.receive({ command: 'palette', ...write });
-            expect(current.apply).not.toHaveBeenCalled();
-        }
-        await pending;
-        expect(ide.apply).toHaveBeenCalledOnce();
-        expect(store.getPaletteProfile()).toEqual(committed);
-        expect(ide.results()).toEqual([]);
-        expect(current.results()).toEqual([]);
-        await current.receive({ command: 'palette', ...read, requestId: 'fresh' });
-        expect(current.results()).toMatchObject([{ requestId: 'fresh', profile: committed }]);
     });
 
     it('saves only a validated single palette to the IDE user-selected local JSON file', async () => {

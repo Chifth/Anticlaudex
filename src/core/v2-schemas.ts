@@ -91,7 +91,6 @@ export type ThemeMode = 'auto' | 'light' | 'dark' | 'paper' | 'ink';
 export type EffectiveThemeId = 'light' | 'dark' | 'paper' | 'ink' | 'hc-dark' | 'hc-light';
 export type AutoThemePair = 'light-dark' | 'paper-ink';
 export type CopyRegister = 'plain' | 'technical';
-export type LanguagePreference = 'auto' | 'zh' | 'en' | 'both';
 export type ToolPruningThreshold = 'off' | 32000 | 16000 | 8000 | 4000;
 export type CacheProviderModel = 'gemini_implicit_lru' | 'anthropic_ephemeral_1h' | 'anthropic_ephemeral_5m' | 'unreported';
 export type EmpiricalCacheBand = 'high' | 'moderate' | 'aging' | 'low_residual' | 'likely_cold' | 'unknown';

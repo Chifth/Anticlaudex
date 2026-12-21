@@ -61,6 +61,12 @@ export interface ClaudeCodeScanOptions {
     contextPctBasis?: 'compaction' | 'native';
     /** Allow disabling OS PID liveness check in deterministic unit tests. */
     checkProcessAlive?: boolean;
+    /** Opt-in live 5h/7d snapshot from the Anthropic usage API (see claude-usage-api.ts). */
+    liveUsageSnapshot?: {
+        fetchedAtMs: number;
+        fiveHourRaw: Record<string, unknown> | null;
+        weeklyRaw: Record<string, unknown> | null;
+    } | null;
 }
 
 interface ClaudeCallBuilder {
@@ -732,10 +738,23 @@ export class ClaudeCodeScanner {
 
         const bridge = this.readQuotaBridge(roots, options.quotaBridgeFile);
         const {
-            quotaCache: usageCache,
+            quotaCache: fileUsageCache,
             autoCompactWindows: configCompactWindows,
             featureDefaultCompactWindows,
         } = this.readClaudeConfigUsageCache(roots, options);
+        // The opt-in usage API snapshot and Claude Code's own `.claude.json` cache carry the
+        // same payload shape; whichever was fetched last wins.
+        const apiSnap = options.liveUsageSnapshot;
+        const usageCache: ClaudeUsageCacheSnapshot | null = apiSnap
+            && (apiSnap.fiveHourRaw || apiSnap.weeklyRaw)
+            && (!fileUsageCache || apiSnap.fetchedAtMs > fileUsageCache.fetchedAtMs)
+            ? {
+                fetchedAtMs: apiSnap.fetchedAtMs,
+                fiveHourRaw: apiSnap.fiveHourRaw,
+                weeklyRaw: apiSnap.weeklyRaw,
+                autoCompactWindows: fileUsageCache?.autoCompactWindows ?? {},
+            }
+            : fileUsageCache;
         const conversations: GMConversationData[] = [];
         const workspaceBySessionId: Record<string, string> = {};
         const lastActivityBySessionId: Record<string, number> = {};
@@ -793,7 +812,7 @@ export class ClaudeCodeScanner {
                     : 0;
                 const creditHint = b.cacheCreation1hTokens > 0 && b.cacheCreation5mTokens === 0
                     ? 'claude-cache-1h'
-                    : (b.cacheCreation5mTokens > 0 ? 'claude-cache-5m' : '');
+                    : (b.cacheCreation5mTokens > 0 && !b.cacheCreation1hTokens ? 'claude-cache-5m' : '');
                 const responseTokens = Math.max(0, b.outputTokens - b.thinkingTokens);
 
                 totalInput += b.inputTokens;
@@ -817,6 +836,10 @@ export class ClaudeCodeScanner {
                     responseTokens,
                     cacheReadTokens: b.cacheReadTokens,
                     cacheCreationTokens: b.cacheCreationTokens,
+                    ...(b.cacheCreation5mTokens > 0 || b.cacheCreation1hTokens > 0 ? {
+                        cacheCreation5mTokens: b.cacheCreation5mTokens,
+                        cacheCreation1hTokens: b.cacheCreation1hTokens,
+                    } : {}),
                     apiProvider: providerApiLabel('claude-code'),
                     streamingSeconds: (() => {
                         const blockSumMs = b.thinkingDurationMs + b.toolInputStreamMs;

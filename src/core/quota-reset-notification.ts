@@ -186,7 +186,6 @@ export function claimDailyQuotaResetNotification(params: ClaimDailyNotifyParams)
  */
 export function buildDailyQuotaResetNotificationMessage(
     candidates: readonly ResetNoticeCandidate[],
-    tBi: (en: string, zh: string) => string,
 ): string | null {
     if (candidates.length === 0) { return null; }
 
@@ -224,21 +223,15 @@ export function buildDailyQuotaResetNotificationMessage(
         const only = acctList[0];
         const shown = only.models.slice(0, 3).join(', ');
         const extra = only.models.length > 3 ? ` +${only.models.length - 3}` : '';
-        return tBi(
-            `✅ ${only.displayLabel}: ${shown}${extra} quota has reset. You can switch to this account now.`,
-            `✅ ${only.displayLabel}: ${shown}${extra} 配额已重置，可以切换到该账号了。`,
-        );
+        return `✅ ${only.displayLabel}: ${shown}${extra} quota has reset. You can switch to this account now.`;
     }
 
     if (acctList.length === 0 && extList.length === 1) {
         const only = extList[0];
         const wins = [...only.windows]
-            .map(w => (w === '7d' ? tBi('weekly (7d)', '每周 (7d)') : '5h'))
+            .map(w => (w === '7d' ? 'weekly (7d)' : '5h'))
             .join(' & ');
-        return tBi(
-            `✅ ${only.providerLabel}: ${wins} quota has reset.`,
-            `✅ ${only.providerLabel}: ${wins} 配额已重置。`,
-        );
+        return `✅ ${only.providerLabel}: ${wins} quota has reset.`;
     }
 
     const labels: string[] = [
@@ -247,8 +240,5 @@ export function buildDailyQuotaResetNotificationMessage(
     ];
     const shown = labels.slice(0, 3).join(', ');
     const extra = labels.length > 3 ? ` +${labels.length - 3}` : '';
-    return tBi(
-        `✅ Quota has reset for ${totalSources} accounts (${shown}${extra}). Open Account Panel for details.`,
-        `✅ ${totalSources} 个账号配额已重置（${shown}${extra}），可打开账号面板查看详情。`,
-    );
+    return `✅ Quota has reset for ${totalSources} accounts (${shown}${extra}). Open Account Panel for details.`;
 }

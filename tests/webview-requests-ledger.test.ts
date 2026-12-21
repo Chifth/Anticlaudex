@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { mountRequestsVirtualizer } from '../src/client/browser/requests-virtualizer';
 import {
     buildRequestPanels, buildRequestsChartSvg, buildRequestsExportCsv, buildRequestsTabContent,
@@ -8,7 +8,6 @@ import {
 } from '../src/webview-requests-tab';
 
 const language = getLanguage();
-afterEach(() => setLanguageInMemory(language));
 
 const now = new Date(2026, 9, 6, 12).getTime();
 const day = (offset: number) => new Date(2026, 9, 6 + offset).getTime();
@@ -27,15 +26,14 @@ const item = (index: number, extra: Partial<RequestLedgerRow> = {}): RequestLedg
 });
 
 describe('Request ledger projections', () => {
-    it.each(['en','zh'] as const)('labels incomplete estimates while preserving a measured zero in %s', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as Array<'en' | 'zh' | 'both'>)('labels incomplete estimates while preserving a measured zero in %s', lang => {
         const missing = item(1,{source:'history',tariff:null,costUsdWithCache:null});
         const zero = item(2,{costUsdWithCache:0});
         const panels = (rows: RequestLedgerRow[], copyRegister?: 'plain' | 'technical') =>
             buildRequestPanels(rows, rows, { copyRegister }).slotActivityKpis;
         expect(panels([zero])).toContain('>$0.00<');
         const plain = panels([zero, missing]);
-        const coverage = lang === 'zh' ? '按 1 次估算，另 1 次缺少计价依据' : '1 priced · 1 unpriced';
+        const coverage = '1 priced · 1 unpriced';
         expect(plain).toContain(`<strong data-req-kpi-spend>$0.00</strong> <small>${coverage}</small>`);
         const technical = panels([zero, missing], 'technical');
         expect(technical).toContain('<strong data-req-kpi-spend>$0.00+</strong>');
@@ -45,7 +43,7 @@ describe('Request ledger projections', () => {
         expect(panels([zero], 'technical')).toContain('>$0.00<');
         expect(panels([missing], 'technical')).not.toContain('$0.00');
         expect(panels([missing])).not.toContain('$0.00');
-        const unknown = lang === 'zh' ? '未知' : 'Unknown';
+        const unknown = 'Unknown';
         expect(panels([missing])).toContain(unknown);
         expect(renderRequestsVirtualRowsHtml([missing],{viewportWidthPx:320}).tbodyHtml).toContain(unknown);
         expect(buildRequestWaterfallDrawerHtml(missing)).toContain(unknown);
@@ -53,9 +51,8 @@ describe('Request ledger projections', () => {
 
     it('exposes one named model button per row and one ledger Tab stop at both widths', () => {
         const calls = [item(1, { model: '<Alpha>' }), item(2)];
-        for (const lang of ['en', 'zh'] as const) {
-            setLanguageInMemory(lang);
-            const label = lang === 'en' ? 'View request details' : '查看请求详情';
+        for (const lang of ['en'] as const) {
+            const label = 'View request details';
             for (const width of [360, 1200]) {
                 const { tbodyHtml } = renderRequestsVirtualRowsHtml(calls, { viewportWidthPx: width });
                 const rows = tbodyHtml.match(/<tr [^>]*>[\s\S]*?<\/tr>/g) ?? [];
@@ -82,20 +79,19 @@ describe('Request ledger projections', () => {
     });
 
     it('keeps the history source and only shows an attributed, projected project label', () => {
-        setLanguageInMemory('zh');
         const row = item(1, { source: 'history', workspace: '/raw/private-project', sessionTitle: 'private-title' });
         const render = (workspaceLabel: string, workspaceAttributed?: boolean) => renderRequestsVirtualRowsHtml([{
             ...row, display: { ...row.display!, workspaceLabel, workspaceAttributed },
         }]).tbodyHtml;
         for (const label of ['项目 <A>', '项目 #A1B2C3']) {
             const html = render(label, true);
-            expect(html).toMatch(/<td class="rq-time">.*<small>本机历史<\/small><\/td>/);
+            expect(html).toMatch(/<td class="rq-time">.*<small>Local history<\/small><\/td>/);
             expect(html).toContain(`<td class="rq-session"><span>Work &lt;1&gt;</span><small>${label === '项目 <A>' ? '项目 &lt;A&gt;' : label}</small>`);
             expect(html).not.toMatch(/private-|title=/);
         }
         for (const flag of [false, undefined]) {
             const html = render('private-unconfirmed', flag);
-            expect(html).toContain('<td class="rq-session"><span>Work &lt;1&gt;</span><small>本机历史</small>');
+            expect(html).toContain('<td class="rq-session"><span>Work &lt;1&gt;</span><small>Local history</small>');
             expect(html).not.toMatch(/private-/);
         }
         expect(renderRequestsVirtualRowsHtml([{ ...row, display: undefined }]).tbodyHtml).not.toMatch(/private-/);
@@ -147,7 +143,6 @@ describe('Request ledger projections', () => {
     });
 
     it('keeps safe host labels locally while keeping masked CSV, legacy rows and tool names private', () => {
-        setLanguageInMemory('en');
         const raw = item(1, {
             sessionTitle: 'Legacy title', sessionAlias: 'Alias from raw context', workspace: 'C:\\private',
             toolNames: ['read_file', 'private-tool'], sessionId: 'internal-id', branchId: 'private-branch',
@@ -194,14 +189,13 @@ describe('Request ledger projections', () => {
     });
 
     it('keeps request identity separate from turn numbers and discloses only measured data', () => {
-        setLanguageInMemory('zh');
         const r = item(2, { turnIndex: 54, contextTokensUsed: 32_780, contextDeltaTokens: -123, sessionId: 'hidden-cascade', status: 'failed', errorCode: 'RPC_ERROR' });
         const html = buildRequestWaterfallDrawerHtml(r, { privacyMasked: true });
         expect(html).toContain(`data-request-id="${r.id}" data-session-handle="${r.display!.sessionHandle}"`);
         expect(html).toContain('aria-controls="reqTokenDetail"');
         expect(html).toContain('RPC_ERROR');
-        expect(html).toContain('请求时上下文（估算）');
-        expect(html).toContain('上下文变化（估算）');
+        expect(html).toContain('Context at request (estimated)');
+        expect(html).toContain('Context change (estimated)');
         expect(html).toContain('≈' + (32_780).toLocaleString());
         expect(html).toContain('≈-123');
         expect(buildRequestWaterfallDrawerHtml({ ...r, contextTokensUsed: null })).not.toContain((32_780).toLocaleString());

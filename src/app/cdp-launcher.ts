@@ -944,7 +944,7 @@ function runLinuxUpdateDesktopDatabase(applicationsDir: string, opts: CdpLaunche
 export function inspectCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherStatus {
     const resolved = resolveCdpLauncherPaths(opts);
     const safeTerminalCommand = getSafeCdpLaunchCommand(resolved.platform);
-    const { noteEn, noteZh } = getCdpLauncherPlatformNotes(resolved.platform, resolved.launcherPath);
+    const { noteEn } = getCdpLauncherPlatformNotes(resolved.platform, resolved.launcherPath);
 
     let installed = false;
     let targetAppFound = false;
@@ -984,7 +984,6 @@ export function inspectCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherSt
         ...(resolved.targetAppPath ? { targetAppPath: resolved.targetAppPath } : {}),
         safeTerminalCommand,
         noteEn,
-        noteZh,
     };
 }
 
@@ -1045,7 +1044,6 @@ function buildLauncherFailureResult(
     effectiveOpts: CdpLauncherOptions,
     err: unknown,
     verbEn: string,
-    verbZh: string,
 ): CdpLauncherActionResult {
     const errorMsg = err instanceof Error ? err.message : String(err);
     const status = inspectCdpLauncher(
@@ -1055,7 +1053,6 @@ function buildLauncherFailureResult(
         ok: false,
         status,
         messageEn: `Failed to ${verbEn} persistent CDP launcher: ${errorMsg}`,
-        messageZh: `${verbZh}持久化 CDP 启动器失败：${errorMsg}`,
         error: errorMsg,
     };
 }
@@ -1096,7 +1093,7 @@ function managedLauncherPath(file: string, paths?: ResolvedCdpLauncherPaths): bo
 export function createCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherActionResult {
     const { effectiveOpts, resolved } = resolveEffectiveLauncherOpts(opts);
     if (!resolved.supported) {
-        return buildUnsupportedLauncherResult(inspectCdpLauncher(effectiveOpts), 'create', '创建');
+        return buildUnsupportedLauncherResult(inspectCdpLauncher(effectiveOpts), 'create');
     }
 
     try {
@@ -1143,7 +1140,6 @@ export function createCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
                 ok: true,
                 status,
                 messageEn: `Created persistent macOS launcher at "${status.launcherPath}". Click "Reveal in Finder" and drag "Antigravity (CDP).app" from Finder into your Dock — NEVER right-click the running Antigravity icon to choose "Keep in Dock" (that saves argless Antigravity.app).`,
-                messageZh: `已创建带 CDP 角标的 macOS 持久化启动器："${status.launcherPath}"。请点击「在访达中显示」并从访达拖入程序坞固定——切勿右键正在运行的 Antigravity 图标选「在程序坞中保留」（否则会保存无参原版）。`,
             };
         }
 
@@ -1290,16 +1286,13 @@ export function createCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
                 ? {
                     ...baseStatus,
                     noteEn: `${baseStatus.noteEn} ${trayConflict.warningEn}`,
-                    noteZh: `${baseStatus.noteZh}${trayConflict.warningZh}`,
                 }
                 : baseStatus;
             const baseMsgEn = `Created direct Windows CDP shortcuts (Desktop & Start Menu) pointing to Antigravity.exe --remote-debugging-port=0 at "${status.launcherPath}". Right-click "Antigravity (CDP)" to Pin to Taskbar (avoid pinning the running taskbar icon directly).`;
-            const baseMsgZh = `已创建直连 Antigravity.exe --remote-debugging-port=0 的 Windows 持久化快捷方式（桌面与开始菜单）："${status.launcherPath}"。可右键「Antigravity (CDP)」快捷方式直接「固定到任务栏」（无黑框闪烁；请勿右键运行中的任务栏图标固定）。`;
             return {
                 ok: true,
                 status,
                 messageEn: trayConflict.hasArglessConflict ? `${baseMsgEn} ${trayConflict.warningEn}` : baseMsgEn,
-                messageZh: trayConflict.hasArglessConflict ? `${baseMsgZh}${trayConflict.warningZh}` : baseMsgZh,
             };
         }
 
@@ -1337,7 +1330,6 @@ export function createCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
                 ok: true,
                 status,
                 messageEn: `Created persistent Linux CDP launcher at "${resolved.linuxDesktopEntryPath}" (wrapper: "${resolved.linuxWrapperPath}"). Pin "Antigravity (CDP)" from Show Apps / Application Launcher ("Pin to Dash" / "Add to Favorites") rather than pinning the running Dock window icon.`,
-                messageZh: `已创建 Linux 持久化 CDP 启动入口："${resolved.linuxDesktopEntryPath}"（脚本："${resolved.linuxWrapperPath}"）。请在「显示应用」菜单中搜索「Antigravity (CDP)」并「固定到停靠栏 / 添加到收藏夹」，切勿右键运行中的窗口图标固定。`,
             };
         }
 
@@ -1346,11 +1338,10 @@ export function createCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
             ok: false,
             status,
             messageEn: 'Failed to resolve persistent launcher paths.',
-            messageZh: '无法解析持久化启动器路径。',
             error: 'Unresolved launcher paths',
         };
     } catch (err) {
-        return buildLauncherFailureResult(resolved, effectiveOpts, err, 'create', '创建');
+        return buildLauncherFailureResult(resolved, effectiveOpts, err, 'create');
     }
 }
 
@@ -1505,13 +1496,11 @@ async function launchRevealProcessAndWait(
 function buildUnsupportedLauncherResult(
     status: CdpLauncherStatus,
     actionEn: string,
-    actionZh: string,
 ): CdpLauncherActionResult {
     return {
         ok: false,
         status,
         messageEn: `Persistent CDP launcher is not supported on ${status.platform}.`,
-        messageZh: `当前平台 ${status.platform} 不支持${actionZh}持久化 CDP 启动器。`,
         error: `Unsupported platform: ${status.platform}`,
     };
 }
@@ -1524,7 +1513,7 @@ function resolveRevealTargetAndOutcome(
         resolved.winDesktopDir ? { ...opts, desktopDir: resolved.winDesktopDir } : opts,
     );
     if (!status.supported) {
-        return { status, resolved, earlyError: buildUnsupportedLauncherResult(status, 'reveal', '定位') };
+        return { status, resolved, earlyError: buildUnsupportedLauncherResult(status, 'reveal') };
     }
     if (!status.installed) {
         return {
@@ -1534,7 +1523,6 @@ function resolveRevealTargetAndOutcome(
                 ok: false,
                 status,
                 messageEn: 'Persistent CDP launcher has not been created yet. Click "Create Persistent Launcher" first.',
-                messageZh: '尚未创建持久化 CDP 启动器，请先点击「一键生成持久化启动器」。',
                 error: 'Launcher not created yet',
             },
         };
@@ -1548,7 +1536,6 @@ function buildRevealSuccessResult(status: CdpLauncherStatus, target: string): Cd
             ok: true,
             status,
             messageEn: `Revealed "${target}" in Finder. Drag "Antigravity (CDP).app" from Finder into your Dock — NEVER right-click the running Antigravity icon to choose "Keep in Dock".`,
-            messageZh: `已在访达中定位「${target}」。请直接从访达拖入程序坞固定——切勿右键运行中的图标选「在程序坞中保留」。`,
         };
     }
     if (status.platform === 'win32') {
@@ -1556,14 +1543,12 @@ function buildRevealSuccessResult(status: CdpLauncherStatus, target: string): Cd
             ok: true,
             status,
             messageEn: `Opened Explorer at "${target}". Launch "Antigravity (CDP)" (or right-click it -> Pin to taskbar) to keep CDP enabled.`,
-            messageZh: `已在资源管理器中定位「${target}」。请从该「Antigravity (CDP)」快捷方式启动（或右键「固定到任务栏」）。`,
         };
     }
     return {
         ok: true,
         status,
         messageEn: `Opened launcher folder "${target}". Launch or pin "Antigravity (CDP)" from Show Apps / Application Launcher (not the running Dock icon).`,
-        messageZh: `已打开启动器目录「${target}」。请从「显示应用」菜单启动或固定「Antigravity (CDP)」（勿右键运行中的窗口图标固定）。`,
     };
 }
 
@@ -1573,7 +1558,6 @@ function buildRevealFailureResult(status: CdpLauncherStatus, err: unknown): CdpL
         ok: false,
         status,
         messageEn: `Failed to reveal persistent CDP launcher: ${errorMsg}`,
-        messageZh: `无法打开持久化 CDP 启动器位置：${errorMsg}`,
         error: errorMsg,
     };
 }
@@ -1632,7 +1616,7 @@ export async function revealCdpLauncherAsync(opts: CdpLauncherOptions = {}): Pro
             return buildRevealSuccessResult(status, folderPath);
         }
 
-        return buildUnsupportedLauncherResult(status, 'reveal', '定位');
+        return buildUnsupportedLauncherResult(status, 'reveal');
     } catch (err) {
         return buildRevealFailureResult(status, err);
     }
@@ -1706,7 +1690,7 @@ export function revealCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
             return buildRevealSuccessResult(status, folderPath);
         }
 
-        return buildUnsupportedLauncherResult(status, 'reveal', '定位');
+        return buildUnsupportedLauncherResult(status, 'reveal');
     } catch (err) {
         return buildRevealFailureResult(status, err);
     }
@@ -1715,7 +1699,7 @@ export function revealCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
 export function removeCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherActionResult & { removed?: boolean } {
     const { effectiveOpts, resolved } = resolveEffectiveLauncherOpts(opts);
     if (!resolved.supported) {
-        return buildUnsupportedLauncherResult(inspectCdpLauncher(effectiveOpts), 'remove', '移除');
+        return buildUnsupportedLauncherResult(inspectCdpLauncher(effectiveOpts), 'remove');
     }
 
     try {
@@ -1764,21 +1748,16 @@ export function removeCdpLauncher(opts: CdpLauncherOptions = {}): CdpLauncherAct
         const linuxUnpinEn = resolved.platform === 'linux' && removedAny
             ? ' If you pinned "Antigravity (CDP)" to your Dock, Dash, or Favorites, please unpin that dock icon manually.'
             : '';
-        const linuxUnpinZh = resolved.platform === 'linux' && removedAny
-            ? '如已将「Antigravity (CDP)」固定到停靠栏或收藏夹，请手动右键取消固定。'
-            : '';
+        const messageEn = removedAny
+            ? `Removed persistent CDP launcher (${resolved.launcherPath}).${linuxUnpinEn}`
+            : `Persistent CDP launcher was not installed (${resolved.launcherPath}).`;
         return {
             ok: true,
             status,
             removed: removedAny,
-            messageEn: removedAny
-                ? `Removed persistent CDP launcher (${resolved.launcherPath}).${linuxUnpinEn}`
-                : `Persistent CDP launcher was not installed (${resolved.launcherPath}).`,
-            messageZh: removedAny
-                ? `已移除持久化 CDP 启动器（${resolved.launcherPath}）。${linuxUnpinZh}`
-                : `未检测到已安装的持久化 CDP 启动器（${resolved.launcherPath}）。`,
+            messageEn,
         };
     } catch (err) {
-        return buildLauncherFailureResult(resolved, effectiveOpts, err, 'remove', '移除');
+        return buildLauncherFailureResult(resolved, effectiveOpts, err, 'remove');
     }
 }

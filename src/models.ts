@@ -34,12 +34,14 @@ function ownValue<T>(table: Record<string, T>, key: string): T | undefined {
     return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+import { parseModelEffort, type ModelEffortFamily } from './core/model-effort';
+
 // Optional effort must be separated or enclosed in a complete pair of parentheses
 // (including bilingual localized picker forms like "Gemini 4 Neon (Extra High / 超高)").
-const FOUR_EFFORT_GEMINI_4_NAME_PATTERN = /^gemini[\s_-]+4[\s_-]+(hydrogen|neon)(?:[\s_-]+(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高)|[\s_-]*\(\s*(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高)(?:\s*\/\s*(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高))?\s*\))?$/i;
+const FOUR_EFFORT_GEMINI_4_NAME_PATTERN = /^gemini[\s_-]+(?:4[\s_-]+(hydrogen|neon)|(helium))(?:[\s_-]+(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高)|[\s_-]*\(\s*(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高)(?:\s*\/\s*(low|medium|high|xhigh|extra(?:[\s_-]+high)?|低|中|高|超高|极高))?\s*\))?$/i;
 const GEMINI_4_NAME_PATTERN = /^gemini[\s_-]+4[\s_-]+(carbon|argon)(?:[\s_-]+(low|medium|high|低|中|高)|[\s_-]*\(\s*(low|medium|high|低|中|高)(?:\s*\/\s*(low|medium|high|低|中|高))?\s*\))?$/i;
-const GEMINI_4_FAMILY_PATTERN = /^gemini[\s_-]+4[\s_-]+(?:neon|hydrogen|carbon|argon)$/i;
-const ORCHESTRATOR_WORKER_NAME_PATTERN = /^(?:gemini[-_ ]flash[-_ ]worker[-_ ]agy|gemini flash \(orchestrator worker\)|gemini 4 hydrogen \(orchestrator\))$/i;
+const GEMINI_4_FAMILY_PATTERN = /^gemini[\s_-]+(?:4[\s_-]+(?:neon|hydrogen|carbon|argon)|helium)$/i;
+const ORCHESTRATOR_WORKER_NAME_PATTERN = /^(?:gemini[-_ ]flash[-_ ]worker[-_ ]agy|gemini flash \(orchestrator worker\)|gemini (?:4 hydrogen|helium) \(orchestrator\))$/i;
 
 /** Named coordinators have their own identities, separate from Gemini effort tiers. */
 function resolveOrchestratorAlias(value: string): string | undefined {
@@ -68,6 +70,12 @@ MODEL_PLACEHOLDER_M537\t511000
 MODEL_PLACEHOLDER_M667\t511000
 MODEL_PLACEHOLDER_M681\t511000
 MODEL_PLACEHOLDER_M669\t511000
+MODEL_PLACEHOLDER_M556\t511000
+MODEL_PLACEHOLDER_M557\t511000
+MODEL_PLACEHOLDER_M558\t511000
+MODEL_PLACEHOLDER_M559\t511000
+MODEL_PLACEHOLDER_M561\t511000
+MODEL_PLACEHOLDER_M562\t511000
 MODEL_PLACEHOLDER_M525\t511000
 MODEL_PLACEHOLDER_M526\t511000
 MODEL_PLACEHOLDER_M527\t511000
@@ -141,6 +149,12 @@ gemini-4-neon-high\tMODEL_PLACEHOLDER_M532
 gemini-4-neon-medium\tMODEL_PLACEHOLDER_M533
 gemini-4-neon-low\tMODEL_PLACEHOLDER_M534
 gemini-4-neon-xhigh\tMODEL_PLACEHOLDER_M535
+gemini-helium-high\tMODEL_PLACEHOLDER_M556
+gemini-helium-medium\tMODEL_PLACEHOLDER_M557
+gemini-helium-low\tMODEL_PLACEHOLDER_M558
+gemini-helium-xhigh\tMODEL_PLACEHOLDER_M559
+gemini-helium-tiered-high\tMODEL_PLACEHOLDER_M561
+gemini-helium-tiered-xhigh\tMODEL_PLACEHOLDER_M562
 gemini-4-hydrogen-high\tMODEL_PLACEHOLDER_M525
 gemini-4-hydrogen-medium\tMODEL_PLACEHOLDER_M526
 gemini-4-hydrogen-low\tMODEL_PLACEHOLDER_M527
@@ -209,6 +223,12 @@ MODEL_PLACEHOLDER_M532\tgemini\tGemini 4 Neon (High)
 MODEL_PLACEHOLDER_M533\tgemini\tGemini 4 Neon (Medium)
 MODEL_PLACEHOLDER_M534\tgemini\tGemini 4 Neon (Low)
 MODEL_PLACEHOLDER_M535\tgemini\tGemini 4 Neon (XHigh)
+MODEL_PLACEHOLDER_M556\tgemini\tGemini Helium (High)
+MODEL_PLACEHOLDER_M557\tgemini\tGemini Helium (Medium)
+MODEL_PLACEHOLDER_M558\tgemini\tGemini Helium (Low)
+MODEL_PLACEHOLDER_M559\tgemini\tGemini Helium (XHigh)
+MODEL_PLACEHOLDER_M561\tgemini\tGemini Helium (Tiered High)
+MODEL_PLACEHOLDER_M562\tgemini\tGemini Helium (Tiered XHigh)
 MODEL_PLACEHOLDER_M525\tgemini\tGemini 4 Hydrogen (High)
 MODEL_PLACEHOLDER_M526\tgemini\tGemini 4 Hydrogen (Medium)
 MODEL_PLACEHOLDER_M527\tgemini\tGemini 4 Hydrogen (Low)
@@ -303,7 +323,7 @@ const RETIRED_PLACEHOLDER_IDS = new Set<string>([
 // ─── Public API ──────────────────────────────────────────────────────────────
 
 /**
- * 启发式智能未知大模型家族推导预测
+ * Heuristic inference for unknown model families
  * Predict cpLimit, cpThreshold, and maxTokens based on model keywords.
  * Prevents unknown future models from blindly inheriting a generic 160K fallback.
  */
@@ -314,7 +334,7 @@ const mkLimitSpec = (cpLimit: number, cpThreshold: number, maxTokens: number, su
     supportsThinking,
 });
 
-const PLACEHOLDER_GUESS_GROUPS = `512000\t50000\t1048576\t1\tm532,m533,m534,m535,m537,m667,m681,m669,m525,m526,m527,m528,m530,m531,m427,m437,m438,m417,m418,m419
+const PLACEHOLDER_GUESS_GROUPS = `512000\t50000\t1048576\t1\tm532,m533,m534,m535,m556,m557,m558,m559,m561,m562,m537,m667,m681,m669,m525,m526,m527,m528,m530,m531,m427,m437,m438,m417,m418,m419
 0\t0\t1048576\t1\tm578
 256000\t50000\t1048576\t1\tm318,m319,m320
 256000\t50000\t1000000\t1\tm400,m401,m402,m403,m404,m405
@@ -359,7 +379,7 @@ export function guessContextLimitSpec(modelId: string): { cpLimit: number; cpThr
     const fourEffortGemini = normalizedGeminiName.match(FOUR_EFFORT_GEMINI_4_NAME_PATTERN);
     if (coordinator
         || ORCHESTRATOR_WORKER_NAME_PATTERN.test(normalizedGeminiName)
-        || /^gemini[-_ ]4[-_ ]hydrogen[-_ ]tiered[-_ ](?:high|xhigh)$/.test(normalizedGeminiName)
+        || /^gemini[-_ ](?:4[-_ ]hydrogen|helium)[-_ ]tiered[-_ ](?:high|xhigh)$/.test(normalizedGeminiName)
         || fourEffortGemini || GEMINI_4_NAME_PATTERN.test(normalizedGeminiName)) {
         return mkLimitSpec(512000, 50000, 1048576);
     }
@@ -434,12 +454,14 @@ export function getContextLimit(
 
 const liveCheckpointerOverrideIds = new Set<string>();
 const liveCatalogSyncedIds = new Set<string>();
+const pickerSkus = new Map<string, string>();
 
 /** Clear live checkpointer/catalog sync provenance on backend reconnect or account switch. */
 export function clearLiveModelSyncProvenance(): void {
     invalidateIdePollIdentity();
     liveCheckpointerOverrideIds.clear();
     liveCatalogSyncedIds.clear();
+    pickerSkus.clear();
 }
 
 /**
@@ -469,7 +491,8 @@ export function applyModelCatalogSync(
     const syncOptions: ModelCatalogSyncOptions = {
         resolveKnownModelId: resolveModelId,
         getExistingSpec: (resolvedId) => ownValue(activeModelSpecs, resolvedId) ?? ownValue(CATALOG_ONLY_MODEL_SPECS, resolvedId),
-        isInLivePicker: options?.isInLivePicker,
+        isInLivePicker: options?.isInLivePicker ?? (id => pickerSkus.has(id)),
+        getPickerSku: id => pickerSkus.get(id),
     };
     const result = parseAvailableModelsSyncPayload(resp, syncOptions);
 
@@ -557,25 +580,24 @@ export function getModelDisplayName(model: string): string {
 }
 
 const FOUR_EFFORT_PICKER_LABELS: Record<string, readonly [string, string]> = {
-    Low: ['Low', '低'],
-    Medium: ['Medium', '中'],
-    High: ['High', '高'],
-    XHigh: ['Extra High', '超高'],
-    Extra: ['Extra High', '超高'],
-    'Extra High': ['Extra High', '超高'],
-    'Tiered High': ['Tiered High', '分级高'],
-    'Tiered XHigh': ['Tiered Extra High', '分级超高'],
-    'Tiered Extra High': ['Tiered Extra High', '分级超高'],
+    Low: ['Low', 'Low'],
+    Medium: ['Medium', 'Medium'],
+    High: ['High', 'High'],
+    XHigh: ['Extra High', 'Extra High'],
+    Extra: ['Extra High', 'Extra High'],
+    'Extra High': ['Extra High', 'Extra High'],
+    'Tiered High': ['Tiered High', 'Tiered High'],
+    'Tiered XHigh': ['Tiered Extra High', 'Tiered Extra High'],
+    'Tiered Extra High': ['Tiered Extra High', 'Tiered Extra High'],
 };
 
 /** Localize explicit picker effort suffixes for known model IDs without changing stored API labels. */
 export function localizePickerEffortLabel(modelId: string, label: string, language: Language): string {
     if (!Object.hasOwn(activeModelSpecs, modelId) && !Object.hasOwn(CATALOG_ONLY_MODEL_SPECS, modelId)) { return label; }
-    const match = label.match(/^(Gemini 4 (?:Neon|Hydrogen|Carbon|Argon)) \((Low|Medium|High|XHigh|Extra(?: High)?|Tiered (?:High|XHigh|Extra High))\)(\s+\(M\d+\))?$/);
+    const match = label.match(/^(Gemini (?:4 (?:Neon|Hydrogen|Carbon|Argon)|Helium)) \((Low|Medium|High|XHigh|Extra(?: High)?|Tiered (?:High|XHigh|Extra High))\)(\s+\(M\d+\))?$/);
     if (!match) { return label; }
-    const [en, zh] = FOUR_EFFORT_PICKER_LABELS[match[2]];
-    const effort = language === 'en' ? en : language === 'zh' ? zh : `${en} / ${zh}`;
-    return `${match[1]} (${effort})${match[3] || ''}`;
+    const [en] = FOUR_EFFORT_PICKER_LABELS[match[2]];
+    return `${match[1]} (${en})${match[3] || ''}`;
 }
 
 /** Backward-compatible alias for localizePickerEffortLabel. */
@@ -682,8 +704,12 @@ export const resolveModelId = memoizeCatalogLookup((modelOrDisplay: string): str
     // Gemini 4 effort is part of its identity. A shared family responseModel must
     // remain unassigned: guessing a tier would merge distinct effort telemetry.
     const geminiName = clean.replace(/（/g, '(').replace(/）/g, ')');
-    const gemini4 = geminiName.match(FOUR_EFFORT_GEMINI_4_NAME_PATTERN) || geminiName.match(GEMINI_4_NAME_PATTERN);
-    if (gemini4 && (gemini4[2] || gemini4[3])) {
+    const fourMatch = geminiName.match(FOUR_EFFORT_GEMINI_4_NAME_PATTERN);
+    const gemini4 = fourMatch || geminiName.match(GEMINI_4_NAME_PATTERN);
+    const gFamily = fourMatch ? (fourMatch[1] || fourMatch[2]).toLowerCase() : (gemini4 ? gemini4[1].toLowerCase() : '');
+    const gRawTier = fourMatch ? (fourMatch[3] || fourMatch[4]) : (gemini4 ? (gemini4[2] || gemini4[3]) : '');
+    const gSecondTier = fourMatch ? fourMatch[5] : (gemini4 ? gemini4[4] : undefined);
+    if (gemini4 && gRawTier) {
         const canonicalTier = (raw: string): 'low' | 'medium' | 'high' | 'xhigh' => {
             const t = raw.toLowerCase();
             if (t === 'low' || t === '低') { return 'low'; }
@@ -691,22 +717,28 @@ export const resolveModelId = memoizeCatalogLookup((modelOrDisplay: string): str
             if (t === 'high' || t === '高') { return 'high'; }
             return 'xhigh';
         };
-        const tier = canonicalTier(gemini4[2] || gemini4[3]);
+        const tier = canonicalTier(gRawTier);
         // Reject contradictory bilingual labels such as "(High / 低)".
-        if (!gemini4[4] || canonicalTier(gemini4[4]) === tier) {
-            if (gemini4[1].toLowerCase() === 'neon') {
+        if (!gSecondTier || canonicalTier(gSecondTier) === tier) {
+            if (gFamily === 'neon') {
                 if (tier === 'low') { return 'MODEL_PLACEHOLDER_M534'; }
                 if (tier === 'medium') { return 'MODEL_PLACEHOLDER_M533'; }
                 if (tier === 'high') { return 'MODEL_PLACEHOLDER_M532'; }
                 return 'MODEL_PLACEHOLDER_M535';
             }
-            if (gemini4[1].toLowerCase() === 'hydrogen') {
+            if (gFamily === 'helium') {
+                if (tier === 'low') { return 'MODEL_PLACEHOLDER_M558'; }
+                if (tier === 'medium') { return 'MODEL_PLACEHOLDER_M557'; }
+                if (tier === 'high') { return 'MODEL_PLACEHOLDER_M556'; }
+                return 'MODEL_PLACEHOLDER_M559';
+            }
+            if (gFamily === 'hydrogen') {
                 if (tier === 'low') { return 'MODEL_PLACEHOLDER_M527'; }
                 if (tier === 'medium') { return 'MODEL_PLACEHOLDER_M526'; }
                 if (tier === 'high') { return 'MODEL_PLACEHOLDER_M525'; }
                 return 'MODEL_PLACEHOLDER_M528';
             }
-            if (gemini4[1].toLowerCase() === 'carbon') {
+            if (gFamily === 'carbon') {
                 return tier === 'high' ? 'MODEL_PLACEHOLDER_M427'
                     : tier === 'medium' ? 'MODEL_PLACEHOLDER_M437'
                     : 'MODEL_PLACEHOLDER_M438';
@@ -1002,10 +1034,15 @@ export function updateModelDisplayNames(
     // regardless: they live in STATIC_MODEL_NAME_FALLBACKS, which this never touches.
     if (opts.authoritative) {
         modelDisplayNames = {};
+        pickerSkus.clear();
     }
     for (const c of configs) {
         if (c.model && c.label) {
             modelDisplayNames[c.model] = c.label;
+            const sku = c.modelId?.trim();
+            if (opts.authoritative && sku && !/^MODEL_/i.test(sku)) {
+                pickerSkus.set(c.model, sku);
+            }
         }
     }
 }
@@ -1090,6 +1127,12 @@ MODEL_PLACEHOLDER_M532\tgemini-4-neon-high\tGemini 4 Neon (High)\tG\t1048576\t26
 MODEL_PLACEHOLDER_M533\tgemini-4-neon-medium\tGemini 4 Neon (Medium)\tG\t1048576\t262144\t0\t1\t512000\t50000\t2\t
 MODEL_PLACEHOLDER_M534\tgemini-4-neon-low\tGemini 4 Neon (Low)\tG\t1048576\t262144\t0\t1\t512000\t50000\t1\t
 MODEL_PLACEHOLDER_M535\tgemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\tG\t1048576\t262144\t0\t1\t512000\t50000\t100\t
+MODEL_PLACEHOLDER_M556\tgemini-helium-high\tGemini Helium (High)\tG\t1048576\t262144\t0\t1\t512000\t50000\t3\t
+MODEL_PLACEHOLDER_M557\tgemini-helium-medium\tGemini Helium (Medium)\tG\t1048576\t262144\t0\t1\t512000\t50000\t2\t
+MODEL_PLACEHOLDER_M558\tgemini-helium-low\tGemini Helium (Low)\tG\t1048576\t262144\t0\t1\t512000\t50000\t1\t
+MODEL_PLACEHOLDER_M559\tgemini-helium-xhigh\tGemini Helium (XHigh)\tG\t1048576\t262144\t0\t1\t512000\t50000\t100\t
+MODEL_PLACEHOLDER_M561\tgemini-helium-tiered-high\tGemini Helium (Tiered High)\tG\t1048576\t262144\t0\t1\t512000\t50000\t3\t
+MODEL_PLACEHOLDER_M562\tgemini-helium-tiered-xhigh\tGemini Helium (Tiered XHigh)\tG\t1048576\t262144\t0\t1\t512000\t50000\t100\t
 MODEL_PLACEHOLDER_M525\tgemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\tG\t1048576\t262144\t0\t1\t512000\t50000\t3\t
 MODEL_PLACEHOLDER_M526\tgemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\tG\t1048576\t262144\t0\t1\t512000\t50000\t2\t
 MODEL_PLACEHOLDER_M527\tgemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\tG\t1048576\t262144\t0\t1\t512000\t50000\t1\t
@@ -1196,7 +1239,21 @@ export function updateModelSpec(placeholderId: string, spec: Partial<ModelSpec>)
     }
 }
 
-const MODEL_SPECS_ORDER_RAW = `MODEL_PLACEHOLDER_M537\nMODEL_PLACEHOLDER_M667\nMODEL_PLACEHOLDER_M681\nMODEL_PLACEHOLDER_M669\nMODEL_PLACEHOLDER_M535\nMODEL_PLACEHOLDER_M532\nMODEL_PLACEHOLDER_M533\nMODEL_PLACEHOLDER_M534\nMODEL_PLACEHOLDER_M528\nMODEL_PLACEHOLDER_M525\nMODEL_PLACEHOLDER_M526\nMODEL_PLACEHOLDER_M527\nMODEL_PLACEHOLDER_M531\nMODEL_PLACEHOLDER_M530\nMODEL_PLACEHOLDER_M578\nMODEL_PLACEHOLDER_M427\nMODEL_PLACEHOLDER_M437\nMODEL_PLACEHOLDER_M438\nMODEL_PLACEHOLDER_M417\nMODEL_PLACEHOLDER_M418\nMODEL_PLACEHOLDER_M419\nMODEL_PLACEHOLDER_M318\nMODEL_PLACEHOLDER_M319\nMODEL_PLACEHOLDER_M320\nMODEL_PLACEHOLDER_M322\nMODEL_PLACEHOLDER_M298\nMODEL_PLACEHOLDER_M299\nMODEL_PLACEHOLDER_M300\nMODEL_PLACEHOLDER_M71\nMODEL_PLACEHOLDER_M72\nMODEL_PLACEHOLDER_M73\nMODEL_PLACEHOLDER_M84\nMODEL_PLACEHOLDER_M20\nMODEL_PLACEHOLDER_M187\nMODEL_PLACEHOLDER_M198\nMODEL_PLACEHOLDER_M50\nMODEL_PLACEHOLDER_M18\nMODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING\nMODEL_GOOGLE_GEMINI_2_5_FLASH\nMODEL_GOOGLE_GEMINI_2_5_FLASH_LITE\nMODEL_PLACEHOLDER_M19\nMODEL_PLACEHOLDER_M28\nMODEL_UNSPECIFIED\nMODEL_PLACEHOLDER_M16\nMODEL_PLACEHOLDER_M36\nMODEL_PLACEHOLDER_M400\nMODEL_PLACEHOLDER_M401\nMODEL_PLACEHOLDER_M402\nMODEL_PLACEHOLDER_M403\nMODEL_PLACEHOLDER_M404\nMODEL_PLACEHOLDER_M405\nMODEL_PLACEHOLDER_M35\nMODEL_PLACEHOLDER_M26\nMODEL_OPENAI_GPT_OSS_120B_MEDIUM\nMODEL_PLACEHOLDER_M470\nMODEL_PLACEHOLDER_M21`;
+/** A concrete catalog/picker tier. A response family alone cannot select an effort. */
+export function getModelEffortFamily(identity: string): ModelEffortFamily | undefined {
+    const resolved = resolveModelId(identity) || identity.trim();
+    const spec = getCatalogModelSpec(resolved);
+    if (spec?.modelId) {
+        const parsed = parseModelEffort(spec.modelId);
+        if (parsed) { return parsed; }
+    }
+    if (spec?.displayName) {
+        return parseModelEffort(spec.displayName);
+    }
+    return undefined;
+}
+
+const MODEL_SPECS_ORDER_RAW = `MODEL_PLACEHOLDER_M537\nMODEL_PLACEHOLDER_M667\nMODEL_PLACEHOLDER_M681\nMODEL_PLACEHOLDER_M669\nMODEL_PLACEHOLDER_M535\nMODEL_PLACEHOLDER_M532\nMODEL_PLACEHOLDER_M533\nMODEL_PLACEHOLDER_M534\nMODEL_PLACEHOLDER_M559\nMODEL_PLACEHOLDER_M556\nMODEL_PLACEHOLDER_M557\nMODEL_PLACEHOLDER_M558\nMODEL_PLACEHOLDER_M562\nMODEL_PLACEHOLDER_M561\nMODEL_PLACEHOLDER_M528\nMODEL_PLACEHOLDER_M525\nMODEL_PLACEHOLDER_M526\nMODEL_PLACEHOLDER_M527\nMODEL_PLACEHOLDER_M531\nMODEL_PLACEHOLDER_M530\nMODEL_PLACEHOLDER_M578\nMODEL_PLACEHOLDER_M427\nMODEL_PLACEHOLDER_M437\nMODEL_PLACEHOLDER_M438\nMODEL_PLACEHOLDER_M417\nMODEL_PLACEHOLDER_M418\nMODEL_PLACEHOLDER_M419\nMODEL_PLACEHOLDER_M318\nMODEL_PLACEHOLDER_M319\nMODEL_PLACEHOLDER_M320\nMODEL_PLACEHOLDER_M322\nMODEL_PLACEHOLDER_M298\nMODEL_PLACEHOLDER_M299\nMODEL_PLACEHOLDER_M300\nMODEL_PLACEHOLDER_M71\nMODEL_PLACEHOLDER_M72\nMODEL_PLACEHOLDER_M73\nMODEL_PLACEHOLDER_M84\nMODEL_PLACEHOLDER_M20\nMODEL_PLACEHOLDER_M187\nMODEL_PLACEHOLDER_M198\nMODEL_PLACEHOLDER_M50\nMODEL_PLACEHOLDER_M18\nMODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING\nMODEL_GOOGLE_GEMINI_2_5_FLASH\nMODEL_GOOGLE_GEMINI_2_5_FLASH_LITE\nMODEL_PLACEHOLDER_M19\nMODEL_PLACEHOLDER_M28\nMODEL_UNSPECIFIED\nMODEL_PLACEHOLDER_M16\nMODEL_PLACEHOLDER_M36\nMODEL_PLACEHOLDER_M400\nMODEL_PLACEHOLDER_M401\nMODEL_PLACEHOLDER_M402\nMODEL_PLACEHOLDER_M403\nMODEL_PLACEHOLDER_M404\nMODEL_PLACEHOLDER_M405\nMODEL_PLACEHOLDER_M35\nMODEL_PLACEHOLDER_M26\nMODEL_OPENAI_GPT_OSS_120B_MEDIUM\nMODEL_PLACEHOLDER_M470\nMODEL_PLACEHOLDER_M21`;
 
 export function getModelSpecs(): ModelSpec[] {
     const order = MODEL_SPECS_ORDER_RAW.split('\n');
@@ -1486,22 +1543,21 @@ export function getModelThinkingEffortLabel(model: string, language: Language = 
     const catalogId = (spec?.modelId || resolved).toLowerCase();
     const match = ORCHESTRATOR_EFFORT_SUFFIX.exec(catalogId);
     const labels: Record<string, readonly [string, string]> = {
-        low: ['Low', '低'],
-        medium: ['Medium', '中'],
-        high: ['High', '高'],
-        xhigh: ['Extra High', '超高'],
-        max: ['Max', '最高'],
+        low: ['Low', 'Low'],
+        medium: ['Medium', 'Medium'],
+        high: ['High', 'High'],
+        xhigh: ['Extra High', 'Extra High'],
+        max: ['Max', 'Max'],
     };
-    const pick = (en: string, zh: string): string => (language === 'zh' ? zh : language === 'both' ? `${en} / ${zh}` : en);
     if (match) {
         const pair = labels[match[1].toLowerCase()];
-        if (pair) { return pick(pair[0], pair[1]); }
+        if (pair) { return pair[0]; }
     }
-    if (spec?.thinkingLevel === 100) { return pick('Extra High', '超高'); }
-    if (spec?.thinkingLevel === 3) { return pick('High', '高'); }
-    if (spec?.thinkingLevel === 2) { return pick('Medium', '中'); }
-    if (spec?.thinkingLevel === 1) { return pick('Low', '低'); }
-    if (spec?.supportsAdaptiveThinking) { return pick('Adaptive', '自适应'); }
-    if (spec?.supportsThinking) { return pick('Thinking', '思考'); }
+    if (spec?.thinkingLevel === 100) { return 'Extra High'; }
+    if (spec?.thinkingLevel === 3) { return 'High'; }
+    if (spec?.thinkingLevel === 2) { return 'Medium'; }
+    if (spec?.thinkingLevel === 1) { return 'Low'; }
+    if (spec?.supportsAdaptiveThinking) { return 'Adaptive'; }
+    if (spec?.supportsThinking) { return 'Thinking'; }
     return '';
 }

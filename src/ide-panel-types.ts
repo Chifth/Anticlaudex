@@ -35,6 +35,8 @@ import type {
     MultiProviderSnapshot,
     ProviderCacheSizes,
 } from './providers/types';
+import type { RoadmapSnapshot } from './providers/plan-orchestrator';
+import type { CliDetectionResult } from './providers/plan-cli-runner';
 import { DEFAULT_APP_SETTINGS } from './durable-state';
 import { getRuntimeVersion } from './core/version';
 
@@ -127,6 +129,10 @@ export interface PanelPayload {
     providerCacheSizes?: ProviderCacheSizes | null;
     antigravityPoolContexts?: AntigravityPoolContexts | null;
     agentActivityState?: AgentActivityStateMap | null;
+    /** Cross-AI Roadmap & Plan Orchestrator snapshot (`.agents/plans/`). */
+    roadmapPlans?: RoadmapSnapshot | null;
+    /** Phase 2 CLI tool detection snapshot (read-only). */
+    planCliStatuses?: CliDetectionResult[] | null;
     /** v2.1 Plain-first vs Developer technical terminology register. */
     copyRegister?: 'plain' | 'technical';
     /** v2.1 Primary theme mode ('auto' | 'paper' | 'ink' | 'light' | 'dark'). */
@@ -202,7 +208,6 @@ export interface IdePanelHostBridge {
     applyIdeReleaseUpdate?(): Promise<IdeReleaseApplyResult>;
     getLastUpdateStatusView(): UpdateStatusView | null;
     flushDurableState(): Promise<DurableStateCommitReceipt>;
-    markDisplayLanguageModified(): void;
     pinQuotaCapBaseline?(pool: string, window: '5h' | '7d', impliedCapUsd?: number): Promise<{ ok: boolean; error?: string }>;
     unpinQuotaCapBaseline?(pool: string, window: '5h' | '7d'): Promise<{ ok: boolean; error?: string }>;
     calibrateAgyUsage?(): Promise<CalibrateAgyUsageActionPayload>;
@@ -253,7 +258,6 @@ const DEFAULT_HOST_BRIDGE: IdePanelHostBridge = {
     }),
     getLastUpdateStatusView: () => null,
     flushDurableState: async () => makeFallbackCommittedReceipt(),
-    markDisplayLanguageModified: () => {},
 };
 
 let registeredHostBridge: IdePanelHostBridge = DEFAULT_HOST_BRIDGE;

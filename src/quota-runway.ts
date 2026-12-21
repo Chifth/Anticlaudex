@@ -223,11 +223,8 @@ export interface QuotaDisplayProjection {
     timeToResetMs: number | null;
     windowTag: '5h' | '7d' | null;
     directionLabelEn: 'Remaining' | 'Used';
-    directionLabelZh: '剩余' | '已用';
     windowLabelEn: '5-hour quota' | 'Weekly quota' | 'Quota';
-    windowLabelZh: '5 小时配额' | '每周配额' | '配额';
     metricLabelEn: string;
-    metricLabelZh: string;
     isUnavailable: boolean;
 }
 
@@ -624,7 +621,6 @@ export function projectQuotaDisplay(input: QuotaDisplayProjectionInput): QuotaDi
         : 'tightest';
     const directionMode: QuotaDirectionMode = input.directionMode === 'used' ? 'used' : 'remaining';
     const directionLabelEn: 'Remaining' | 'Used' = directionMode === 'used' ? 'Used' : 'Remaining';
-    const directionLabelZh: '剩余' | '已用' = directionMode === 'used' ? '已用' : '剩余';
 
     const f5h = validFractionOrNull(input.window5h?.remainingFraction);
     const f7d = validFractionOrNull(input.window7d?.remainingFraction);
@@ -685,7 +681,6 @@ export function projectQuotaDisplay(input: QuotaDisplayProjectionInput): QuotaDi
 
     const window = effectiveWindow ?? (windowMode === 'tightest' ? null : windowMode);
     const windowLabelEn = window === '5h' ? '5-hour quota' : window === '7d' ? 'Weekly quota' : 'Quota';
-    const windowLabelZh = window === '5h' ? '5 小时配额' : window === '7d' ? '每周配额' : '配额';
 
     return {
         requestedWindowMode: windowMode,
@@ -699,11 +694,8 @@ export function projectQuotaDisplay(input: QuotaDisplayProjectionInput): QuotaDi
         timeToResetMs,
         windowTag: effectiveWindow,
         directionLabelEn,
-        directionLabelZh,
         windowLabelEn,
-        windowLabelZh,
         metricLabelEn: chosenFraction === null ? `${windowLabelEn} unavailable` : `${windowLabelEn} ${directionLabelEn.toLowerCase()}`,
-        metricLabelZh: chosenFraction === null ? `${windowLabelZh}暂无数据` : `${windowLabelZh}${directionLabelZh}`,
         isUnavailable: chosenFraction === null,
     };
 }

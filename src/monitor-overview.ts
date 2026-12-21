@@ -37,13 +37,8 @@ import {
     formatQuotaCapProvenanceLabel,
     formatQuotaCapValueText,
     getLanguage,
-    resolveEffectiveQuotaLanguage,
     t,
-    tBi,
-    type EffectiveDisplayLanguage,
     type Language,
-    type LanguagePreference,
-    type PrimaryLanguage,
 } from './i18n-core';
 import { groupModelQuotas, type QuotaEffort, type QuotaReadingSummary, type ModelQuotaGroup } from './model-quota';
 import {
@@ -89,18 +84,18 @@ export type OverviewDestination =
 
 export function monitorStatusLabel(state: MonitorState): string {
     switch (state) {
-        case 'connecting': return tBi('Connecting to Antigravity', '正在连接 Antigravity');
-        case 'disconnected': return tBi('Backend disconnected', '后端连接已断开');
+        case 'connecting': return 'Connecting to Antigravity';
+        case 'disconnected': return 'Backend disconnected';
         case 'empty': return t('statusBar.noConversationTooltip');
-        case 'idle': return tBi('Conversation idle', '会话空闲');
-        case 'active': return tBi('Active conversation', '会话进行中');
+        case 'idle': return 'Conversation idle';
+        case 'active': return 'Active conversation';
     }
 }
 
 export function monitorBackendMessage(issue: MonitorStatus['backendIssue']): string {
     if (issue === 'notFound') { return t('statusBar.backendNotFound'); }
     if (issue === 'lost') { return t('statusBar.backendConnectionLost'); }
-    return tBi('Unable to read the local backend. Refresh to try again.', '无法读取本地后端，请刷新后重试。');
+    return 'Unable to read the local backend. Refresh to try again.';
 }
 
 export function usableCount(value: unknown): value is number {
@@ -165,27 +160,23 @@ export function resolveShortQuotaWindow(group: ModelQuotaGroup) {
 }
 
 export function modelFamilyCountLabel(count: number): string {
-    return tBi(count === 1 ? '1 model' : `${count} models`, `${count} 个模型`);
+    return count === 1 ? '1 model' : `${count} models`;
 }
 
-const EFFORT_LABELS: Record<QuotaEffort, readonly [string, string]> = {
-    low: ['Low', '低'],
-    medium: ['Medium', '中'],
-    high: ['High', '高'],
-    xhigh: ['Extra High', '超高'],
+const EFFORT_LABELS: Record<QuotaEffort, string> = {
+    low: 'Low',
+    medium: 'Medium',
+    high: 'High',
+    xhigh: 'Extra High',
 };
 
 export function formatQuotaEffort(effort: QuotaEffort): string {
-    const [en, zh] = EFFORT_LABELS[effort];
-    return tBi(en, zh);
+    return EFFORT_LABELS[effort];
 }
 
 export function formatQuotaEfforts(efforts: readonly QuotaEffort[]): string {
     if (!efforts.length) { return ''; }
-    return tBi(
-        efforts.map(e => EFFORT_LABELS[e][0]).join(' · '),
-        efforts.map(e => EFFORT_LABELS[e][1]).join(' · '),
-    );
+    return efforts.map(e => EFFORT_LABELS[e]).join(' · ');
 }
 
 export function quotaPercentage(group: Pick<QuotaReadingSummary, 'minimum' | 'maximum'>): string {
@@ -203,38 +194,38 @@ export function quotaPercentage(group: Pick<QuotaReadingSummary, 'minimum' | 'ma
 
 export function resetCountdown(at: number, now: number): string {
     if (!Number.isFinite(at) || at <= 0 || !Number.isFinite(now)) {
-        return tBi('Reset time unavailable', '暂无重置时间');
+        return 'Reset time unavailable';
     }
     const minutes = Math.ceil((at - now) / 60_000);
-    if (minutes <= 0) { return tBi('Reset time passed', '已到重置时间'); }
+    if (minutes <= 0) { return 'Reset time passed'; }
     const hours = Math.floor(minutes / 60);
     const days = Math.floor(hours / 24);
     const remHours = hours % 24;
     const remMinutes = minutes % 60;
     if (days > 0) {
         return remHours > 0
-            ? tBi(`${days}d ${remHours}h`, `${days} 天 ${remHours} 小时`)
-            : tBi(`${days}d`, `${days} 天`);
+            ? `${days}d ${remHours}h`
+            : `${days}d`;
     }
     if (hours > 0) {
         return remMinutes > 0
-            ? tBi(`${hours}h ${remMinutes}m`, `${hours} 小时 ${remMinutes} 分钟`)
-            : tBi(`${hours}h`, `${hours} 小时`);
+            ? `${hours}h ${remMinutes}m`
+            : `${hours}h`;
     }
-    return tBi(`${minutes}m`, `${minutes} 分钟`);
+    return `${minutes}m`;
 }
 
 export function quotaResetLabel(group: Pick<QuotaReadingSummary, 'resetDiffers' | 'resetTime'>, now: number, showAbsolute = false): string {
-    if (group.resetDiffers) { return tBi('Reset times vary', '重置时间不同'); }
-    if (!group.resetTime) { return tBi('Reset time unavailable', '暂无重置时间'); }
+    if (group.resetDiffers) { return 'Reset times vary'; }
+    if (!group.resetTime) { return 'Reset time unavailable'; }
     const remaining = resetCountdown(Date.parse(group.resetTime), now);
     return showAbsolute ? `${remaining} · ${formatResetAbsolute(group.resetTime)}` : remaining;
 }
 
 export function formatCreditExpiry(days: number | null): string {
-    if (days === null || !Number.isFinite(days) || days < 0) { return tBi('Expiry date not set', '未设置到期日'); }
-    if (days === 0) { return tBi('Expires today', '今日到期'); }
-    return tBi(days === 1 ? 'Expires in 1 day' : `Expires in ${days} days`, `${days} 天后到期`);
+    if (days === null || !Number.isFinite(days) || days < 0) { return 'Expiry date not set'; }
+    if (days === 0) { return 'Expires today'; }
+    return days === 1 ? 'Expires in 1 day' : `Expires in ${days} days`;
 }
 
 export interface OverviewTelemetryInput {
@@ -546,7 +537,7 @@ export interface QuotaCapPoolUiSummary {
 export interface QuotaCapUiSummary {
     account: string;
     displayAccount: string;
-    effectiveLanguage: EffectiveDisplayLanguage;
+    effectiveLanguage: Language;
     isNarrow360: boolean;
     currency: CurrencyCode;
     currencyInput: CurrencyInput;
@@ -580,8 +571,6 @@ export interface BuildQuotaCapUiSummaryOptions {
     privacyMasked?: boolean;
     showQuotaValue?: boolean;
     isCustomModelActive?: boolean;
-    language?: LanguagePreference | Language | null;
-    primaryCompactLang?: PrimaryLanguage;
     viewportWidthPx?: number | null;
     agyUsageCliStatus?: Partial<AgyUsageCliUiStatus> | AgyUsageRunnerStatus | null;
 }
@@ -657,7 +646,7 @@ function deriveActiveMix(active: QuotaCapActiveCycle | null, comparison: QuotaCa
 
 function normalizeAgyUsageCliUiStatus(
     raw: Partial<AgyUsageCliUiStatus> | AgyUsageRunnerStatus | null | undefined,
-    lang: EffectiveDisplayLanguage,
+    lang: Language,
 ): AgyUsageCliUiStatus | null {
     if (!raw || typeof raw !== 'object') {
         return null;
@@ -733,10 +722,7 @@ export function buildQuotaCapUiSummary(
         ? estimatorInput
         : QuotaCapEstimator.deserialize(estimatorInput ?? undefined);
 
-    const effLang = resolveEffectiveQuotaLanguage(options.language, {
-        ...(options.primaryCompactLang ? { hostLocale: options.primaryCompactLang === 'zh' ? 'zh-CN' : 'en-US' } : {}),
-        viewportWidthPx: options.viewportWidthPx,
-    });
+    const effLang = 'en' as const;
     const isNarrow360 = typeof options.viewportWidthPx === 'number'
         && Number.isFinite(options.viewportWidthPx)
         && options.viewportWidthPx > 0
@@ -837,7 +823,7 @@ export function buildQuotaCapUiSummary(
     }
 
     const disclaimerText = t('quota.capDisclaimer', effLang);
-    const fullDisclaimerText = tBi(QUOTA_CAP_DISCLAIMER_EN, QUOTA_CAP_DISCLAIMER_ZH, ' / ', effLang);
+    const fullDisclaimerText = QUOTA_CAP_DISCLAIMER_EN;
 
     const buildWindowSummary = (
         pool: string,
@@ -870,12 +856,10 @@ export function buildQuotaCapUiSummary(
 
         const valueText = formatQuotaCapValueText(projection, {
             lang: effLang,
-            viewportWidthPx: options.viewportWidthPx,
             compact: isNarrow360,
         });
         const compactValueText = formatQuotaCapValueText(projection, {
             lang: effLang,
-            viewportWidthPx: options.viewportWidthPx,
             compact: true,
         });
         const compactChipValueText = projection.isEstimated

@@ -517,9 +517,9 @@ describe('[wave35-backend-polish]', () => {
                 version: '1.18.0',
                 tagName: 'v1.18.0',
                 assetName,
-                assetUrl: `https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/download/v1.18.0/${assetName}`,
-                checksumsUrl: 'https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/download/v1.18.0/SHA256SUMS.txt',
-                releaseUrl: 'https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/releases/tag/v1.18.0',
+                assetUrl: `https://github.com/Chifth/Anticlaudex/releases/download/v1.18.0/${assetName}`,
+                checksumsUrl: 'https://github.com/Chifth/Anticlaudex/releases/download/v1.18.0/SHA256SUMS.txt',
+                releaseUrl: 'https://github.com/Chifth/Anticlaudex/releases/tag/v1.18.0',
                 publishedAt: '2026-11-28T00:00:00Z',
                 releaseNotesSummary: '',
             },
@@ -531,7 +531,7 @@ describe('[wave35-backend-polish]', () => {
             // Force Windows-style transactional in-place swap fallback
             renameDir: async () => { throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' }); },
         });
-        expect(res.error).toBeUndefined();
+        expect(res.error, res.error).toBeUndefined();
         expect(res.ok).toBe(true);
         // The case-only renamed readme must STILL exist with the new content (not deleted into obsoleteDir!)
         expect(fs.readFileSync(path.join(targetDir, 'readme.md'), 'utf8')).toBe('new lowercase readme');
@@ -564,7 +564,7 @@ describe('[wave35-backend-polish]', () => {
             const peer = JSON.parse(fs.readFileSync(statePath, 'utf8'));
             expect(peer.global.displayLanguage).toBe('en');
             peer.global.displayLanguage = 'zh';
-            peer.global.appSettings = { ...peer.global.appSettings, languagePreference: 'zh' };
+            peer.global.appSettings = { ...peer.global.appSettings, themeMode: 'dark' };
             const peerBytes = Buffer.from(JSON.stringify(peer));
             const peerLock = await acquireFencedLockFile(`${statePath}.lock`, { timeoutMs: 1000 });
             const flushPromise = writerA.patchAppSettingsWithReceipt({ displayCurrency: 'EUR' });
@@ -577,7 +577,7 @@ describe('[wave35-backend-polish]', () => {
             const restarted = createFastDurableState(statePath);
             try {
                 expect(restarted.globalBucket().get('displayLanguage', null)).toBe('zh');
-                expect(restarted.getAppSettings()).toMatchObject({ displayCurrency: 'EUR', languagePreference: 'zh' });
+                expect(restarted.getAppSettings()).toMatchObject({ displayCurrency: 'EUR', themeMode: 'dark' });
             } finally { restarted.dispose(); }
         } finally { writerA.dispose(); }
     });
@@ -660,8 +660,8 @@ describe('[wave35-backend-polish]', () => {
         const packagerPath = path.resolve(__dirname, '..', 'scripts', 'package-app-plugin.mjs');
         const packager = await import(packagerPath);
         const tmpOut = makeTmpDir('acm-w35-vsix-');
-        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')) as { version: string };
-        const fakeVsixPath = path.join(tmpOut, `antigravity-context-monitor-${pkg.version}.vsix`);
+        const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')) as { name: string; version: string };
+        const fakeVsixPath = path.join(tmpOut, `${pkg.name}-${pkg.version}.vsix`);
 
         // Build a synthetic VSIX with mismatched extension.js bytes
         const staleVsix = packager.buildZipBuffer([

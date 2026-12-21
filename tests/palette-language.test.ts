@@ -87,29 +87,6 @@ describe('IDE palette settings', () => {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     });
 
-    it('replaces the current settings document in the selected language only after the dropdown commits', async () => {
-        const language = () => /<html lang="([^"]+)"/.exec(html)?.[1];
-        expect(language()).toBe('en');
-        const host = getIdePanelHostBridge();
-        const previous = host.getSharedAppSettings().languagePreference;
-        vi.spyOn(host, 'updateSharedAppSetting').mockResolvedValueOnce({
-            ok: false, committed: false, normalizedKey: 'languagePreference',
-        });
-        await set('languagePreference', 'zh');
-        expect(messages.some(m => m.command === 'configSaveFailed')).toBe(true);
-        expect(messages.some(m => m.command === 'configSaved')).toBe(false);
-        expect(language()).toBe('en');
-        const restored = messages.filter(m => m.command === 'syncSettingsControls').at(-1);
-
-        await set('languagePreference', 'zh');
-        expect(messages.some(m => m.command === 'configSaved' && m.key === 'languagePreference')).toBe(true);
-        expect(language()).toBe('zh-CN');
-        expect(/<body [^>]*data-active-tab="settings"/.test(html)).toBe(true);
-        expect(restored).toMatchObject({ languagePreference: previous });
-        await set('languagePreference', 'en');
-        expect(language()).toBe('en');
-    });
-
     it('keeps the newer explicit mode when the earlier auto-pair receipt arrives last', async () => {
         const patch = DurableState.prototype.patchAppSettingsWithReceipt;
         let written!: () => void;

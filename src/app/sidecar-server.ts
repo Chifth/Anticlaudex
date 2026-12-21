@@ -14,7 +14,7 @@ import * as http from 'http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { processStartTime, publishRuntimeInstance, sidecarDataDirectory } from '../core/runtime-instance';
-import { isLanguage, tBi, tBiHtml, type Language } from '../i18n-core';
+import { type Language, escapeHtml } from '../i18n-core';
 import type * as net from 'net';
 import { getRuntimeVersion, resolveRuntimeBuildId } from '../core/version';
 import {
@@ -122,12 +122,13 @@ export const SDK_ONLY_ACTION_COMMANDS: ReadonlySet<string> = new Set([
 
 /** Standalone grants only these dashboard actions. Future SDK commands require explicit review here. */
 const STANDALONE_ACTION_COMMANDS: ReadonlySet<string> = new Set([
-    'ping', 'tabShown', 'refresh', 'panelReady', 'getSnapshot', 'switchTab', 'switchLanguage',
+    'ping', 'tabShown', 'refresh', 'panelReady', 'getSnapshot', 'switchTab',
     'syncHostFocus', 'selectConversation', 'pinConversation', 'inspectMember', 'clearInspect',
     'retargetLockedRoot', 'toggleLockMain', 'toggleLockToMainAgent', 'setLockToMainAgent',
     'setPrivacyMask', 'togglePrivacyMask', 'togglePause', 'toggleNativeHud',
     'copyContextReport', 'copyHandoffPrompt', 'previewHandoffV2', 'dismissRecoveryBrief',
     'dismissAppOnboarding',
+    'storageDiagnostics', 'optimizeStorage',
     'exportSettingsBackup', 'importSettingsBackup', 'exportRedactedDiagnostics', 'copyStatePath',
     'setOrchestratorPricingMode', 'setAppSetting', 'updateSetting', 'setConfig', 'setPanelPref',
     'setPollingInterval', 'setZoomLevel', 'updateSettings', 'updateAppSettings', 'checkForUpdates', 'recheckCdp',
@@ -696,17 +697,14 @@ export function renderStandalonePairingShellHtml(
     viewMode: SidecarViewMode,
     exchangeEndpoint = '/api/auth/pair',
     version = DEFAULT_SIDECAR_VERSION,
-    language: Language = 'en',
 ): string {
     const safeEndpoint = exchangeEndpoint === '/api/pair'
         ? '/api/pair'
         : (exchangeEndpoint === '/api/session/exchange' ? '/api/session/exchange' : '/api/auth/pair');
     const safeVersion = String(version || DEFAULT_SIDECAR_VERSION).replace(/[^0-9A-Za-z._+-]/g, '');
-    const label = (en: string, zh: string) => tBi(en, zh, ' / ', language);
-    const visible = (en: string, zh: string) => tBiHtml(en, zh, ' / ', language);
-    const pairFail = JSON.stringify(label('Pairing failed', '配对失败'));
-    const sessErr = JSON.stringify(label('Session unavailable', '会话不可用'));
-    return `<!DOCTYPE html><html lang="${language === 'zh' ? 'zh-CN' : 'en'}"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Antigravity Context Monitor — ${label('Pair session', '会话配对')}</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0D1014;color:#F2F4F8;display:flex;align-items:center;justify-content:center;min-height:100vh}.acm-pair-card{width:min(420px,calc(100vw - 32px));border:1px solid #232A35;border-radius:12px;padding:24px;background:#14181F;box-sizing:border-box}.acm-pair-card h1{margin:0 0 8px;font-size:17px}.acm-pair-card p{margin:0 0 16px;font-size:13px;color:#8C98A9;line-height:1.5}.acm-pair-card input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #2C3544;background:#0D1014;color:#F2F4F8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;margin-bottom:12px}.acm-pair-card button{width:100%;padding:10px 14px;border-radius:8px;border:0;background:#2258B5;color:#fff;font-weight:600;font-size:13px;cursor:pointer}.acm-pair-status{margin-top:12px;font-size:12px;min-height:18px;color:#F87171}</style></head><body data-acm-surface="app-sidecar" data-acm-view="${viewMode}" data-acm-paired="false"><main class="acm-pair-card" id="acmPairingShell"><h1>Antigravity Context Monitor</h1><p>${visible('Enter the single-use code from your private pairing file to open the dashboard.', '请输入私有配对文件中的一次性配对码以打开面板。')} (v${safeVersion})</p><form id="acmPairingForm" autocomplete="off"><label for="acmPairingCodeInput" style="display:block;font-size:12px;margin-bottom:6px;color:#C2CAD6">${visible('One-time pairing code', '一次性配对码')}</label><input id="acmPairingCodeInput" name="pairingCode" type="password" autocomplete="off" spellcheck="false" required /><button type="submit" id="acmPairingSubmit">${visible('Pair browser session', '配对此浏览器会话')}</button><div class="acm-pair-status" id="acmPairingStatus" role="status" aria-live="polite"></div></form></main><script>(function(){var f=document.getElementById('acmPairingForm'),i=document.getElementById('acmPairingCodeInput'),s=document.getElementById('acmPairingStatus'),k='acm_standalone_session';if(!f||!i)return;async function o(t){var h=t?{'X-Monitor-Session':t}:{};var r=await fetch(location.pathname+location.search,{mode:'same-origin',redirect:'error',credentials:'same-origin',headers:h});if(!r.ok){if(r.status===401||r.status===403)try{sessionStorage.removeItem(k)}catch(_){}throw new Error(${sessErr}+' (HTTP '+r.status+')')}var tx=await r.text();document.open();document.write(tx);document.close()}function e(x){if(s)s.textContent=x&&x.message?x.message:${pairFail}}try{var u=new URL(location.href),n=(u.searchParams.get('nonce')||'').trim();if(n){u.searchParams.delete('nonce');if(history&&history.replaceState)history.replaceState(null,'',u.pathname+(u.search||'')+(u.hash||''));window.fetch('/api/session/exchange',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:n})}).then(function(r){if(!r.ok)throw new Error(${pairFail}+' (HTTP '+r.status+')');return r.json()}).then(function(d){try{if(d&&d.sessionToken)sessionStorage.setItem(k,d.sessionToken)}catch(_){}return o(d&&d.sessionToken)}).catch(e);return}}catch(_){}try{var p=sessionStorage.getItem(k);if(p)o(p).catch(e)}catch(_){}f.addEventListener('submit',function(ev){ev.preventDefault();var c=(i.value||'').trim();if(!c)return;if(s)s.textContent='';window.fetch(${JSON.stringify(safeEndpoint)},{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairingCode:c,nonce:c})}).then(function(r){if(!r.ok)throw new Error(${pairFail}+' (HTTP '+r.status+')');return r.json()}).then(function(d){i.value='';try{sessionStorage.setItem(k,d.sessionToken)}catch(_){}return o(d.sessionToken)}).catch(e)})})();</script></body></html>`;
+    const pairFail = JSON.stringify('Pairing failed');
+    const sessErr = JSON.stringify('Session unavailable');
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Antigravity Context Monitor — Pair session</title><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#0D1014;color:#F2F4F8;display:flex;align-items:center;justify-content:center;min-height:100vh}.acm-pair-card{width:min(420px,calc(100vw - 32px));border:1px solid #232A35;border-radius:12px;padding:24px;background:#14181F;box-sizing:border-box}.acm-pair-card h1{margin:0 0 8px;font-size:17px}.acm-pair-card p{margin:0 0 16px;font-size:13px;color:#8C98A9;line-height:1.5}.acm-pair-card input{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:8px;border:1px solid #2C3544;background:#0D1014;color:#F2F4F8;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;margin-bottom:12px}.acm-pair-card button{width:100%;padding:10px 14px;border-radius:8px;border:0;background:#2258B5;color:#fff;font-weight:600;font-size:13px;cursor:pointer}.acm-pair-status{margin-top:12px;font-size:12px;min-height:18px;color:#F87171}</style></head><body data-acm-surface="app-sidecar" data-acm-view="${viewMode}" data-acm-paired="false"><main class="acm-pair-card" id="acmPairingShell"><h1>Antigravity Context Monitor</h1><p>${escapeHtml('Enter the single-use code from your private pairing file to open the dashboard.')} (v${safeVersion})</p><form id="acmPairingForm" autocomplete="off"><label for="acmPairingCodeInput" style="display:block;font-size:12px;margin-bottom:6px;color:#C2CAD6">${escapeHtml('One-time pairing code')}</label><input id="acmPairingCodeInput" name="pairingCode" type="password" autocomplete="off" spellcheck="false" required /><button type="submit" id="acmPairingSubmit">${escapeHtml('Pair browser session')}</button><div class="acm-pair-status" id="acmPairingStatus" role="status" aria-live="polite"></div></form></main><script>(function(){var f=document.getElementById('acmPairingForm'),i=document.getElementById('acmPairingCodeInput'),s=document.getElementById('acmPairingStatus'),k='acm_standalone_session';if(!f||!i)return;async function o(t){var h=t?{'X-Monitor-Session':t}:{};var r=await fetch(location.pathname+location.search,{mode:'same-origin',redirect:'error',credentials:'same-origin',headers:h});if(!r.ok){if(r.status===401||r.status===403)try{sessionStorage.removeItem(k)}catch(_){}throw new Error(${sessErr}+' (HTTP '+r.status+')')}var tx=await r.text();document.open();document.write(tx);document.close()}function e(x){if(s)s.textContent=x&&x.message?x.message:${pairFail}}try{var u=new URL(location.href),n=(u.searchParams.get('nonce')||'').trim();if(n){u.searchParams.delete('nonce');if(history&&history.replaceState)history.replaceState(null,'',u.pathname+(u.search||'')+(u.hash||''));window.fetch('/api/session/exchange',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({nonce:n})}).then(function(r){if(!r.ok)throw new Error(${pairFail}+' (HTTP '+r.status+')');return r.json()}).then(function(d){try{if(d&&d.sessionToken)sessionStorage.setItem(k,d.sessionToken)}catch(_){}return o(d&&d.sessionToken)}).catch(e);return}}catch(_){}try{var p=sessionStorage.getItem(k);if(p)o(p).catch(e)}catch(_){}f.addEventListener('submit',function(ev){ev.preventDefault();var c=(i.value||'').trim();if(!c)return;if(s)s.textContent='';window.fetch(${JSON.stringify(safeEndpoint)},{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairingCode:c,nonce:c})}).then(function(r){if(!r.ok)throw new Error(${pairFail}+' (HTTP '+r.status+')');return r.json()}).then(function(d){i.value='';try{sessionStorage.setItem(k,d.sessionToken)}catch(_){}return o(d.sessionToken)}).catch(e)})})();</script></body></html>`;
 }
 
 function sanitizeInlineStyleTagContent(css: string): string {
@@ -780,9 +778,9 @@ export function injectSidecarHeadAndScripts(
             /(<div\b[^>]*\bid="tab-overview"[^>]*>)(\s*(?:<div class="eoc-sentinel">[\s\S]*?<\/div>\s*)?)(<\/div>)/i,
             (_full, open: string, inner: string, close: string) => {
                 const initCard = `<section class="monitor-overview" data-monitor-overview data-monitor-state="connecting" data-acm-initializing="true">`
-                    + `<header class="overview-header"><h2 id="overview-heading">${tBiHtml('Context & quota', '上下文与配额')}</h2></header>`
-                    + `<div class="overview-connection"><h3 class="overview-section-heading"><span class="overview-state-dot" aria-hidden="true"></span><span>${tBiHtml('Connecting to Antigravity', '正在连接 Antigravity')}</span></h3>`
-                    + `<p class="overview-empty">${tBiHtml('Loading live context and quota telemetry…', '正在加载实时上下文与配额遥测…')}</p></div>`
+                    + `<header class="overview-header"><h2 id="overview-heading">${'Context &amp; quota'}</h2></header>`
+                    + `<div class="overview-connection"><h3 class="overview-section-heading"><span class="overview-state-dot" aria-hidden="true"></span><span>${'Connecting to Antigravity'}</span></h3>`
+                    + `<p class="overview-empty">${'Loading live context and quota telemetry…'}</p></div>`
                     + `</section>`;
                 return `${open}\n${initCard}${inner}${close}`;
             },
@@ -1478,7 +1476,7 @@ export function createSidecarHandler(
                 status: 403,
                 contentType: 'text/plain; charset=utf-8',
                 headers: { 'Cache-Control': 'no-store' },
-                body: 'Verified panel session required / 需要已验证的面板会话',
+                body: 'Verified panel session required',
             };
         } else {
             effectiveSubject = inPanelScope(verifiedSubject, authScope);
@@ -1486,8 +1484,6 @@ export function createSidecarHandler(
         const subject = effectiveSubject;
         const windowId = projectionWindowId(subject);
         const parsedUrl = new URL(rawUrl, 'http://127.0.0.1');
-        const rawLang = parsedUrl.searchParams.get('lang') || undefined;
-        const lang = (rawLang === 'en' || rawLang === 'zh' || rawLang === 'both') ? rawLang : undefined;
         const effectiveMasked = typeof privacyMasked === 'boolean'
             ? privacyMasked
             : (bridgeLaunchNonce ? true : (!windowId ? true : undefined));
@@ -1501,7 +1497,6 @@ export function createSidecarHandler(
             ...(windowId ? { windowId } : {}),
             ...(authScope ? { authScope } : {}),
             ...(typeof effectiveMasked === 'boolean' ? { privacyMasked: effectiveMasked } : {}),
-            ...(lang ? { lang } : {}),
             isSidecarEnv,
             version,
         };
@@ -1550,8 +1545,6 @@ export function createSidecarHandler(
         const clientEtag = normalizeEtag(queryEtag || ifNoneMatch);
         const rawView = firstString(query.viewMode) || firstString(query.view);
         const viewMode = parseViewMode(rawView, isSidecarEnv ? 'aux' : 'standalone');
-        const rawLang = firstString(query.lang);
-        const lang = (rawLang === 'en' || rawLang === 'zh' || rawLang === 'both') ? rawLang : undefined;
         const includeHtml = firstString(query.includeHtml) === 'true' || firstString(query.includeHtml) === '1';
         const includeTabs = !['false', '0'].includes(firstString(query.includeTabs) ?? '');
         const copyRegister = firstString(query.copyRegister) === 'technical' ? 'technical' : 'plain';
@@ -1562,7 +1555,6 @@ export function createSidecarHandler(
         // NEVER extract or forward conversationId, workspaceUris, pinnedConversationId,
         // lockToMainAgent, conversationCleared, or isNewConversation on GET!
         const snapshotQuery: SidecarSnapshotQuery & {
-            lang?: 'en' | 'zh' | 'both';
             includeHtml?: boolean;
             windowId?: string;
             authScope?: SidecarAuthScope;
@@ -1571,7 +1563,6 @@ export function createSidecarHandler(
             ...(forceMask ? { privacyMasked: true } : {}),
             ...(clientEtag ? { etag: clientEtag } : {}),
             viewMode,
-            ...(lang ? { lang } : {}),
             ...(includeHtml ? { includeHtml: true } : {}),
             ...(windowId ? { windowId } : {}),
             ...(transport === 'http' && requestCtx.clientActive === true ? { userActive: true } : {}),
@@ -1597,12 +1588,12 @@ export function createSidecarHandler(
             delete snapshot.html;
             if (!includeTabs) { delete snapshot.tabs; }
         }
-        const effectiveLanguage = lang || (typeof snapshot.language === 'string' ? snapshot.language : '');
+        const effectiveLanguage = typeof snapshot.language === 'string' ? snapshot.language : 'en';
         let html: string | undefined;
         if (includeHtml) {
             html = typeof snapshotHtml === 'string'
                 ? injectSidecarHeadAndScripts(snapshotHtml, { isSidecarEnv, viewMode, themeAdapterCss: cachedThemeCss, hostBridgeScript: bridgeFor(subject) })
-                : (await renderPage(viewMode, `${viewMode === 'sidebar' ? '/full' : '/'}${lang ? `?lang=${lang}` : ''}`, subject, authScope, forceMask || undefined)).body;
+                : (await renderPage(viewMode, viewMode === 'sidebar' ? '/full' : '/', subject, authScope, forceMask || undefined)).body;
         }
         const hash = computeSnapshotValidatorEtag(html !== undefined ? { ...snapshot, html } : snapshot, {
             authScope, subject, viewMode, effectiveLanguage, includeHtml, includeTabs, copyRegister,
@@ -1744,7 +1735,7 @@ export function createSidecarHandler(
                     authScope,
                     subject,
                     viewMode,
-                    effectiveLanguage: typeof snapshot.language === 'string' ? snapshot.language : '',
+                    effectiveLanguage: typeof snapshot.language === 'string' ? snapshot.language : 'en',
                     includeHtml: false,
                 })
                 : undefined;
@@ -2068,9 +2059,7 @@ export function createSidecarHandler(
                 if (requirePairing && !auth.authenticated) {
                     if (req.headers['x-monitor-session'] || req.headers.authorization) { sendJson(res, 401, { ok: false, error: 'Session expired' }); return; }
                     if (unpairedShellOnly) {
-                        const requestedLang = parsedUrl.searchParams.get('lang');
-                        const lang = isLanguage(requestedLang) ? requestedLang : (/^zh(?:-|,|;|$)/i.test(req.headers['accept-language'] || '') ? 'zh' : 'en');
-                        const shell = renderStandalonePairingShellHtml(viewMode, bootstrapPairing?.exchangeEndpoint || '/api/auth/pair', version, lang);
+                        const shell = renderStandalonePairingShellHtml(viewMode, bootstrapPairing?.exchangeEndpoint || '/api/auth/pair', version);
                         res.writeHead(200, {
                             'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
                             'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
@@ -2331,7 +2320,7 @@ export function createFallbackSidecarProvider(
 ): SidecarProvider {
     const version = options.version || DEFAULT_SIDECAR_VERSION;
     let paused = false;
-    let language: 'zh' | 'en' | 'both' = 'both';
+    const language = 'en' as const;
     let privacyMasked = true;
     let refreshCount = 0;
     let activeConversationId: string | null = null;
@@ -2433,15 +2422,6 @@ export function createFallbackSidecarProvider(
                         messages: [{ command: 'privacyMaskState', masked: privacyMasked, privacyMasked }],
                         snapshot: buildSnapshot({}),
                     };
-                }
-                case 'switchLanguage': {
-                    const lang = action.lang;
-                    if (lang !== 'zh' && lang !== 'en' && lang !== 'both') {
-                        return { ok: false, statusCode: 400, error: 'Invalid language' };
-                    }
-                    language = lang;
-                    dataRevision += 1;
-                    return { ok: true, result: { language }, reload: true };
                 }
                 default:
                     return { ok: false, statusCode: 400, error: `Unknown action: ${action.command}` };

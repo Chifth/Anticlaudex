@@ -9,7 +9,7 @@
 // - Enhanced Click-Day Detail Drawer with token breakdown, model proportion bars & collapsible cycle history
 // - Safe two-step confirmation for Clear History; WCAG 2.1 AA compliant across Dark/Light/HC themes.
 
-import { getCopyRegister, getLanguage, tBi, tBiHtml, tHtml, type Language } from './i18n-core';
+import { getCopyRegister, getLanguage, tHtml, type Language, escapeHtml } from './i18n-core';
 import {
     computeAdditiveTokens,
     computeCycleTokenTotals,
@@ -195,29 +195,15 @@ const CAL_ICON = {
 
 // ─── Constants & Formatters ──────────────────────────────────────────────────
 
-const MONTH_NAMES_ZH = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
 const MONTH_NAMES_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const DAY_HEADERS_ZH = ['一', '二', '三', '四', '五', '六', '日'];
 const DAY_HEADERS_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function calSlugKey(raw: string): string {
     return slugKey(raw, 48);
 }
 
-function calRichTipAttrs(
-    key: string,
-    titleEn: string,
-    titleZh: string,
-    bodyEn: string,
-    bodyZh: string,
-    bi: (en: string, zh: string) => string,
-    metaEn?: string,
-    metaZh?: string,
-): string {
-    const title = bi(titleEn, titleZh);
-    const body = bi(bodyEn, bodyZh);
-    const meta = metaEn || metaZh ? bi(metaEn || '', metaZh || '') : undefined;
-    return richTipAttrs({ key, title, body, meta, leadingSpace: true });
+function calRichTipAttrs(key: string, title: string, body: string, meta?: string): string {
+    return richTipAttrs({ key, title, body, meta: meta || undefined, leadingSpace: true });
 }
 
 function calRichTipRawAttrs(key: string, title: string, body: string, meta?: string): string {
@@ -705,7 +691,7 @@ function calendarQuotaCaps(options: CalendarSharedOptions): QuotaCapUiSummary | 
     const summary = options.quotaCapSummary !== undefined ? options.quotaCapSummary
         : options.quotaCapEstimator ? buildQuotaCapUiSummary(options.quotaCapEstimator, {
             account: options.account, displayCurrency: options.currency ?? 'USD',
-            privacyMask: options.privacyMasked, language: options.language,
+            privacyMask: options.privacyMasked,
         }) : null;
     return summary && options.privacyMasked ? maskQuotaCapOutput(summary) : summary;
 }
@@ -1175,14 +1161,13 @@ export function heatmapTexture(level: number): string {
 }
 
 const FULL_WEEKDAYS_EN = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const;
-const FULL_WEEKDAYS_ZH = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'] as const;
 
 /**
  * Renders the v2 371-day Monday-aligned 53–54-column quartile heatmap section:
  * - Exact 371 keyboard-focusable (`tabindex="0"`) civil-day cells (`min-width:24px; min-height:24px`)
  * - 0 focusable blank cells (`<div aria-hidden="true" data-heat-pad="1">` for partial-week pads)
- * - Full weekday `aria-label` (`Monday..Sunday` / `星期一..星期日`)
- * - Polarity-neutral legend (`Less [h0..h4] More` / `少 [h0..h4] 多` — never `"darker = more active"`)
+ * - Full weekday `aria-label` (`Monday..Sunday`)
+ * - Polarity-neutral legend (`Less [h0..h4] More` — never `"darker = more active"`)
  * - Zero native `title="..."` attributes (uses frozen `calRichTipRawAttrs` popover contract).
  */
 export function buildRolling371HeatmapSectionHtml(
@@ -1200,8 +1185,6 @@ export function buildRolling371HeatmapSectionHtml(
     } = {},
 ): string {
     const lang: Language = options.language ?? getLanguage();
-    const bi = (en: string, zh: string) => tBi(en, zh, ' / ', lang);
-    const biHtml = (en: string, zh: string) => tBiHtml(en, zh, ' / ', lang);
     const metric: UsageHeatmapMetric = options.metric ?? 'tokens';
     const currency: CurrencyInput = options.currency ?? 'USD';
     const grid = buildRolling371HeatmapGrid(anchorDate, filteredDays, metric);
@@ -1219,7 +1202,7 @@ export function buildRolling371HeatmapSectionHtml(
             const mIdx = Number(headerSlot.dateKey.slice(5, 7)) - 1;
             if (mIdx >= 0 && mIdx < 12 && mIdx !== lastMonth) {
                 lastMonth = mIdx;
-                mLbl = lang === 'zh' ? MONTH_NAMES_ZH[mIdx] : MONTH_NAMES_EN[mIdx];
+                mLbl = MONTH_NAMES_EN[mIdx];
             }
         }
         if (mLbl) {
@@ -1240,16 +1223,13 @@ export function buildRolling371HeatmapSectionHtml(
             const isTodayCell = dateStr === todayKey;
             const isSelected = Boolean(selectedDate && selectedDate === dateStr);
             const costText = slot.costUsd > 0 ? formatCostValue(slot.costUsd, currency) : '—';
-            const wdName = lang === 'zh' ? FULL_WEEKDAYS_ZH[slot.dow] : FULL_WEEKDAYS_EN[slot.dow];
-            const tipTitle = dayRec?.isLive ? `${dateStr} (${wdName}) · ${bi('Live', '实时')}` : `${dateStr} (${wdName})`;
+            const wdName = FULL_WEEKDAYS_EN[slot.dow];
+            const tipTitle = dayRec?.isLive ? `${dateStr} (${wdName}) · ${'Live'}` : `${dateStr} (${wdName})`;
             const tipBody = dayRec
-                ? `${formatTokensCompact(slot.totalTokens)} ${bi('tokens', 'tokens')} · ${costText} · ${slot.calls} ${bi('calls', '调用')}`
-                : bi('No recorded activity on this date.', '当日无活动记录。');
-            const tipMeta = bi(
-                `Quartile intensity level ${slot.level}/4 across 371 days.`,
-                `371 天四分位强度 ${slot.level}/4 档。`,
-            );
-            const aria = `${dateStr} (${wdName}) · ${dayRec ? `${formatTokensCompact(slot.totalTokens)} tokens · ${costText} · ${slot.calls} ${bi('calls', '调用')}` : bi('No activity', '无记录')}`;
+                ? `${formatTokensCompact(slot.totalTokens)} ${'tokens'} · ${costText} · ${slot.calls} ${'calls'}`
+                : 'No recorded activity on this date.';
+            const tipMeta = `Quartile intensity level ${slot.level}/4 across 371 days.`;
+            const aria = `${dateStr} (${wdName}) · ${dayRec ? `${formatTokensCompact(slot.totalTokens)} tokens · ${costText} · ${slot.calls} ${'calls'}` : 'No activity'}`;
             const cls = `cal-hm-cell${dayRec ? ' has-data' : ''} cal-lvl-${slot.level}${isTodayCell ? ' is-today' : ''}${isSelected ? ' selected' : ''}${metric === 'cost' ? ' is-cost' : ''}`;
             const patInner = heatmapTexture(slot.level);
             slotHtmlList.push(`<button type="button" class="${cls}" ${dayRec ? 'data-action="calendarSelectDate"' : 'disabled'} data-heat-idx="${slot.dayIndex}" data-heat-col="${w}" data-heat-lvl="${slot.level}" data-dow="${slot.dow}" data-cal-date="${esc(dateStr)}" data-cal-level="${slot.level}" aria-pressed="${isSelected}"${calRichTipRawAttrs(`cal-hm-${dateStr}`, tipTitle, tipBody, tipMeta)} aria-label="${esc(aria)}">${patInner}</button>`);
@@ -1258,8 +1238,8 @@ export function buildRolling371HeatmapSectionHtml(
     }
 
     const weekdayAxisHtml = [0, 1, 2, 3, 4, 5, 6].map(dow => {
-        const shortLbl = lang === 'zh' ? DAY_HEADERS_ZH[dow] : DAY_HEADERS_EN[dow];
-        const fullLbl = bi(FULL_WEEKDAYS_EN[dow], FULL_WEEKDAYS_ZH[dow]);
+        const shortLbl = DAY_HEADERS_EN[dow];
+        const fullLbl = FULL_WEEKDAYS_EN[dow];
         return `<span class="cal-hm-day-label" data-weekday-idx="${dow}" aria-label="${esc(fullLbl)}" style="grid-row:${dow + 1}">${esc(shortLbl)}</span>`;
     }).join('');
 
@@ -1271,34 +1251,30 @@ export function buildRolling371HeatmapSectionHtml(
     const legendTip = calRichTipAttrs(
         'cal-hm-legend',
         '5-Level Quartile Activity Scale',
-        '5 档四分位活动刻度',
         'Non-zero days across the 371-day window are bucketed by quartiles (0.25 / 0.50 / 0.75) from Less (0) to More (4).',
-        '371 天窗口内的非零活跃日按四分位数（0.25 / 0.50 / 0.75）由少（0 档）到多（4 档）分档。',
-        bi,
         '0 = none · 1 = ≤P25 · 2 = ≤P50 · 3 = ≤P75 · 4 = >P75.',
-        '0 档 = 无 · 1 档 = ≤P25 · 2 档 = ≤P50 · 3 档 = ≤P75 · 4 档 = >P75。',
     );
 
     const unpricedCount = Math.max(0, Number(options.unpricedModelCount) || 0);
     const ctaBtnHtml = unpricedCount > 0
-        ? `<button type="button" id="usageConclCtaBtn" data-cta-mode="price" data-scroll-to="usagePricing" class="cal-export-btn">${biHtml(`Price ${unpricedCount} Unpriced ${unpricedCount === 1 ? 'Model' : 'Models'} →`, `补齐 ${unpricedCount} 个模型单价 →`)}</button>`
+        ? `<button type="button" id="usageConclCtaBtn" data-cta-mode="price" data-scroll-to="usagePricing" class="cal-export-btn">${escapeHtml(`Price ${unpricedCount} Unpriced ${unpricedCount === 1 ? 'Model' : 'Models'} →`)}</button>`
         : exportControls(options.exportScope ?? {
             source: 'all', start: grid.startDateKey, end: grid.endDateKey,
             range: `${grid.startDateKey} – ${grid.endDateKey}`,
-        }, bi, undefined, true);
+        }, undefined, true);
 
     return `
         <div class="cal-heatmap-section" data-cal-heatmap="true" data-rolling-371="true" data-week-cols="${grid.weekColumns}" data-civil-days="371">
             <div class="cal-heatmap-head">
-                <span class="cal-heatmap-caption">${biHtml('371 Monday-Aligned Local Civil Days', '371 个本地日历日（周一对齐）')} (${grid.activeDaysCount}/371)</span>
+                <span class="cal-heatmap-caption">${escapeHtml('371 Monday-Aligned Local Civil Days')} (${grid.activeDaysCount}/371)</span>
                 ${ctaBtnHtml}
-                <div class="cal-hm-legend" role="group" aria-label="${esc(bi('Activity scale from Less to More', '活动量由少到多图例'))}"${legendTip}>
-                    <span class="cal-hm-legend-text">${biHtml('Less', '少')}</span>
+                <div class="cal-hm-legend" role="group" aria-label="${esc('Activity scale from Less to More')}"${legendTip}>
+                    <span class="cal-hm-legend-text">${escapeHtml('Less')}</span>
                     ${legendSwatches}
-                    <span class="cal-hm-legend-text">${biHtml('More', '多')}</span>
+                    <span class="cal-hm-legend-text">${escapeHtml('More')}</span>
                 </div>
             </div>
-            <div class="cal-heatmap-scroll" id="usageHeatmapScroller" tabindex="0" role="region" aria-label="${esc(bi('371-day Monday-aligned activity heatmap', '371 天周一对齐活动热力图'))}">
+            <div class="cal-heatmap-scroll" id="usageHeatmapScroller" tabindex="0" role="region" aria-label="${esc('371-day Monday-aligned activity heatmap')}">
                 <div class="cal-heatmap-inner">
                     <div class="cal-hm-months" style="--cal-hm-weeks:${grid.weekColumns}">
                         ${monthLabels.join('')}
@@ -1418,7 +1394,7 @@ export function buildCalendarTabContent(
     options: CalendarTabOptions = {},
 ): string {
     const heatmap: typeof buildHeatmapSection = options.rolling371
-        ? (days, anchor, _weeks, metric, currency, selectedDate, todayKey, language, _bi, _biHtml, exportScope) =>
+        ? (days, anchor, _weeks, metric, currency, selectedDate, todayKey, language, exportScope) =>
             buildRolling371HeatmapSectionHtml(days, anchor, {
                 metric: options.heatmapMetric ?? metric,
                 currency, selectedDate, todayKey, language,
@@ -1449,27 +1425,26 @@ interface CalendarExportScope {
     disabled?: boolean;
 }
 
-type CalendarText = (en: string, zh: string) => string;
-function sourceLabel(source: CalendarSourceFilter, bi: CalendarText): string {
-    return source === 'all' ? bi('All sources', '全部来源') : source === 'app' ? 'App' : source.toUpperCase();
+function sourceLabel(source: CalendarSourceFilter): string {
+    return source === 'all' ? 'All sources' : source === 'app' ? 'App' : source.toUpperCase();
 }
 
 // Capture scope in the DOM. Highlighting a day never mutates the range buttons.
-function exportControls(scope: CalendarExportScope, bi: CalendarText, day?: string, csvOnly = false): string {
-    const period = day ? bi('This day only', '仅当天') : bi('Daily totals', '每日汇总');
-    const label = [bi('Export', '导出'), period, sourceLabel(scope.source, bi), day ?? scope.range].join(' · ');
+function exportControls(scope: CalendarExportScope, day?: string, csvOnly = false): string {
+    const period = day ? 'This day only' : 'Daily totals';
+    const label = ['Export', period, sourceLabel(scope.source), day ?? scope.range].join(' · ');
     const selected = day ?? scope.dates?.join(',');
     const attrs = selected !== undefined ? `data-selected-dates="${esc(selected)}"`
         : `data-start-date="${esc(scope.start)}" data-end-date="${esc(scope.end)}"`;
-    const state = scope.disabled ? bi('Unavailable', '暂不可导出') : !day && scope.dates?.length === 0 ? bi('0 rows', '0 行') : '';
+    const state = scope.disabled ? 'Unavailable' : !day && scope.dates?.length === 0 ? '0 rows' : '';
     const buttons = (csvOnly ? ['Csv'] : ['Markdown', 'Csv', 'Json']).map(action => {
         const type = action.toLowerCase();
         const name = action === 'Markdown' ? action : action.toUpperCase();
         const key = csvOnly ? 'id="usageConclCtaBtn" data-cta-mode="export_bill"' : `data-${day ? 'day' : 'cal'}-export="${type}"`;
         const tip = day || csvOnly ? '' : calRichTipRawAttrs('cal-export-' + (type === 'markdown' ? 'md' : type),
-            bi('Export ', '导出 ') + name, label, action === 'Json'
-                ? bi('Daily totals and model details', '每日汇总和模型明细')
-                : bi('Daily usage and estimated API cost', '每日用量和估算费用'));
+            'Export ' + name, label, action === 'Json'
+                ? 'Daily totals and model details'
+                : 'Daily usage and estimated API cost');
         return `<button type="button" class="cal-export-btn" data-action="calendarExport${action}" ${key}${scope.disabled ? ' disabled' : ''} aria-label="${esc(label)} · ${name}"${tip}>${name}</button>`;
     });
     return `<div class="cal-export-actions" role="group" aria-label="${esc(label)}"
@@ -1486,8 +1461,6 @@ function renderCalendar(
     heatmap: typeof buildHeatmapSection,
 ): string {
     const lang: Language = options.language ?? getLanguage();
-    const bi = (en: string, zh: string) => tBi(en, zh, ' / ', lang);
-    const biHtml = (en: string, zh: string) => tBiHtml(en, zh, ' / ', lang);
 
     const hasExternalSources = Boolean(
         options.liveLedger
@@ -1498,12 +1471,9 @@ function renderCalendar(
     if (!store && !hasExternalSources && !options.archiveState) {
         return `
             <section class="card empty">
-                <h2>${CALENDAR_ICON} <span>${biHtml('Calendar', '日历')}</span></h2>
-                <p class="empty-desc">${biHtml(
-            'Daily records are still loading.',
-            '正在准备每日记录。',
-        )}</p><button type="button" class="cal-export-btn" data-cal-retry>${biHtml('Refresh', '刷新')}</button>
-                <div class="acm-skel-grid" style="margin-top:12px">${skeletonCard(3, bi('Loading daily usage…', '正在加载每日统计…'))}${skeletonCard(3)}</div>
+                <h2>${CALENDAR_ICON} <span>${escapeHtml('Calendar')}</span></h2>
+                <p class="empty-desc">${escapeHtml('Daily records are still loading.')}</p><button type="button" class="cal-export-btn" data-cal-retry>${escapeHtml('Refresh')}</button>
+                <div class="acm-skel-grid" style="margin-top:12px">${skeletonCard(3, 'Loading daily usage…')}${skeletonCard(3)}</div>
             </section>`;
     }
 
@@ -1532,22 +1502,22 @@ function renderCalendar(
 
     const empty = !partial && !filteredDays.size;
     if (options.archiveState) {
-        const message = options.archiveState === 'checking' ? bi('Verifying daily history…', '正在核验日归档…')
-            : bi('Daily history unavailable.', '日归档暂不可用。');
-        const note = cliOnly ? bi('CLI logs only.', '仅显示 CLI 日志。')
-            : (filteredDays.size ? bi('Partial totals. ', '仅显示已知小计。') : '') + bi('Export paused.', '暂不可导出。');
-        parts.push(`<div class="req-history"><span id="calArchiveNotice" role="status">${esc(message + ' ' + note)}</span><button type="button" class="cal-export-btn" id="calArchiveRetry" data-cal-retry>${biHtml('Refresh', '刷新')}</button></div>`);
+        const message = options.archiveState === 'checking' ? 'Verifying daily history…'
+            : 'Daily history unavailable.';
+        const note = cliOnly ? 'CLI logs only.'
+            : (filteredDays.size ? 'Partial totals. ' : '') + 'Export paused.';
+        parts.push(`<div class="req-history"><span id="calArchiveNotice" role="status">${esc(message + ' ' + note)}</span><button type="button" class="cal-export-btn" id="calArchiveRetry" data-cal-retry>${escapeHtml('Refresh')}</button></div>`);
         if (options.archiveState === 'checking' && !filteredDays.size) {
             parts.push(`<div class="acm-skel-grid" style="margin-bottom:12px">${skeletonCard(3, message)}${skeletonCard(3)}</div>`);
         }
     }
     const technical = (options.copyRegister ?? getCopyRegister()) === 'technical';
-    const sourceName = sourceLabel(sourceFilter, bi);
-    const tokenUnit = technical ? 'Token' : '词元';
+    const sourceName = sourceLabel(sourceFilter);
+    const tokenUnit = technical ? 'Token' : 'Tokens';
     const dates = range.days.map(d => d.date);
     const explicit = options.selectedDates !== undefined || !dates.length;
     const rangeLabel = options.selectedDates !== undefined && dates.length ? dates.join(', ')
-        : !range.spanDays ? bi('Empty selection', '空选择')
+        : !range.spanDays ? 'Empty selection'
             : range.rangeStart === range.rangeEnd ? range.rangeStart : `${range.rangeStart} – ${range.rangeEnd}`;
     const exportScope: CalendarExportScope = {
         source: sourceFilter, range: rangeLabel, start: range.rangeStart, end: range.rangeEnd,
@@ -1555,13 +1525,13 @@ function renderCalendar(
     };
 
     parts.push(buildControlsAndKpiCard({
-        partial, technical, tokenUnit, sourceName, exportsHtml: exportControls(exportScope, bi),
+        partial, technical, tokenUnit, sourceName, exportsHtml: exportControls(exportScope),
         filteredDays, availableSources, todayKey, hasLiveToday, currentYear, currentMonth,
-        sourceFilter, metricMode, periodMode, viewMode, currency, bi, biHtml,
+        sourceFilter, metricMode, periodMode, viewMode, currency
     }));
     if (empty) {
-        parts.push(`<details class="card usage-fold" id="calEmpty"><summary>${biHtml('No daily records for this source', '当前来源暂无每日记录')}
-            <small>${biHtml('Show calendar', '查看日历')}</small></summary>`);
+        parts.push(`<details class="card usage-fold" id="calEmpty"><summary>${escapeHtml('No daily records for this source')}
+            <small>${escapeHtml('Show calendar')}</small></summary>`);
     }
     // An incomplete archive cannot establish inactive days, range averages, streaks or rankings.
     if (partial) { return parts.join(''); }
@@ -1581,8 +1551,6 @@ function renderCalendar(
                 selectedDate,
                 todayKey,
                 lang,
-                bi,
-                biHtml,
                 exportScope,
             ));
         }
@@ -1594,19 +1562,17 @@ function renderCalendar(
                 metricMode,
                 currency,
                 selectedDate,
-                todayKey,
-                bi,
-                biHtml,
+                todayKey
             ));
         }
     } else if (periodMode === 'weekly') {
-        vizParts.push(buildWeeklyChartSection(filteredDays, nowDate, metricMode, currency, bi, biHtml));
+        vizParts.push(buildWeeklyChartSection(filteredDays, nowDate, metricMode, currency));
     } else if (periodMode === 'monthly') {
-        vizParts.push(buildMonthlyChartSection(filteredDays, nowDate, metricMode, currency, bi, biHtml));
+        vizParts.push(buildMonthlyChartSection(filteredDays, nowDate, metricMode, currency));
     } else if (periodMode === 'year') {
-        vizParts.push(buildYearChartSection(filteredDays, currentYear, metricMode, currency, bi, biHtml));
+        vizParts.push(buildYearChartSection(filteredDays, currentYear, metricMode, currency));
     } else if (periodMode === 'all') {
-        vizParts.push(buildAllTimeStripSection(filteredDays, metricMode, currency, todayKey, bi, biHtml));
+        vizParts.push(buildAllTimeStripSection(filteredDays, metricMode, currency, todayKey));
     }
 
     const resolvedCapSummary = calendarQuotaCaps(options);
@@ -1617,8 +1583,6 @@ function renderCalendar(
         currency,
         options.subscription ?? null,
         lang,
-        bi,
-        biHtml,
         resolvedCapSummary, technical, rangeLabel,
     );
 
@@ -1643,26 +1607,26 @@ function renderCalendar(
     for (const dateStr of [...detailDateSet].sort()) {
         const day = filteredDays.get(dateStr);
         if (day) {
-            detailPanels.push(buildDayDetail(day, dateStr, todayKey, currency, metricMode, selectedDate === dateStr, bi, biHtml, exportControls(exportScope, bi, dateStr), technical, Boolean(options.privacyMasked)));
+            detailPanels.push(buildDayDetail(day, dateStr, todayKey, currency, metricMode, selectedDate === dateStr, exportControls(exportScope, dateStr), technical, Boolean(options.privacyMasked)));
         }
     }
 
     const sectionTitleHtml = periodMode === 'daily'
-        ? biHtml('Daily activity', '每日趋势')
+        ? escapeHtml('Daily activity')
         : periodMode === 'weekly'
-            ? biHtml('Weekly Activity', '每周活动统计')
+            ? escapeHtml('Weekly Activity')
             : periodMode === 'monthly'
-                ? biHtml('Monthly Activity', '每月活动统计')
+                ? escapeHtml('Monthly Activity')
                 : periodMode === 'year'
-                    ? biHtml(`${currentYear} Annual Overview`, `${currentYear} 年度概览`)
-                    : biHtml('All-Time Cumulative Activity', '累计总量分布');
+                    ? escapeHtml(`${currentYear} Annual Overview`)
+                    : escapeHtml('All-Time Cumulative Activity');
 
     parts.push(`
         <section class="card cal-activity-card" data-cal-period="${periodMode}" data-cal-metric="${metricMode}" data-cal-source="${sourceFilter}">
             <div class="cal-card-head">
                 <h2>${CALENDAR_ICON} <span>${sectionTitleHtml}</span></h2>
             </div>
-            ${periodMode === 'daily' && !empty ? buildDailyTrend(filteredDays, nowDate, metricMode, currency, selectedDate, bi, biHtml, tokenUnit) : ''}
+            ${periodMode === 'daily' && !empty ? buildDailyTrend(filteredDays, nowDate, metricMode, currency, selectedDate, tokenUnit) : ''}
             ${vizParts.join('')}
             <div class="cal-details-host">
                 ${detailPanels.join('')}
@@ -1683,7 +1647,7 @@ function renderCalendar(
         surfaceFilter: sourceFilter,
         swarmGroups: options.swarmGroups,
     });
-    const leaderboardHtml = buildWorkspaceLeaderboardCard(leaderboard, currency, lang, options.workspaceDisplayIdentities, metricMode, biHtml);
+    const leaderboardHtml = buildWorkspaceLeaderboardCard(leaderboard, currency, lang, options.workspaceDisplayIdentities, metricMode);
     if (leaderboardHtml) {
         parts.push(leaderboardHtml);
     }
@@ -1701,7 +1665,7 @@ function renderCalendar(
             || (range.spanDays > 0 && range.rangeStart <= todayKey && todayKey <= range.rangeEnd);
     const swarmCostHtml = buildSwarmGroupCostCard(
         filteredLeaderboardSwarmCosts, rangeIncludesToday ? options.swarmGroupCosts : undefined,
-        currency, lang, Boolean(options.privacyMasked), bi, biHtml, options.swarmTopology,
+        currency, lang, Boolean(options.privacyMasked), options.swarmTopology,
     );
     if (swarmCostHtml) {
         parts.push(swarmCostHtml);
@@ -1716,21 +1680,18 @@ function renderCalendar(
                     data-action="calendarClearArm" data-confirm-step="arm"
                     aria-expanded="${confirming ? 'true' : 'false'}"
                     aria-controls="calClearConfirmBar">
-                    ${ICON.trash} <span>${biHtml('Clear all archived days', '清空全部日历归档')}</span>
+                    ${ICON.trash} <span>${escapeHtml('Clear all archived days')}</span>
                 </button>
-                <div class="cal-clear-confirm" id="calClearConfirmBar" role="alertdialog" aria-label="${esc(bi('Confirm clearing calendar history', '确认清空日历历史'))}"${confirming ? '' : ' hidden'}>
-                    <p class="cal-clear-confirm-text">${biHtml(
-            'Delete archived days for all sources and dates? Today\'s live usage stays. This cannot be undone.',
-            '将删除所有来源、所有日期的日历归档，无法撤销。今天正在记录的用量保留。',
-        )}</p>
+                <div class="cal-clear-confirm" id="calClearConfirmBar" role="alertdialog" aria-label="${esc('Confirm clearing calendar history')}"${confirming ? '' : ' hidden'}>
+                    <p class="cal-clear-confirm-text">${escapeHtml('Delete archived days for all sources and dates? Today\'s live usage stays. This cannot be undone.')}</p>
                     <div class="cal-clear-confirm-actions">
                         <button type="button" class="cal-clear-confirm-btn" id="confirmClearCalendarBtn"
                             data-action="calendarClearConfirm" data-confirm-step="confirm">
-                            <span>${biHtml('Delete all archived days', '删除全部日历归档')}</span>
+                            <span>${escapeHtml('Delete all archived days')}</span>
                         </button>
                         <button type="button" class="cal-clear-cancel-btn" id="cancelClearCalendarBtn"
                             data-action="calendarClearCancel" data-confirm-step="cancel">
-                            <span>${biHtml('Keep records', '保留记录')}</span>
+                            <span>${escapeHtml('Keep records')}</span>
                         </button>
                     </div>
                 </div>
@@ -1786,98 +1747,88 @@ function buildControlsAndKpiCard(args: {
     periodMode: CalendarPeriodMode;
     viewMode?: CalendarViewMode;
     currency: CurrencyInput;
-    bi: (en: string, zh: string) => string;
-    biHtml: (en: string, zh: string) => string;
 }): string {
     const {
         filteredDays, availableSources, todayKey, hasLiveToday,
         currentYear, currentMonth, sourceFilter, metricMode, periodMode,
-        viewMode, currency, bi, biHtml,
+        viewMode, currency
     } = args;
 
-    const sourceOptions: Array<{ id: CalendarSourceFilter; en: string; zh: string }> = [
-        { id: 'all', en: 'All', zh: '全部' },
-        { id: 'app', en: 'App', zh: 'App' },
-        { id: 'ide', en: 'IDE', zh: 'IDE' },
-        { id: 'cli', en: 'CLI', zh: 'CLI' },
+    const sourceOptions: Array<{ id: CalendarSourceFilter; en: string }> = [
+        { id: 'all', en: 'All' },
+        { id: 'app', en: 'App' },
+        { id: 'ide', en: 'IDE' },
+        { id: 'cli', en: 'CLI' },
     ];
 
-    const periodOptions: Array<{ id: CalendarPeriodMode; en: string; zh: string }> = [
-        { id: 'daily', en: 'Daily', zh: '每天' },
-        { id: 'weekly', en: 'Weekly', zh: '每周' },
-        { id: 'monthly', en: 'Monthly', zh: '每月' },
-        { id: 'year', en: String(currentYear), zh: String(currentYear) },
-        { id: 'all', en: 'All-Time', zh: '累计总量' },
+    const periodOptions: Array<{ id: CalendarPeriodMode; en: string }> = [
+        { id: 'daily', en: 'Daily' },
+        { id: 'weekly', en: 'Weekly' },
+        { id: 'monthly', en: 'Monthly' },
+        { id: 'year', en: String(currentYear) },
+        { id: 'all', en: 'All-Time' },
     ];
 
     const sourceTips: Record<CalendarSourceFilter, readonly [string, string, string, string]> = {
         all: [
             'All Sources',
-            '全部来源',
+            'All sources',
             'Combines Antigravity App, IDE, local CLI usage logs, and legacy unlabeled archive records.',
-            '合并显示 Antigravity App、IDE、本地 CLI 用量日志以及未区分来源的历史归档记录。',
+            'Combines Antigravity App, IDE, local CLI usage logs, and unattributed historical archives.',
         ],
         app: [
             'Antigravity App Source',
-            'Antigravity App 来源',
+            'Antigravity App',
             'Filters history to calls recorded from Antigravity App (Desktop 2.0+ Sidecar).',
-            '仅筛选来自 Antigravity App（桌面版 2.0+ 侧边插件）的调用记录。',
+            'Filters to calls recorded by Antigravity App (Desktop 2.0+ sidecar plugin).',
         ],
         ide: [
             'Antigravity IDE Source',
-            'Antigravity IDE 来源',
+            'Antigravity IDE Source',
             'Filters history to calls recorded from the Antigravity IDE extension.',
-            '仅筛选来自 Antigravity IDE 扩展的调用记录。',
+            'Filters history to calls recorded from the Antigravity IDE extension.',
         ],
         cli: [
             'CLI Usage Logs',
-            'CLI 用量日志',
+            'CLI Usage Logs',
             'Reads local Antigravity CLI usage logs into Calendar history (the live monitor plugin itself runs only in IDE & App).',
-            '读取本地 Antigravity CLI 用量日志并纳入日历历史统计（实时监控插件本身仅支持 IDE 与 App）。',
+            'Reads local Antigravity CLI usage logs into Calendar history (the live monitor plugin itself runs only in IDE & App).',
         ],
     };
 
     const sourcePills = sourceOptions.map(opt => {
         const active = sourceFilter === opt.id;
         const st = sourceTips[opt.id];
-        const tip = calRichTipAttrs(`cal-src-${opt.id}`, st[0], st[1], st[2], st[3], bi);
-        return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarFilterSource" data-cal-source="${opt.id}" aria-pressed="${active ? 'true' : 'false'}"${tip}><span>${biHtml(opt.en, opt.zh)}</span></button>`;
+        const tip = calRichTipAttrs(`cal-src-${opt.id}`, st[0], st[2]);
+        return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarFilterSource" data-cal-source="${opt.id}" aria-pressed="${active ? 'true' : 'false'}"${tip}><span>${escapeHtml(opt.en)}</span></button>`;
     }).join('');
 
     const tokensMetricTip = calRichTipAttrs(
         'cal-metric-tokens',
         'Tokens Metric (Additive)',
-        'Token 统计（累加口径）',
         'Visualizes total additive tokens per day/period across models.',
-        '按天 / 区间展示模型累计处理的 Token 总量。',
-        bi,
         'Formula: Fresh Input + Cache Read + Cache Write + Output (Thinking is a subset of Output, never double-counted).',
-        '计算公式：新输入 + 缓存读取 + 缓存写入 + 输出（思考 Token 已包含在输出中，不会重复相加）。',
     );
     const costMetricTip = calRichTipAttrs(
         'cal-metric-cost',
         'API Reference Cost',
-        'API 参考金额',
         'Visualizes estimated API reference cost using public per-1M token list rates (or your custom rates in Usage & Cost).',
-        '按公开 API 每百万 Token 单价（或你在「用量与费用」页设置的自定义单价）估算的参考费用。',
-        bi,
         'Reference estimate only — not your actual subscription billing.',
-        '仅为等效 API 参考估值，并非实际订阅扣费。',
     );
     const metricPills = `
-        <button type="button" class="cal-pill-btn${metricMode === 'tokens' ? ' is-active' : ''}" data-action="calendarSetMetric" data-cal-metric="tokens" aria-pressed="${metricMode === 'tokens' ? 'true' : 'false'}"${tokensMetricTip}><span>${biHtml('Tokens', args.tokenUnit)}</span></button>
-        <button type="button" class="cal-pill-btn${metricMode === 'cost' ? ' is-active' : ''}" data-action="calendarSetMetric" data-cal-metric="cost" aria-pressed="${metricMode === 'cost' ? 'true' : 'false'}"${costMetricTip}><span>${args.technical ? biHtml('API cost', 'API 参考费用') : biHtml('Estimate', '估算费用')}</span></button>`;
+        <button type="button" class="cal-pill-btn${metricMode === 'tokens' ? ' is-active' : ''}" data-action="calendarSetMetric" data-cal-metric="tokens" aria-pressed="${metricMode === 'tokens' ? 'true' : 'false'}"${tokensMetricTip}><span>${escapeHtml('Tokens')}</span></button>
+        <button type="button" class="cal-pill-btn${metricMode === 'cost' ? ' is-active' : ''}" data-action="calendarSetMetric" data-cal-metric="cost" aria-pressed="${metricMode === 'cost' ? 'true' : 'false'}"${costMetricTip}><span>${args.technical ? escapeHtml('API cost') : escapeHtml('Estimate')}</span></button>`;
 
     const periodPills = periodOptions.map(opt => {
         const active = periodMode === opt.id;
-        return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarSetPeriod" data-cal-period="${opt.id}" aria-pressed="${active ? 'true' : 'false'}"><span>${biHtml(opt.en, opt.zh)}</span></button>`;
+        return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarSetPeriod" data-cal-period="${opt.id}" aria-pressed="${active ? 'true' : 'false'}"><span>${escapeHtml(opt.en)}</span></button>`;
     }).join('');
 
     const viewToggleHtml = periodMode === 'daily' ? `
-        <div class="cal-control-group" role="group" aria-label="${esc(bi('Daily view mode', '视图模式'))}">
-            ${([['both', 'Both', '全部视图'], ['heatmap', 'Heatmap', '热力图'], ['monthGrid', 'Month', '月历']] as const).map(([id, en, zh]) => {
+        <div class="cal-control-group" role="group" aria-label="${esc('Daily view mode')}">
+            ${([['both', 'Both'], ['heatmap', 'Heatmap'], ['monthGrid', 'Month']] as const).map(([id, en]) => {
                 const active = (viewMode ?? 'both') === id;
-                return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarSetView" data-cal-view="${id}" aria-pressed="${active}">${biHtml(en, zh)}</button>`;
+                return `<button type="button" class="cal-pill-btn${active ? ' is-active' : ''}" data-action="calendarSetView" data-cal-view="${id}" aria-pressed="${active}">${escapeHtml(en)}</button>`;
             }).join('')}
         </div>` : '';
 
@@ -1916,94 +1867,79 @@ function buildControlsAndKpiCard(args: {
     const livePillTip = calRichTipAttrs(
         'cal-live-today-pill',
         'Live Today Merge',
-        '今日实时合并',
         'Today\'s active session telemetry is merged live atop archived history so you see Day 1 and current-day progress immediately.',
-        '今日进行中的实时调用数据会直接叠加展示在归档历史之上，无需等待午夜归档即可即时查看。',
-        bi,
         'Deduplicated automatically across quota resets and midnight rollovers — never double-counted.',
-        '跨配额重置与午夜跨天时自动去重，不会重复计入。',
     );
     const livePillHtml = hasLiveToday
-        ? `<span class="cal-live-pill" role="status"${livePillTip}><span class="cal-live-dot" aria-hidden="true"></span><span>${biHtml('Live Today', '今日实时')}</span></span>`
+        ? `<span class="cal-live-pill" role="status"${livePillTip}><span class="cal-live-dot" aria-hidden="true"></span><span>${escapeHtml('Live Today')}</span></span>`
         : '';
 
     const unknownNoticeHtml = sourceFilter === 'all' && availableSources.has('unknown')
-        ? `<p class="cal-source-note">${biHtml(
-            'Legacy records without a surface tag are included under All (labeled Unlabeled).',
-            '未记录来源标签的历史数据包含在「全部」中（标记为「未区分来源」）。',
-        )}</p>`
+        ? `<p class="cal-source-note">${escapeHtml('Legacy records without a surface tag are included under All (labeled Unlabeled).')}</p>`
         : '';
 
     const kpiAvgTip = (scope: 'total' | 'month' | 'year', daysCount: number) => calRichTipAttrs(
         `cal-kpi-meta-${scope}`,
         'Active Day Avg (KPI)',
-        '活跃日均（KPI 口径）',
         `The per-day figure here divides total tokens by active days with usage (${daysCount}d), excluding idle days.`,
-        `此处的「/天」数值为活跃日均：用总 Token 除以有记录的活跃天数（${daysCount} 天），不含空闲日。`,
-        bi,
         'Compare with "Calendar Daily Avg" in the summary footer below, which divides by every calendar day in the range.',
-        '下方区间摘要中的「折合每天」会除以区间内全部自然日（含无记录日期）。',
     );
     const kpiTodayTip = calRichTipAttrs(
         'cal-kpi-meta-today',
         'Today\'s Calls & Cache',
-        '今日调用与缓存',
         'Total GM model calls today and prompt cache hit ratio across today\'s prompt tokens.',
-        '今日累计模型调用次数（GM 调用）及提示词缓存命中比例。',
-        bi,
         'Cache hit % = Cache Read ÷ (Fresh Input + Cache Read + Cache Write).',
-        '缓存命中率 = 缓存读取 ÷（新输入 + 缓存读取 + 缓存写入）。',
     );
 
     // Share only a state that applies to every populated period. Missing records
     // and explicit zero amounts keep their own display and never imply a gap.
     const periods = [kpiToday, kpiMonth, kpiYear, kpiTotal].filter(k => k.days);
     const coverage = periods.length > 1 && periods.every(k => k.incomplete && k.hasCost)
-        ? biHtml('All estimates are partial totals.', '各期费用均为已知小计。')
+        ? escapeHtml('All estimates are partial totals.')
         : periods.length > 1 && periods.every(k => !k.hasCost)
-            ? biHtml('No estimates for these records.', '有记录的时段均暂无估价。') : '';
+            ? escapeHtml('No estimates for these records.') : '';
     const card = (key: 'today' | 'month' | 'year' | 'total', label: string, k: ReturnType<typeof acc>) => {
         const cost = recordedCost(k, currency);
         const tokens = formatTokensCompact(k.tokens);
         const primary = metricMode === 'cost' ? esc(cost) : tokens;
-        const secondary = metricMode === 'cost' ? tokens + ' ' + biHtml('tokens', args.tokenUnit) : esc(cost);
+        const secondary = metricMode === 'cost' ? tokens + ' ' + escapeHtml('tokens') : esc(cost);
         const notes: string[] = [];
         if (k.incomplete && !coverage) {
-            notes.push(k.hasCost ? biHtml('Partial total', '已知小计') : biHtml('No estimate', '暂无估价'));
+            notes.push(k.hasCost ? escapeHtml('Partial total') : escapeHtml('No estimate'));
         }
         if (k.hasCost && k.costDays < k.days) {
-            notes.push(biHtml(`${k.costDays}/${k.days} days with amounts`, `${k.costDays}/${k.days} 天有金额`));
+            notes.push(escapeHtml(`${k.costDays}/${k.days} days with amounts`));
         }
         const describedBy = [args.partial && 'calArchiveNotice', k.days && coverage && 'calCostCoverage'].filter(Boolean).join(' ');
         const meta = key === 'today'
-            ? todayCacheStr ? ` · ${biHtml('Cache', '缓存')} ${esc(todayCacheStr)}` : ''
-            : k.days ? ` · ${k.days}${biHtml('d', '天')} · ${formatTokensCompact(Math.round(k.tokens / k.days))}/${biHtml('active day', '活跃日')}` : '';
+            ? todayCacheStr ? ` · ${escapeHtml('Cache')} ${esc(todayCacheStr)}` : ''
+            : k.days ? ` · ${k.days}${escapeHtml('d')} · ${formatTokensCompact(Math.round(k.tokens / k.days))}/${escapeHtml('active day')}` : '';
         return `<article class="cal-kpi-card" data-cal-kpi="${key}"${describedBy ? ` aria-describedby="${describedBy}"` : ''}>
             <div class="cal-kpi-label">${label}</div>
             <div class="cal-kpi-val">${args.partial && !k.days ? '—' : primary}</div>
             ${k.days ? `<div class="cal-kpi-sub">${secondary}</div>
             ${notes.length ? `<div class="cal-cost-note">${notes.join(' · ')}</div>` : ''}
-            <div class="cal-kpi-meta"${key === 'today' ? kpiTodayTip : kpiAvgTip(key, k.days)}>${k.calls} ${biHtml('calls', '调用')}${meta}</div>`
-                : `<div class="cal-kpi-meta">${args.partial ? biHtml('Unknown', '未知') : biHtml('No records', '暂无记录')}</div>`}
+            <div class="cal-kpi-meta"${key === 'today' ? kpiTodayTip : kpiAvgTip(key, k.days)}>${k.calls} ${escapeHtml('calls')}${meta}</div>`
+                : `<div class="cal-kpi-meta">${args.partial ? escapeHtml('Unknown') : escapeHtml('No records')}</div>`}
         </article>`;
     };
 
     return `
         <section class="card cal-dashboard-card">
             <div class="cal-dashboard-title-row">
-                <h2>${CALENDAR_ICON} <span>${biHtml('Usage ledger', '用量账本')} · ${esc(args.sourceName)}</span></h2>
+                <h2>${CALENDAR_ICON} <span>${escapeHtml('Usage ledger')} · ${esc(args.sourceName)}</span></h2>
                 ${livePillHtml}
-                <button type="button" class="cal-export-btn" data-scroll-to="slot-pricing">${biHtml('Monthly costs & prices', '月度费用与单价')}</button>
+                <button type="button" class="cal-export-btn" data-scroll-to="slot-pricing">${escapeHtml('Monthly costs & prices')}</button>
             </div>
-            <p class="cal-source-note">${todayKey} · ${biHtml('Coverage differs from Requests. Costs use API rates.', '统计范围与请求页不同。费用按 API 单价估算。')}</p>
+            <p class="cal-source-note">${todayKey} · ${escapeHtml('Coverage differs from Requests. Costs use API rates.')}</p>
             <div class="cal-controls-bar">
-                <div class="cal-control-group" role="group" aria-label="${esc(bi('Data source filter', '数据来源筛选'))}">
+                <div class="cal-control-group" role="group" aria-label="${esc('Data source filter')}">
                     ${sourcePills}
                 </div>
-                <div class="cal-control-group" role="group" aria-label="${esc(bi('Display metric', '统计指标'))}">
+                <div class="cal-control-group" role="group" aria-label="${esc('Display metric')}">
                     ${metricPills}
                 </div>
-                <div class="cal-control-group" role="group" aria-label="${esc(bi('Time period', '时间维度'))}">
+                <div class="cal-control-group" role="group" aria-label="${esc('Time period')}">
                     ${periodPills}
                 </div>
                 ${viewToggleHtml}
@@ -2012,20 +1948,19 @@ function buildControlsAndKpiCard(args: {
             ${coverage ? `<div id="calCostCoverage" class="cal-cost-note">${coverage}</div>` : ''}
 
             <div class="cal-kpi-grid">
-                ${card('today', biHtml('Today', '今天'), kpiToday)}
-                ${card('month', monthPrefix === todayKey.slice(0, 8) ? biHtml('This Month', '本月') : monthPrefix.slice(0, 7), kpiMonth)}
-                ${card('year', yearPrefix === todayKey.slice(0, 5) ? biHtml('This Year', '今年') : String(currentYear), kpiYear)}
-                ${card('total', biHtml('Total', '累计'), kpiTotal)}
+                ${card('today', escapeHtml('Today'), kpiToday)}
+                ${card('month', monthPrefix === todayKey.slice(0, 8) ? escapeHtml('This Month') : monthPrefix.slice(0, 7), kpiMonth)}
+                ${card('year', yearPrefix === todayKey.slice(0, 5) ? escapeHtml('This Year') : String(currentYear), kpiYear)}
+                ${card('total', escapeHtml('Total'), kpiTotal)}
             </div>
             ${args.exportsHtml}
-            <div class="cal-source-note">${biHtml('Selecting a date keeps this range. Export one day in its details. JSON includes models.', '选日期不改变导出范围。单日导出见当天明细，JSON 含模型明细。')}</div>
+            <div class="cal-source-note">${escapeHtml('Selecting a date keeps this range. Export one day in its details. JSON includes models.')}</div>
         </section>`;
 }
 
 function buildDailyTrend(
     days: Map<string, AggregatedCalendarDay>, now: Date, metric: CalendarMetricMode,
-    currency: CurrencyInput, selected: string, bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    currency: CurrencyInput, selected: string,
     tokenUnit: string,
 ): string {
     const week = Array.from({ length: 7 }, (_, i) => {
@@ -2037,14 +1972,14 @@ function buildDailyTrend(
     const peak = Math.max(...week.map(d => d.value));
     const columns = week.map(({ date, day, value }) => {
         const label = day ? (metric === 'cost' ? recordedCost(day, currency) : formatTokensCompact(value)) : '—';
-        const body = day ? `${formatTokensCompact(day.totalTokens)} ${bi('tokens', tokenUnit)} · ${recordedCost(day, currency)} · ${day.calls} ${bi('calls', '调用')}` : bi('No activity', '无记录');
+        const body = day ? `${formatTokensCompact(day.totalTokens)} ${'tokens'} · ${recordedCost(day, currency)} · ${day.calls} ${'calls'}` : 'No activity';
         const attrs = day ? `data-action="calendarSelectDate"${calRichTipRawAttrs('trend-' + date, date, body)}` : 'disabled';
         return `<button type="button" class="cal-trend-day${date === selected ? ' selected' : ''}" data-cal-date="${date}" aria-pressed="${date === selected}" ${attrs} aria-label="${esc(date + ' · ' + body)}">
             <span>${esc(label)}</span><span class="cal-trend-track"><i style="height:${peak ? (value / peak * 100).toFixed(2) : 0}%"></i></span>
             <span>${date.slice(5).replace('-', '/')}</span></button>`;
     });
-    return `<div class="cal-trend"><div class="cal-heatmap-head">${biHtml('Last 7 days', '近 7 天')} · ${metric === 'cost' ? biHtml('API cost', '参考费用') : biHtml('Tokens', tokenUnit)}
-        <span>${biHtml('Select a day for details', '点选日期查看明细')}</span></div>
+    return `<div class="cal-trend"><div class="cal-heatmap-head">${escapeHtml('Last 7 days')} · ${metric === 'cost' ? escapeHtml('API cost') : escapeHtml('Tokens')}
+        <span>${escapeHtml('Select a day for details')}</span></div>
         <div class="cal-trend-grid">${columns.join('')}</div></div>`;
 }
 
@@ -2057,8 +1992,6 @@ function buildHeatmapSection(
     selectedDate: string,
     todayKey: string,
     lang: Language,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     _exportScope?: CalendarExportScope,
 ): string {
     // Align heatmap end to Sunday of anchorDate's ISO week via the shared window resolver
@@ -2081,7 +2014,7 @@ function buildHeatmapSection(
         const colDate = addLocalDays(startMonday, w * 7);
         const m = colDate.getMonth();
         if (m !== lastMonth && (w > 0 || addLocalDays(colDate, 7).getMonth() === m)) {
-            const mText = lang === 'zh' ? MONTH_NAMES_ZH[m] : MONTH_NAMES_EN[m];
+            const mText = MONTH_NAMES_EN[m];
             monthLabels.push(`<span class="cal-hm-month-label" style="grid-column:${w + 1}">${esc(mText)}</span>`);
             lastMonth = m;
         }
@@ -2102,21 +2035,18 @@ function buildHeatmapSection(
             if (day) {
                 const level = computeIntensityLevel(dayMetricValue(day, metricMode), maxVal);
                 const costText = recordedCost(day, currency);
-                const tip = `${dateStr} · ${formatTokensCompact(day.totalTokens)} ${bi('tokens', 'tokens')} · ${costText} · ${day.calls} ${bi('calls', '调用')}${day.isLive ? ` · ${bi('Live', '实时')}` : ''}`;
-                const tipTitle = day.isLive ? `${dateStr} · ${bi('Live', '实时')}` : dateStr;
-                const tipBody = `${formatTokensCompact(day.totalTokens)} ${bi('tokens', 'tokens')} · ${costText} · ${day.calls} ${bi('calls', '调用')}`;
-                const tipMeta = bi(
-                    `Intensity level ${level}/4 (relative to visible peak) · Click to view breakdown.`,
-                    `相对强度 ${level}/4 档（对照当前窗口峰值）· 点击展开当日明细。`,
-                );
+                const tip = `${dateStr} · ${formatTokensCompact(day.totalTokens)} ${'tokens'} · ${costText} · ${day.calls} ${'calls'}${day.isLive ? ` · ${'Live'}` : ''}`;
+                const tipTitle = day.isLive ? `${dateStr} · ${'Live'}` : dateStr;
+                const tipBody = `${formatTokensCompact(day.totalTokens)} ${'tokens'} · ${costText} · ${day.calls} ${'calls'}`;
+                const tipMeta = `Intensity level ${level}/4 (relative to visible peak) · Click to view breakdown.`;
                 const cls = `cal-hm-cell has-data cal-lvl-${level}${isTodayCell ? ' is-today' : ''}${isSelected ? ' selected' : ''}${metricMode === 'cost' ? ' is-cost' : ''}`;
                 colCells.push(`<button type="button" class="${cls}" data-action="calendarSelectDate" data-cal-date="${esc(dateStr)}" data-cal-level="${level}" aria-pressed="${isSelected}"${calRichTipRawAttrs(`cal-hm-${dateStr}`, tipTitle, tipBody, tipMeta)} aria-label="${esc(tip)}">${heatmapTexture(level)}</button>`);
             } else {
-                const emptyTip = `${dateStr} · ${bi('No activity', '无记录')}`;
+                const emptyTip = `${dateStr} · ${'No activity'}`;
                 const emptyBody = isFuture
-                    ? bi('Future date — no recorded activity.', '未来日期，暂无活动记录。')
-                    : bi('No recorded activity on this date.', '当日无活动记录。');
-                const emptyMeta = bi('Relative intensity level 0/4.', '相对强度 0/4 档（无记录）。');
+                    ? 'Future date — no recorded activity.'
+                    : 'No recorded activity on this date.';
+                const emptyMeta = 'Relative intensity level 0/4.';
                 const cls = `cal-hm-cell cal-lvl-0${isTodayCell ? ' is-today' : ''}${isFuture ? ' is-future' : ''}`;
                 colCells.push(`<span class="${cls}" role="img" data-cal-date="${esc(dateStr)}" data-cal-level="0"${calRichTipRawAttrs(`cal-hm-${dateStr}`, dateStr, emptyBody, emptyMeta)} aria-label="${esc(emptyTip)}"></span>`);
             }
@@ -2130,31 +2060,27 @@ function buildHeatmapSection(
     const legendTip = calRichTipAttrs(
         'cal-hm-legend',
         '5-Level Relative Intensity Scale',
-        '5 档相对强度刻度',
         'Each square\'s level (0–4) is scaled relative to the highest-activity day in the visible heatmap window from Less to More.',
-        '每个方格的档位（0–4）按当前可见热力图窗口内的最高峰值日由少到多做相对分档。',
-        bi,
         '0 = none · 1 = <20% · 2 = 20–44% · 3 = 45–74% · 4 = ≥75% of peak.',
-        '0 档 = 无 · 1 档 = <20% · 2 档 = 20–44% · 3 档 = 45–74% · 4 档 = ≥75% 峰值。',
     );
 
     const dayAxisLabels = [0, 2, 4].map(idx => {
-        const label = lang === 'zh' ? DAY_HEADERS_ZH[idx] : DAY_HEADERS_EN[idx];
-        const fullWeekday = bi(FULL_WEEKDAYS_EN[idx], FULL_WEEKDAYS_ZH[idx]);
+        const label = DAY_HEADERS_EN[idx];
+        const fullWeekday = FULL_WEEKDAYS_EN[idx];
         return `<span class="cal-hm-day-label" aria-label="${esc(fullWeekday)}" style="grid-row:${idx + 1}">${esc(label)}</span>`;
     }).join('');
 
     return `
         <div class="cal-heatmap-section" data-cal-heatmap="true">
             <div class="cal-heatmap-head">
-                <span class="cal-heatmap-caption">${biHtml(`${weeks} weeks · relative to peak`, `${weeks} 周 · 按峰值分档`)}</span>
-                <div class="cal-hm-legend" role="group" aria-label="${esc(bi('Activity intensity scale', '活动强度图例'))}"${legendTip}>
-                    <span class="cal-hm-legend-text">${biHtml('Less', '较少')}</span>
+                <span class="cal-heatmap-caption">${escapeHtml(`${weeks} weeks · relative to peak`)}</span>
+                <div class="cal-hm-legend" role="group" aria-label="${esc('Activity intensity scale')}"${legendTip}>
+                    <span class="cal-hm-legend-text">${escapeHtml('Less')}</span>
                     ${legendCells}
-                    <span class="cal-hm-legend-text">${biHtml('More', '较多')}</span>
+                    <span class="cal-hm-legend-text">${escapeHtml('More')}</span>
                 </div>
             </div>
-            <div class="cal-heatmap-scroll" tabindex="0" role="region" aria-label="${esc(bi(`${weeks}-week activity heatmap`, `${weeks} 周活动热力图`))}">
+            <div class="cal-heatmap-scroll" tabindex="0" role="region" aria-label="${esc(`${weeks}-week activity heatmap`)}">
                 <div class="cal-heatmap-inner">
                     <div class="cal-hm-months" style="--cal-hm-weeks:${weeks}">
                         ${monthLabels.join('')}
@@ -2175,9 +2101,7 @@ function buildMonthGridSection(
     metricMode: CalendarMetricMode,
     currency: CurrencyInput,
     selectedDate: string,
-    todayKey: string,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    todayKey: string
 ): string {
     const { daysInMonth, startDay } = getMonthGrid(year, month);
     const prefix = `${year}-${String(month).padStart(2, '0')}-`;
@@ -2189,13 +2113,10 @@ function buildMonthGridSection(
         if (v > maxMonthVal) { maxMonthVal = v; }
     }
 
-    const monthLabel = biHtml(
-        `${MONTH_NAMES_EN[month - 1]} ${year}`,
-        `${year}年${MONTH_NAMES_ZH[month - 1]}`,
-    );
+    const monthLabel = escapeHtml(`${MONTH_NAMES_EN[month - 1]} ${year}`);
 
     const headerCells = DAY_HEADERS_EN
-        .map((enDay, idx) => `<div class="cal-header-cell">${biHtml(enDay, DAY_HEADERS_ZH[idx])}</div>`)
+        .map((enDay, idx) => `<div class="cal-header-cell">${escapeHtml(enDay)}</div>`)
         .join('');
 
     const cells: string[] = [];
@@ -2213,18 +2134,12 @@ function buildMonthGridSection(
             const level = computeIntensityLevel(dayMetricValue(dayData, metricMode), maxMonthVal);
             const highActivity = dayData.calls > 20 || dayData.costUsd > 0.5 || level >= 3;
             const costText = recordedCost(dayData, currency);
-            const tooltip = `${dateStr} · ${formatTokensCompact(dayData.totalTokens)} ${bi('tokens', 'tokens')} · ${costText} · ${dayData.calls} ${bi('calls', '调用')}${dayData.isLive ? ` · ${bi('Live', '实时')}` : ''}`;
-            const tipTitle = dayData.isLive ? `${dateStr} · ${bi('Live', '实时')}` : dateStr;
-            const tipBody = `${formatTokensCompact(dayData.totalTokens)} ${bi('tokens', 'tokens')} · ${costText} · ${dayData.calls} ${bi('calls', '调用')}`;
+            const tooltip = `${dateStr} · ${formatTokensCompact(dayData.totalTokens)} ${'tokens'} · ${costText} · ${dayData.calls} ${'calls'}${dayData.isLive ? ` · ${'Live'}` : ''}`;
+            const tipTitle = dayData.isLive ? `${dateStr} · ${'Live'}` : dateStr;
+            const tipBody = `${formatTokensCompact(dayData.totalTokens)} ${'tokens'} · ${costText} · ${dayData.calls} ${'calls'}`;
             const tipMeta = highActivity
-                ? bi(
-                    `High-activity day (calls > 20, API cost > $0.50, or level ≥ 3; currently level ${level}/4) · Click for details.`,
-                    `高活跃日（调用 > 20、参考费用 > $0.50 或强度 ≥ 3 档，当前 ${level}/4 档）· 点击查看详情。`,
-                )
-                : bi(
-                    `Activity level ${level}/4 (standard dot) · Click for full breakdown.`,
-                    `活动强度 ${level}/4 档（常规圆点）· 点击展开完整明细。`,
-                );
+                ? `High-activity day (calls > 20, API cost > $0.50, or level ≥ 3; currently level ${level}/4) · Click for details.`
+                : `Activity level ${level}/4 (standard dot) · Click for full breakdown.`;
             const miniVal = metricMode === 'cost'
                 ? costText
                 : formatTokensCompact(dayData.totalTokens);
@@ -2246,22 +2161,18 @@ function buildMonthGridSection(
     const monthDotTip = calRichTipAttrs(
         'cal-month-dot-legend',
         'Month Grid Dots & Intensity',
-        '月历圆点与高活跃标记',
         'Each date with recorded usage shows a dot; a highlighted high-activity dot marks heavy usage days.',
-        '有记录的日期下方会显示小圆点；高亮高活跃圆点代表高用量日期。',
-        bi,
         'High-activity rule: calls > 20, API cost > $0.50, or relative level ≥ 3.',
-        '高活跃判定：当日调用 > 20 次、API 参考费用 > $0.50 或相对强度 ≥ 3 档。',
     );
 
     return `
         <div class="cal-month-section">
             <div class="cal-nav">
-                <button type="button" class="cal-nav-btn" aria-label="${esc(bi('Previous month', '上个月'))}" data-cal-nav="prev" data-cal-year="${prevYear}" data-cal-month="${prevMonth}">
+                <button type="button" class="cal-nav-btn" aria-label="${esc('Previous month')}" data-cal-nav="prev" data-cal-year="${prevYear}" data-cal-month="${prevMonth}">
                     ${CHEVRON_LEFT}
                 </button>
                 <span class="cal-month-label"${monthDotTip}>${monthLabel}</span>
-                <button type="button" class="cal-nav-btn" aria-label="${esc(bi('Next month', '下个月'))}" data-cal-nav="next" data-cal-year="${nextYear}" data-cal-month="${nextMonth}">
+                <button type="button" class="cal-nav-btn" aria-label="${esc('Next month')}" data-cal-nav="next" data-cal-year="${nextYear}" data-cal-month="${nextMonth}">
                     ${CHEVRON_RIGHT}
                 </button>
             </div>
@@ -2291,9 +2202,7 @@ function buildPeriodBarsHtml(
     bars: readonly PeriodBarDatum[],
     metricMode: CalendarMetricMode,
     currency: CurrencyInput,
-    emptyTextHtml: string,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    emptyTextHtml: string
 ): string {
     const hasAny = bars.some(b => b.activeDays > 0);
     if (!hasAny) {
@@ -2316,20 +2225,20 @@ function buildPeriodBarsHtml(
         const pct = maxVal > 0 ? (v / maxVal) * 100 : 0;
         const isPeak = peakBar && peakBar.key === b.key && v > 0;
         const valText = !b.activeDays ? '—' : metricMode === 'cost' ? recordedCost(b, currency) : formatTokensCompact(b.tokens);
-        const secondaryText = !b.activeDays ? bi('No records', '暂无记录') : metricMode === 'cost'
-            ? `${formatTokensCompact(b.tokens)} · ${b.calls} ${bi('calls', '调用')}`
-            : `${recordedCost(b, currency)} · ${b.calls} ${bi('calls', '调用')}`;
+        const secondaryText = !b.activeDays ? 'No records' : metricMode === 'cost'
+            ? `${formatTokensCompact(b.tokens)} · ${b.calls} ${'calls'}`
+            : `${recordedCost(b, currency)} · ${b.calls} ${'calls'}`;
         const costStr = recordedCost(b, currency);
-        const tip = `${b.label} (${b.sublabel}) · ${formatTokensCompact(b.tokens)} ${bi('tokens', 'tokens')} · ${costStr} · ${b.calls} ${bi('calls', '调用')}`;
+        const tip = `${b.label} (${b.sublabel}) · ${formatTokensCompact(b.tokens)} ${'tokens'} · ${costStr} · ${b.calls} ${'calls'}`;
         const tipTitle = `${b.label} (${b.sublabel})`;
-        const tipBody = `${formatTokensCompact(b.tokens)} ${bi('tokens', 'tokens')} · ${costStr} · ${b.calls} ${bi('calls', '调用')} · ${b.activeDays} ${bi('active days', '活跃天')}`;
+        const tipBody = `${formatTokensCompact(b.tokens)} ${'tokens'} · ${costStr} · ${b.calls} ${'calls'} · ${b.activeDays} ${'active days'}`;
 
         const jumpAttrs = b.jumpYear && b.jumpMonth
             ? ` data-cal-nav="jump" data-cal-year="${b.jumpYear}" data-cal-month="${b.jumpMonth}"`
             : (b.jumpDate ? ` data-action="calendarJumpDate" data-cal-date="${esc(b.jumpDate)}"` : '');
         const tipMeta = jumpAttrs
-            ? bi('Click to jump to this period in Daily view · Bar width scales to peak period.', '点击跳转至该区间日视图 · 柱宽按峰值区间缩放。')
-            : bi('No recorded activity in this period.', '该区间暂无活动记录。');
+            ? 'Click to jump to this period in Daily view · Bar width scales to peak period.'
+            : 'No recorded activity in this period.';
         const tag = jumpAttrs ? 'button type="button"' : 'div';
         const closeTag = jumpAttrs ? 'button' : 'div';
 
@@ -2353,9 +2262,9 @@ function buildPeriodBarsHtml(
 
     const peakCallout = peakBar ? `
         <div class="cal-peak-banner">
-            <span class="cal-peak-label">${biHtml('Peak Period', '峰值区间')}:</span>
+            <span class="cal-peak-label">${escapeHtml('Peak Period')}:</span>
             <strong class="cal-peak-val">${esc(peakBar.label)} (${esc(peakBar.sublabel)})</strong>
-            <span class="cal-peak-meta">${formatTokensCompact(peakBar.tokens)} ${biHtml('tokens', 'tokens')}${peakBar.costUsd > 0 ? ` · ${esc(formatCostValue(peakBar.costUsd, currency))}` : ''}</span>
+            <span class="cal-peak-meta">${formatTokensCompact(peakBar.tokens)} ${escapeHtml('tokens')}${peakBar.costUsd > 0 ? ` · ${esc(formatCostValue(peakBar.costUsd, currency))}` : ''}</span>
         </div>` : '';
 
     return `${peakCallout}<div class="cal-bar-chart">${rows}</div>`;
@@ -2365,9 +2274,7 @@ function buildWeeklyChartSection(
     filteredDays: Map<string, AggregatedCalendarDay>,
     nowDate: Date,
     metricMode: CalendarMetricMode,
-    currency: CurrencyInput,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    currency: CurrencyInput
 ): string {
     // Shares resolveWeekly16Window() with filterDaysForRange / buildCalendarExportData
     // so the 16-week display bars and 16-week CSV/JSON/Markdown exports match 1:1.
@@ -2409,9 +2316,7 @@ function buildWeeklyChartSection(
         bars,
         metricMode,
         currency,
-        biHtml('No weekly activity recorded in the last 16 weeks.', '近 16 周暂无活动记录。'),
-        bi,
-        biHtml,
+        escapeHtml('No weekly activity recorded in the last 16 weeks.')
     )}</div>`;
 }
 
@@ -2419,9 +2324,7 @@ function buildMonthlyChartSection(
     filteredDays: Map<string, AggregatedCalendarDay>,
     nowDate: Date,
     metricMode: CalendarMetricMode,
-    currency: CurrencyInput,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    currency: CurrencyInput
 ): string {
     const bars: PeriodBarDatum[] = [];
     const byYm = new Map<string, PeriodBarDatum>();
@@ -2434,7 +2337,7 @@ function buildMonthlyChartSection(
         const datum: PeriodBarDatum = {
             key: ym,
             label: ym,
-            sublabel: bi(MONTH_NAMES_EN[m - 1], MONTH_NAMES_ZH[m - 1]),
+            sublabel: MONTH_NAMES_EN[m - 1],
             tokens: 0,
             costUsd: 0,
             calls: 0,
@@ -2461,9 +2364,7 @@ function buildMonthlyChartSection(
         bars,
         metricMode,
         currency,
-        biHtml('No monthly activity recorded in the last 12 months.', '近 12 个月暂无活动记录。'),
-        bi,
-        biHtml,
+        escapeHtml('No monthly activity recorded in the last 12 months.')
     )}</div>`;
 }
 
@@ -2471,9 +2372,7 @@ function buildYearChartSection(
     filteredDays: Map<string, AggregatedCalendarDay>,
     year: number,
     metricMode: CalendarMetricMode,
-    currency: CurrencyInput,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    currency: CurrencyInput
 ): string {
     const bars: PeriodBarDatum[] = [];
     const byYm = new Map<string, PeriodBarDatum>();
@@ -2482,7 +2381,7 @@ function buildYearChartSection(
         const ym = `${year}-${String(m).padStart(2, '0')}`;
         const datum: PeriodBarDatum = {
             key: ym,
-            label: bi(`${MONTH_NAMES_EN[m - 1]} ${year}`, `${year}年${MONTH_NAMES_ZH[m - 1]}`),
+            label: `${MONTH_NAMES_EN[m - 1]} ${year}`,
             sublabel: ym,
             tokens: 0,
             costUsd: 0,
@@ -2510,9 +2409,7 @@ function buildYearChartSection(
         bars,
         metricMode,
         currency,
-        biHtml(`No activity recorded for ${year} yet.`, `${year} 年暂无活动记录。`),
-        bi,
-        biHtml,
+        escapeHtml(`No activity recorded for ${year} yet.`)
     )}</div>`;
 }
 
@@ -2520,13 +2417,11 @@ function buildAllTimeStripSection(
     filteredDays: Map<string, AggregatedCalendarDay>,
     metricMode: CalendarMetricMode,
     currency: CurrencyInput,
-    todayKey: string,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
+    todayKey: string
 ): string {
     const allSorted = [...filteredDays.values()].sort((a, b) => a.date.localeCompare(b.date));
     if (allSorted.length === 0) {
-        return `<p class="cal-summary-empty">${biHtml('No recorded activity history yet.', '暂无累计活动历史。')}</p>`;
+        return `<p class="cal-summary-empty">${escapeHtml('No recorded activity history yet.')}</p>`;
     }
 
     // Group by YYYY-MM for proportional cumulative strip
@@ -2591,13 +2486,10 @@ function buildAllTimeStripSection(
         const tone = idx % 4;
         const isPeak = s.ym === peakSpan.ym;
         const costStr = recordedCost(s, currency);
-        const tip = `${s.ym} · ${share.toFixed(1)}% · ${formatTokensCompact(s.tokens)} ${bi('tokens', 'tokens')} · ${costStr} · ${s.days} ${bi('days', '天')}`;
+        const tip = `${s.ym} · ${share.toFixed(1)}% · ${formatTokensCompact(s.tokens)} ${'tokens'} · ${costStr} · ${s.days} ${'days'}`;
         const segTitle = `${s.ym} · ${share.toFixed(1)}%`;
-        const segBody = `${formatTokensCompact(s.tokens)} ${bi('tokens', 'tokens')} · ${costStr} · ${s.calls} ${bi('calls', '调用')} · ${s.days} ${bi('active days', '活跃天')}`;
-        const segMeta = bi(
-            `Proportional share of all-time ${useCostMetric ? 'API reference cost' : 'tokens'} · Click to jump to ${s.ym}.`,
-            `占历史累计${useCostMetric ? ' API 参考金额' : ' Token 总量'}的比例 · 点击跳转至 ${s.ym} 月历。`,
-        );
+        const segBody = `${formatTokensCompact(s.tokens)} ${'tokens'} · ${costStr} · ${s.calls} ${'calls'} · ${s.days} ${'active days'}`;
+        const segMeta = `Proportional share of all-time ${useCostMetric ? 'API reference cost' : 'tokens'} · Click to jump to ${s.ym}.`;
         const nav = `data-cal-nav="jump" data-cal-year="${s.year}" data-cal-month="${s.month}"`;
         monthLinks.push(`<button type="button" class="cal-export-btn" ${nav} aria-label="${esc(tip)}">${s.ym} · ${esc(useCostMetric ? costStr : formatTokensCompact(s.tokens))}</button>`);
         return share > 0 ? `<button type="button" class="cal-cum-seg cal-cum-tone-${tone}${isPeak ? ' is-peak' : ''}" style="width:${share}%" ${nav}${calRichTipRawAttrs(`cal-cum-${s.ym}`, segTitle, segBody, segMeta)} aria-label="${esc(tip)}"></button>` : '';
@@ -2607,28 +2499,28 @@ function buildAllTimeStripSection(
         <div class="cal-alltime-section" data-cal-chart="all">
             <div class="cal-cum-header">
                 <span class="cal-cum-span-range">${esc(allSorted[0].date)} → ${esc(allSorted[allSorted.length - 1].date)}</span>
-                <span class="cal-cum-span-count">${spans.length} ${biHtml('months', '个月')} · ${allSorted.length} ${biHtml('active days', '活跃天')}</span>
+                <span class="cal-cum-span-count">${spans.length} ${escapeHtml('months')} · ${allSorted.length} ${escapeHtml('active days')}</span>
             </div>
-            <div class="cal-cum-strip" role="group" aria-label="${esc(bi('All-time proportional cumulative activity', '累计总量占比条'))}">
+            <div class="cal-cum-strip" role="group" aria-label="${esc('All-time proportional cumulative activity')}">
                 ${segments}
             </div>
-            <details id="calMonthLinks" class="usage-fold"><summary>${biHtml('Monthly amounts', '查看各月数值')}</summary>${monthLinks.join(' ')}</details>
+            <details id="calMonthLinks" class="usage-fold"><summary>${escapeHtml('Monthly amounts')}</summary>${monthLinks.join(' ')}</details>
             <div class="cal-peak-callouts">${spanGrandTotal > 0 ? `
                 <button type="button" class="cal-peak-chip" data-action="calendarJumpDate" data-cal-date="${esc(peakDay.date)}">
-                    <span class="cal-peak-chip-k">${biHtml('Peak Day', '单日峰值')}</span>
+                    <span class="cal-peak-chip-k">${escapeHtml('Peak Day')}</span>
                     <strong class="cal-peak-chip-v">${esc(peakDay.date)}</strong>
                     <span class="cal-peak-chip-m">${formatTokensCompact(peakDay.totalTokens)}${peakDay.costUsd > 0 ? ` · ${esc(formatCostValue(peakDay.costUsd, currency))}` : ''}</span>
                 </button>
                 <button type="button" class="cal-peak-chip" data-cal-nav="jump" data-cal-year="${peakSpan.year}" data-cal-month="${peakSpan.month}">
-                    <span class="cal-peak-chip-k">${biHtml('Peak Month', '峰值月份')}</span>
+                    <span class="cal-peak-chip-k">${escapeHtml('Peak Month')}</span>
                     <strong class="cal-peak-chip-v">${esc(peakSpan.ym)}</strong>
                     <span class="cal-peak-chip-m">${formatTokensCompact(peakSpan.tokens)}${peakSpan.costUsd > 0 ? ` · ${esc(formatCostValue(peakSpan.costUsd, currency))}` : ''}</span>
                 </button>
                 ` : ''}
                 <div class="cal-peak-chip is-static">
-                    <span class="cal-peak-chip-k">${biHtml('Longest Streak', '最长连续活跃')}</span>
-                    <strong class="cal-peak-chip-v">${streaks.longestStreak} ${biHtml('days', '天')}</strong>
-                    <span class="cal-peak-chip-m">${biHtml('Current', '当前')}: ${streaks.currentStreak}${biHtml('d', '天')}</span>
+                    <span class="cal-peak-chip-k">${escapeHtml('Longest Streak')}</span>
+                    <strong class="cal-peak-chip-v">${streaks.longestStreak} ${escapeHtml('days')}</strong>
+                    <span class="cal-peak-chip-m">${escapeHtml('Current')}: ${streaks.currentStreak}${escapeHtml('d')}</span>
                 </div>
             </div>
         </div>`;
@@ -2641,8 +2533,6 @@ function buildRangeSummaryFooter(
     currency: CurrencyInput,
     subscription: SubscriptionConfig | null,
     lang: Language,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     quotaCapSummary: QuotaCapUiSummary | null,
     technical: boolean,
     rangeLabel: string,
@@ -2679,12 +2569,8 @@ function buildRangeSummaryFooter(
     const roiTip = calRichTipAttrs(
         'cal-range-roi',
         'Plan ROI Reference',
-        '订阅方案 ROI 参考',
         'API Equivalent Reference Ratio, Not Actual Bill. Compares estimated public API value against prorated subscription fee.',
-        'API 等效参考比，非实际账单。将区间用量的等效 API 参考估值与按天折算的订阅月费进行对比。',
-        bi,
         `Formula: API reference value ÷ (monthly fee × ${safeSpan}d ÷ 30d).`,
-        `计算公式：API 参考估值 ÷（月费 × ${safeSpan} 天 ÷ 30 天）。`,
     );
     const capPools = quotaCapSummary ? Object.values(quotaCapSummary.pools) : [];
     const hasCapData = capPools.some(p => p.fiveHour.projection.isEstimated || p.weekly.projection.isEstimated);
@@ -2696,16 +2582,16 @@ function buildRangeSummaryFooter(
     const roiHtml = (roi || hasCapData) ? `
         <details class="cal-roi-advanced" id="calPlanRoiAdvanced" data-cal-roi-advanced="true" data-state-key="cal-plan-roi-advanced">
             <summary class="cal-roi-advanced-summary">
-                <span>${biHtml('Advanced', '高级')} · ${roi ? technical ? tHtml('usage.planRoiTitle', lang) : biHtml('Compared with prorated plan fee', '与按天折算的订阅费对比') : tHtml('quota.estApiEqvCap', lang)}${roi && capPools.length > 0 ? ` · ${tHtml('quota.estApiEqvCap', lang)}` : ''}</span>
+                <span>${escapeHtml('Advanced')} · ${roi ? technical ? tHtml('usage.planRoiTitle', lang) : escapeHtml('Compared with prorated plan fee') : tHtml('quota.estApiEqvCap', lang)}${roi && capPools.length > 0 ? ` · ${tHtml('quota.estApiEqvCap', lang)}` : ''}</span>
                 <span class="cal-roi-summary-pill">${roi ? ratio : esc(capPools.find(p => p.primary.projection.isEstimated)?.primary.projection.formattedCap || '—')}</span>
             </summary>
             ${roi ? `<div class="cal-roi-banner" data-cal-roi="true"${roiTip}>
                 <span class="cal-roi-badge">
-                    <strong>${esc(bi(roi.planLabelEn, roi.planLabelZh))}${technical ? ' ROI' : ''}</strong>
-                    ${ratio} ${subtotal && withCost ? biHtml('Partial total', '已知小计') : ''}
+                    <strong>${esc(roi.planLabelEn)}${technical ? ' ROI' : ''}</strong>
+                    ${ratio} ${subtotal && withCost ? escapeHtml('Partial total') : ''}
                     (${withCost ? esc(formatCurrencyAmount(roi.apiReferenceValueUsd, currency)) : '—'} / ${spanDays ? esc(formatCurrencyAmount(roi.proratedFeeUsd, currency)) : '—'})
                 </span>
-                <span class="cal-roi-note" data-roi-disclaimer="true">${biHtml('API Equivalent Reference Ratio, Not Actual Bill', 'API 等效参考比，非实际账单')}</span>
+                <span class="cal-roi-note" data-roi-disclaimer="true">${escapeHtml('API Equivalent Reference Ratio, Not Actual Bill')}</span>
             </div>` : ''}
             ${quotaCapsHtml}
         </details>` : '';
@@ -2713,72 +2599,56 @@ function buildRangeSummaryFooter(
     const rangeCostTip = calRichTipAttrs(
         'cal-range-cost',
         'API Reference Cost (Est.)',
-        'API 参考费用（估算）',
         'Total estimated cost for this range computed from public per-1M token API list rates (or your custom rates).',
-        '当前区间按公开 API 每百万 Token 单价（或自定义单价）累计估算的参考费用。',
-        bi,
         'Reference estimate only — matches API Cost metric toggle, not actual subscription billing.',
-        '与上方「API 参考金额」同一口径，仅供参考，并非实际订阅扣费。',
     );
     const calAvgTip = calRichTipAttrs(
         'cal-range-cal-avg',
         'Calendar Daily Avg',
-        '折合每天（自然日均）',
         `Divides range total by every calendar day in this span (${safeSpan}d), including zero-activity days.`,
-        `用区间总量除以该跨度内的全部自然日（${safeSpan} 天），包含无记录的空闲日。`,
-        bi,
         `Denominator: ${safeSpan} calendar days (vs Active Day Avg which divides by ${activeDays} active days).`,
-        `分母：${safeSpan} 个自然日（与右侧「活跃日均」按 ${activeDays} 个活跃日相除不同）。`,
     );
     const activeAvgTip = calRichTipAttrs(
         'cal-range-active-avg',
         'Active Day Avg',
-        '活跃日均',
         `Divides range total only by days with recorded activity (${activeDays}d), matching the X/d figure on the top KPI cards.`,
-        `仅用区间总量除以有记录的活跃天数（${activeDays} 天），与顶部 KPI 卡片的「/天」口径一致。`,
-        bi,
         `Denominator: ${activeDays} active days (idle days excluded).`,
-        `分母：${activeDays} 个活跃天（不含空闲日）。`,
     );
     const streakTip = calRichTipAttrs(
         'cal-range-streak',
         'Activity Streak',
-        '连续活跃天数',
         'Number of consecutive calendar days with recorded usage ending today or yesterday.',
-        '截至今日或昨日的连续有使用记录的天数。',
-        bi,
         `Current: ${streaks.currentStreak}d · Best in range: ${streaks.longestStreak}d.`,
-        `当前连续：${streaks.currentStreak} 天 · 区间最长：${streaks.longestStreak} 天。`,
     );
 
     return `
-        <footer class="cal-range-footer" aria-label="${esc(bi('Range summary', '区间统计摘要'))}">
-            <div class="cal-source-note">${biHtml('Daily totals', '每日汇总')} · ${esc(rangeLabel)}</div>
+        <footer class="cal-range-footer" aria-label="${esc('Range summary')}">
+            <div class="cal-source-note">${escapeHtml('Daily totals')} · ${esc(rangeLabel)}</div>
             <div class="cal-range-grid">
                 <div class="cal-range-item">
-                    <div class="cal-range-label">${biHtml('Range Total', '区间合计')}</div>
+                    <div class="cal-range-label">${escapeHtml('Range Total')}</div>
                     <div class="cal-range-val">${formatTokensCompact(totalTokens)}</div>
-                    <div class="cal-range-sub">${totalCalls} ${biHtml('calls', '调用')}</div>
+                    <div class="cal-range-sub">${totalCalls} ${escapeHtml('calls')}</div>
                 </div>
                 <div class="cal-range-item"${rangeCostTip}>
-                    <div class="cal-range-label">${subtotal && withCost ? biHtml('Partial total', '已知小计') : biHtml('API estimate', '估算费用')}</div>
+                    <div class="cal-range-label">${subtotal && withCost ? escapeHtml('Partial total') : escapeHtml('API estimate')}</div>
                     <div class="cal-range-val">${esc(costDisplay)}</div>
-                    <div class="cal-range-sub">${esc(preset.code)} · ${activeDays ? biHtml(`${withCost}/${activeDays} days with amounts`, `${withCost}/${activeDays} 天有金额`) : biHtml('No records', '暂无记录')}</div>
+                    <div class="cal-range-sub">${esc(preset.code)} · ${activeDays ? escapeHtml(`${withCost}/${activeDays} days with amounts`) : escapeHtml('No records')}</div>
                 </div>
                 <div class="cal-range-item"${calAvgTip}>
-                    <div class="cal-range-label">${biHtml('Calendar Daily Avg', '折合每天')}</div>
+                    <div class="cal-range-label">${escapeHtml('Calendar Daily Avg')}</div>
                     <div class="cal-range-val">${formatTokensCompact(calDailyAvgTok)}</div>
-                    <div class="cal-range-sub">${complete ? esc(formatCurrencyAmount(calDailyAvgCost, currency)) : '—'} · ${safeSpan}${biHtml('d', '天')}</div>
+                    <div class="cal-range-sub">${complete ? esc(formatCurrencyAmount(calDailyAvgCost, currency)) : '—'} · ${safeSpan}${escapeHtml('d')}</div>
                 </div>
                 <div class="cal-range-item"${activeAvgTip}>
-                    <div class="cal-range-label">${biHtml(`Active Day Avg (${activeDays}d)`, `活跃日均 (${activeDays}天)`)}</div>
+                    <div class="cal-range-label">${escapeHtml(`Active Day Avg (${activeDays}d)`)}</div>
                     <div class="cal-range-val">${formatTokensCompact(activeDailyAvgTok)}</div>
                     <div class="cal-range-sub">${complete ? esc(formatCurrencyAmount(activeDailyAvgCost, currency)) : '—'}</div>
                 </div>
                 <div class="cal-range-item"${streakTip}>
-                    <div class="cal-range-label">${biHtml('Streak', '连续活跃')}</div>
-                    <div class="cal-range-val">${streaks.currentStreak}${biHtml('d', '天')}</div>
-                    <div class="cal-range-sub">${biHtml('Best', '最长')}: ${streaks.longestStreak}${biHtml('d', '天')}</div>
+                    <div class="cal-range-label">${escapeHtml('Streak')}</div>
+                    <div class="cal-range-val">${streaks.currentStreak}${escapeHtml('d')}</div>
+                    <div class="cal-range-sub">${escapeHtml('Best')}: ${streaks.longestStreak}${escapeHtml('d')}</div>
                 </div>
             </div>
             ${roiHtml}
@@ -2801,8 +2671,7 @@ function buildWorkspaceLeaderboardCard(
     currency: CurrencyInput,
     lang: Language,
     identities: CalendarRenderOptions['workspaceDisplayIdentities'],
-    metric: CalendarMetricMode,
-    biHtml: (en: string, zh: string) => string,
+    metric: CalendarMetricMode
 ): string {
     if (!leaderboard.rows.length) { return ''; }
     const cost = metric === 'cost';
@@ -2816,7 +2685,7 @@ function buildWorkspaceLeaderboardCard(
         const label = handle && identity?.workspaceLabel?.trim();
         const labelHtml = row.isUnattributed
             ? `<span class="cal-ws-name is-unattributed">${tHtml('usage.unattributed', lang)}</span>`
-            : `<span class="cal-ws-name">${label ? esc(label) : biHtml(`Project #${idx + 1}`, `项目 #${idx + 1}`)}</span>`;
+            : `<span class="cal-ws-name">${label ? esc(label) : escapeHtml(`Project #${idx + 1}`)}</span>`;
         const barPct = max ? value(row) / max * 100 : 0;
         const costStr = row.knownCostUsd > 0
             ? formatCurrencyAmount(row.knownCostUsd, currency)
@@ -2829,10 +2698,10 @@ function buildWorkspaceLeaderboardCard(
         const key = handle ? ` id="cal-ws-${handle.slice(2)}" data-workspace-handle="${handle}"` : '';
         return `<details class="cal-ws-row${row.isUnattributed ? ' is-unattributed' : ''}"${key} data-workspace-unattributed="${row.isUnattributed}">
             <summary>
-                <span class="cal-ws-head">${labelHtml}<span class="cal-ws-metrics"><span>${safeCalls} ${biHtml('calls', '调用')}</span><span>${formatTokensCompact(row.totalTokens)} Token</span><strong>${esc(costStr)}</strong>${unpricedHtml}</span></span>
+                <span class="cal-ws-head">${labelHtml}<span class="cal-ws-metrics"><span>${safeCalls} ${escapeHtml('calls')}</span><span>${formatTokensCompact(row.totalTokens)} Token</span><strong>${esc(costStr)}</strong>${unpricedHtml}</span></span>
                 <span class="cal-ws-bar-track"><span class="cal-ws-bar-fill${row.isUnattributed ? ' is-unattributed' : ''}" style="width:${barPct}%"></span></span>
             </summary>
-            <div class="cal-ws-metrics">${biHtml('Input', '输入')} ${formatTokensCompact(row.inputTokens)} · ${biHtml('Cache read', '缓存读取')} ${formatTokensCompact(row.cacheReadTokens)} · ${biHtml('Cache write', '缓存写入')} ${formatTokensCompact(row.cacheCreationTokens)} · ${biHtml('Output', '输出')} ${formatTokensCompact(row.outputTokens)}</div>
+            <div class="cal-ws-metrics">${escapeHtml('Input')} ${formatTokensCompact(row.inputTokens)} · ${escapeHtml('Cache read')} ${formatTokensCompact(row.cacheReadTokens)} · ${escapeHtml('Cache write')} ${formatTokensCompact(row.cacheCreationTokens)} · ${escapeHtml('Output')} ${formatTokensCompact(row.outputTokens)}</div>
         </details>`;
     });
     const safeTotalUnpriced = safeCalInt(leaderboard.totals.unpricedCalls);
@@ -2842,10 +2711,10 @@ function buildWorkspaceLeaderboardCard(
     return `<section class="card cal-workspace-card" id="calWorkspaceLeaderboard" data-workspace-leaderboard="true">
         <div class="cal-card-head cal-ws-card-head">
             <h2>${ICON.folder} <span>${tHtml('usage.workspaceLeaderboard', lang)}</span></h2>
-            <span class="cal-ws-metrics">${cost ? biHtml('By known cost', '按已知费用') : biHtml('By tokens', '按 Token 用量')} · ${biHtml('Expand for details', '展开看明细')}${totalUnpricedBadge}</span>
+            <span class="cal-ws-metrics">${cost ? escapeHtml('By known cost') : escapeHtml('By tokens')} · ${escapeHtml('Expand for details')}${totalUnpricedBadge}</span>
         </div>
         <div class="cal-ws-list">${rowsHtml.slice(0, 5).join('')}
-            ${rowsHtml.length > 5 ? `<details id="calMoreProjects" class="usage-fold"><summary>${biHtml('More projects', '更多项目')} · ${rowsHtml.length - 5}</summary>${rowsHtml.slice(5).join('')}</details>` : ''}
+            ${rowsHtml.length > 5 ? `<details id="calMoreProjects" class="usage-fold"><summary>${escapeHtml('More projects')} · ${rowsHtml.length - 5}</summary>${rowsHtml.slice(5).join('')}</details>` : ''}
         </div>
     </section>`;
 }
@@ -2856,8 +2725,6 @@ function buildSwarmGroupCostCard(
     currency: CurrencyInput,
     lang: Language,
     privacyMasked: boolean,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     topology: SwarmTopologySnapshot | undefined,
 ): string {
     const entries = [
@@ -2869,9 +2736,9 @@ function buildSwarmGroupCostCard(
     const groupsHtml = entries.map(({ summary, source }, gi) => {
         const rootId = summary.rootId;
         const group = privacyMasked ? undefined : topology?.groupsByRootId.get(rootId);
-        const groupAlias = bi(`Group #${gi + 1}`, `智能体组 #${gi + 1}`);
+        const groupAlias = `Group #${gi + 1}`;
         const displayRoot = group?.title || groupAlias;
-        const scopeLabel = source === 'session' ? biHtml('Current group · session history', '当前组 · 会话历史') : biHtml('Selected period · ledger', '所选时段 · 账本');
+        const scopeLabel = source === 'session' ? escapeHtml('Current group · session history') : escapeHtml('Selected period · ledger');
         const members = Object.values(summary.directCostByMember);
         const withCalls = members.filter(m => m.callCount > 0).length;
         const root = summary.directCostByMember[summary.rootId];
@@ -2881,7 +2748,7 @@ function buildSwarmGroupCostCard(
         const memberRows = members.map((m, mi) => {
             const isRoot = m.cascadeId === summary.rootId;
             const name = privacyMasked ? undefined : topology?.nodesById.get(m.cascadeId)?.memberName;
-            const alias = isRoot ? bi('Coordinator', '主智能体') : bi(`Member #${mi + 1}`, `成员 #${mi + 1}`);
+            const alias = isRoot ? 'Coordinator' : `Member #${mi + 1}`;
             const memberLabel = name || alias;
             const safeMemberCalls = safeCalInt(m.callCount);
             const safeMemberUnpriced = safeCalInt(m.unpricedCallCount);
@@ -2891,7 +2758,7 @@ function buildSwarmGroupCostCard(
             const amount = m.pricedCallCount > 0 ? safeCalNum(m.directCostUsd) : null;
             return `<div class="cal-swarm-member"${amount !== null ? ` data-swarm-direct-cost="${amount}"` : ''}>
                 <span class="cal-swarm-member-id">${esc(memberLabel)}</span>
-                <span class="cal-swarm-member-vals">${safeMemberCalls ? `<span>${safeMemberCalls} ${biHtml('calls', '次调用')}</span><strong>${esc(costText(m.directCostUsd, amount !== null))}</strong>` : tHtml('swarm.noCalls', lang)}${memberUnpriced}</span>
+                <span class="cal-swarm-member-vals">${safeMemberCalls ? `<span>${safeMemberCalls} ${escapeHtml('calls')}</span><strong>${esc(costText(m.directCostUsd, amount !== null))}</strong>` : tHtml('swarm.noCalls', lang)}${memberUnpriced}</span>
             </div>`;
         }).join('');
         const safeUniqueCalls = safeCalInt(summary.uniqueCallCount);
@@ -2900,11 +2767,11 @@ function buildSwarmGroupCostCard(
         return `<div class="cal-swarm-group" data-swarm-source="${source}"${summary.pricedCallCount > 0 ? ` data-swarm-group-total="${safeGroupTotal}"` : ''} data-swarm-unpriced-calls="${safeGroupUnpriced}">
             <div class="cal-swarm-group-head">
                 <strong>${scopeLabel} · ${esc(displayRoot)}</strong>
-                <span class="cal-swarm-group-total"><strong>${esc(costText(safeGroupTotal, summary.pricedCallCount > 0))}</strong> · ${safeUniqueCalls} ${biHtml('unique calls', '次去重调用')}${safeGroupUnpriced > 0 ? ` · <span class="cal-ws-unpriced">${tHtml('swarm.unpricedCalls', lang)}: ${safeGroupUnpriced}</span>` : ''}</span>
+                <span class="cal-swarm-group-total"><strong>${esc(costText(safeGroupTotal, summary.pricedCallCount > 0))}</strong> · ${safeUniqueCalls} ${escapeHtml('unique calls')}${safeGroupUnpriced > 0 ? ` · <span class="cal-ws-unpriced">${tHtml('swarm.unpricedCalls', lang)}: ${safeGroupUnpriced}</span>` : ''}</span>
             </div>
             <div class="cal-swarm-split-meta">
                 <span>${tHtml('swarm.rootLabel', lang)}: ${esc(costText(summary.coordinatorDirectCostUsd, Boolean(root?.pricedCallCount)))}</span>
-                <span>${biHtml('Workers', '子成员')}: ${esc(costText(summary.workersDirectCostUsd, workerPriced))}</span>
+                <span>${escapeHtml('Workers')}: ${esc(costText(summary.workersDirectCostUsd, workerPriced))}</span>
             </div>
             ${memberRows ? `<details id="cal-swarm-members-${source}-${gi + 1}"><summary>${tHtml('swarm.costCoverage', lang)} ${withCalls}/${members.length}</summary><div class="cal-swarm-members">${memberRows}</div></details>` : ''}
         </div>`;
@@ -2914,15 +2781,15 @@ function buildSwarmGroupCostCard(
         <div class="cal-card-head">
             <h2>${ICON.bolt} <span>${tHtml('swarm.groupCost', lang)}</span></h2>
         </div>
-        <p class="cal-swarm-note">${biHtml('API reference cost of recorded calls. Members without call records are excluded.', '按已记录调用估算 API 费用，未计入缺少调用记录的成员。')}</p>
+        <p class="cal-swarm-note">${escapeHtml('API reference cost of recorded calls. Members without call records are excluded.')}</p>
         <div class="cal-swarm-groups">${groupsHtml}</div>
-        ${periodCosts && Object.keys(periodCosts).length ? `<p class="cal-swarm-note">${biHtml('Ledger totals use the calls retained for this period. Older records can combine several calls from the same execution and understate costs.', '账本仅统计所选时段留存的调用。旧记录可能合并同一轮执行中的多次调用，使估算偏低。')}</p>` : ''}
+        ${periodCosts && Object.keys(periodCosts).length ? `<p class="cal-swarm-note">${escapeHtml('Ledger totals use the calls retained for this period. Older records can combine several calls from the same execution and understate costs.')}</p>` : ''}
     </section>`;
 }
 
 // ─── Day Detail Drawer (with Token Breakdown, Model Proportion Bars & Cycles) ─
 
-function formatSurfaceBadgeHtml(surface: UsageSurface, biHtml: (en: string, zh: string) => string): string {
+function formatSurfaceBadgeHtml(surface: UsageSurface): string {
     switch (surface) {
         case 'app':
             return `<span class="cal-source-badge cal-source-app">App</span>`;
@@ -2932,7 +2799,7 @@ function formatSurfaceBadgeHtml(surface: UsageSurface, biHtml: (en: string, zh: 
             return `<span class="cal-source-badge cal-source-cli">CLI</span>`;
         case 'unknown':
         default:
-            return `<span class="cal-source-badge cal-source-unknown">${biHtml('Unlabeled', '未区分来源')}</span>`;
+            return `<span class="cal-source-badge cal-source-unknown">${escapeHtml('Unlabeled')}</span>`;
     }
 }
 
@@ -2943,19 +2810,17 @@ function buildDayDetail(
     currency: CurrencyInput,
     metricMode: CalendarMetricMode,
     isOpen: boolean,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     exportsHtml: string,
     technical: boolean,
     privacyMasked = false,
 ): string {
     const todayBadge = dateStr === todayKey
-        ? `<span class="badge info-badge cal-today-badge"><span>${biHtml('Today', '今天')}</span></span>`
+        ? `<span class="badge info-badge cal-today-badge"><span>${escapeHtml('Today')}</span></span>`
         : '';
     const liveBadge = day.isLive
-        ? `<span class="cal-live-badge">${biHtml('Live', '实时')}</span>`
+        ? `<span class="cal-live-badge">${escapeHtml('Live')}</span>`
         : '';
-    const sourceBadges = day.sources.map(s => formatSurfaceBadgeHtml(s, biHtml)).join('');
+    const sourceBadges = day.sources.map(s => formatSurfaceBadgeHtml(s)).join('');
 
     const { preset } = resolveCurrencyConfig(currency);
     const dayCostStr = day.costUsd > 0
@@ -2972,20 +2837,16 @@ function buildDayDetail(
         const cwPct = day.cacheCreationTokens / denom * 100;
         const outPct = day.outputTokens / denom * 100;
         const thinkNote = day.thinkingTokens > 0
-            ? ` (${biHtml('Thinking', '思考')}: ${formatTokensCompact(day.thinkingTokens)})`
+            ? ` (${escapeHtml('Thinking')}: ${formatTokensCompact(day.thinkingTokens)})`
             : '';
         const tokBreakdownTip = calRichTipAttrs(
             `cal-day-tokbreakdown-${dateStr}`,
             'Additive Token Breakdown',
-            'Token 累加构成',
             'Total tokens = Fresh Input + Cache Read + Cache Write + Output.',
-            '总 Token = 新输入 + 缓存读取 + 缓存写入 + 输出。',
-            bi,
             'Thinking tokens are a subset already included inside Output (shown in parentheses, never double-counted).',
-            '括号中的「思考」Token 属于「输出」的子集，不会重复计入总量。',
         );
         return `
-            <div class="cal-token-breakdown" role="group" aria-label="${esc(bi('Token breakdown', 'Token 构成'))}"${tokBreakdownTip}>
+            <div class="cal-token-breakdown" role="group" aria-label="${esc('Token breakdown')}"${tokBreakdownTip}>
                 <div class="cal-tok-bar" aria-hidden="true">
                     ${day.inputTokens > 0 ? `<span class="cal-tok-seg is-input" style="width:${inPct}%"></span>` : ''}
                     ${day.cacheReadTokens > 0 ? `<span class="cal-tok-seg is-cache" style="width:${crPct}%"></span>` : ''}
@@ -2993,45 +2854,33 @@ function buildDayDetail(
                     ${day.outputTokens > 0 ? `<span class="cal-tok-seg is-output" style="width:${outPct}%"></span>` : ''}
                 </div>
                 <div class="cal-tok-legend">
-                    <span class="cal-tok-item"><span class="cal-tok-dot is-input" aria-hidden="true"></span>${biHtml('Input', '新输入')}: <strong>${formatTokensCompact(day.inputTokens)}</strong></span>
-                    <span class="cal-tok-item"><span class="cal-tok-dot is-cache" aria-hidden="true"></span>${biHtml('Cache Read', '缓存读取')}: <strong>${formatTokensCompact(day.cacheReadTokens)}</strong></span>
-                    ${day.cacheCreationTokens > 0 ? `<span class="cal-tok-item"><span class="cal-tok-dot is-cwrite" aria-hidden="true"></span>${biHtml('Cache Write', '缓存写入')}: <strong>${formatTokensCompact(day.cacheCreationTokens)}</strong></span>` : ''}
-                    <span class="cal-tok-item"><span class="cal-tok-dot is-output" aria-hidden="true"></span>${biHtml('Output', '输出')}: <strong>${formatTokensCompact(day.outputTokens)}</strong>${thinkNote}</span>
+                    <span class="cal-tok-item"><span class="cal-tok-dot is-input" aria-hidden="true"></span>${escapeHtml('Input')}: <strong>${formatTokensCompact(day.inputTokens)}</strong></span>
+                    <span class="cal-tok-item"><span class="cal-tok-dot is-cache" aria-hidden="true"></span>${escapeHtml('Cache Read')}: <strong>${formatTokensCompact(day.cacheReadTokens)}</strong></span>
+                    ${day.cacheCreationTokens > 0 ? `<span class="cal-tok-item"><span class="cal-tok-dot is-cwrite" aria-hidden="true"></span>${escapeHtml('Cache Write')}: <strong>${formatTokensCompact(day.cacheCreationTokens)}</strong></span>` : ''}
+                    <span class="cal-tok-item"><span class="cal-tok-dot is-output" aria-hidden="true"></span>${escapeHtml('Output')}: <strong>${formatTokensCompact(day.outputTokens)}</strong>${thinkNote}</span>
                 </div>
             </div>`;
     })() : '';
 
-    const mergedGMHtml = buildMergedGMRows(day.models, dateStr, currency, metricMode, bi, biHtml, technical);
-    const cyclesHtml = buildCyclesDetailsHtml(day.cycles, dateStr, currency, bi, biHtml, privacyMasked);
+    const mergedGMHtml = buildMergedGMRows(day.models, dateStr, currency, metricMode, technical);
+    const cyclesHtml = buildCyclesDetailsHtml(day.cycles, dateStr, currency, privacyMasked);
     const dayGmCallsTip = calRichTipAttrs(
         `cal-day-gmcalls-${dateStr}`,
         'GM Calls (Generator Metadata)',
-        'GM 调用次数',
         'Total model generation calls recorded in runtime Generator Metadata on this date.',
-        '当日在模型调用遥测（Generator Metadata）中记录的总调用次数。',
-        bi,
         'Includes calls across all cycles and sources matching your active filter.',
-        '涵盖当前筛选来源下当日全部周期的模型调用。',
     );
     const dayCostTip = calRichTipAttrs(
         `cal-day-cost-${dateStr}`,
         'API Reference Cost',
-        'API 参考费用',
         'Estimated public API cost for this date based on per-1M token list rates (or your custom rates).',
-        '按公开 API 单价（或自定义单价）估算的当日参考费用。',
-        bi,
         'Reference estimate only — not your actual subscription charge.',
-        '仅为等效 API 参考估值，并非实际订阅扣费。',
     );
     const dayCreditsTip = calRichTipAttrs(
         `cal-day-credits-${dateStr}`,
         'GM Call Credits',
-        'GM 调用积分',
         'Per-call credit units reported in Generator Metadata for this date.',
-        '当日模型调用遥测（Generator Metadata）中上报的单次调用积分累计值。',
-        bi,
         'Separate from your Account AI Credits balance shown in the Profile tab.',
-        '与「账号」页中展示的账号 AI 积分余额属于不同统计口径。',
     );
 
     const safeDateAttr = esc(dateStr);
@@ -3044,41 +2893,38 @@ function buildDayDetail(
                     ${CALENDAR_ICON} <span>${safeDateAttr}</span> ${todayBadge} ${liveBadge}
                 </span>
                 <span class="cal-detail-sources">${sourceBadges}</span>
-                <button type="button" class="cal-export-btn" data-action="calendarSelectDate" data-cal-date="${safeDateAttr}">${biHtml('Close day', '收起明细')}</button>
+                <button type="button" class="cal-export-btn" data-action="calendarSelectDate" data-cal-date="${safeDateAttr}">${escapeHtml('Close day')}</button>
             </div>
             ${exportsHtml}
             <div class="cal-day-summary">
                 ${safeDayCalls > 0 ? `
                 <div class="cal-day-total"${dayGmCallsTip}>
                     <div class="cal-day-total-val">${esc(String(safeDayCalls))}</div>
-                    <div class="cal-day-total-label">${technical ? biHtml('GM Calls', 'GM 调用') : biHtml('Calls', '模型调用')}</div>
+                    <div class="cal-day-total-label">${technical ? escapeHtml('GM Calls') : escapeHtml('Calls')}</div>
                 </div>` : ''}
                 ${day.totalTokens > 0 ? `
                 <div class="cal-day-total">
                     <div class="cal-day-total-val">${esc(formatTokensCompact(day.totalTokens))}</div>
-                    <div class="cal-day-total-label">${biHtml('Tokens', technical ? 'Token' : '词元')}</div>
+                    <div class="cal-day-total-label">${escapeHtml('Tokens')}</div>
                 </div>` : ''}
                 ${dayCostStr ? `
                 <div class="cal-day-total"${dayCostTip}>
                     <div class="cal-day-total-val">${esc(dayCostStr)}</div>
-                    <div class="cal-day-total-label">${day.incomplete && day.hasCost ? biHtml('Partial total', '已知小计') : biHtml('API estimate', '估算费用')}</div>
+                    <div class="cal-day-total-label">${day.incomplete && day.hasCost ? escapeHtml('Partial total') : escapeHtml('API estimate')}</div>
                 </div>` : ''}
                 ${safeDayCredits > 0 ? `
                 <div class="cal-day-total"${dayCreditsTip}>
                     <div class="cal-day-total-val">${esc(String(safeDayCredits))}</div>
-                    <div class="cal-day-total-label">${biHtml('Credits', '积分')}</div>
+                    <div class="cal-day-total-label">${escapeHtml('Credits')}</div>
                 </div>` : ''}
                 ${day.cacheHitRate !== undefined ? `
                 <div class="cal-day-total">
                     <div class="cal-day-total-val">${esc(formatCachePercent(day.cacheHitRate))}</div>
-                    <div class="cal-day-total-label">${Object.values(day.models).some(m => m.tokenCacheWeight) ? biHtml('Input reused', '输入复用率') : biHtml('Calls with cache hits', '命中缓存的调用占比')}</div>
+                    <div class="cal-day-total-label">${Object.values(day.models).some(m => m.tokenCacheWeight) ? escapeHtml('Input reused') : escapeHtml('Calls with cache hits')}</div>
                 </div>` : ''}
             </div>
             ${tokBreakdownHtml}
-            ${day.partialModelCalls ? `<div class="cal-source-note">${biHtml(
-                `${day.partialModelCalls}/${day.calls} calls with model details`,
-                `${day.calls} 次调用中有 ${day.partialModelCalls} 次可查看模型明细`,
-            )}</div>` : ''}
+            ${day.partialModelCalls ? `<div class="cal-source-note">${escapeHtml(`${day.partialModelCalls}/${day.calls} calls with model details`)}</div>` : ''}
             ${mergedGMHtml}
             ${cyclesHtml}
         </div>`;
@@ -3090,8 +2936,6 @@ function buildMergedGMRows(
     dateStr: string,
     currency: CurrencyInput,
     metricMode: CalendarMetricMode,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     technical: boolean,
 ): string {
     const entries = Object.entries(merged).sort((a, b) => {
@@ -3106,16 +2950,12 @@ function buildMergedGMRows(
     const gmSummaryTip = calRichTipAttrs(
         `cal-gm-summary-label-${dateStr}`,
         'GM Summary (Per-Model Telemetry)',
-        'GM 汇总（按模型遥测）',
         'Aggregates Generator Metadata calls, speed, TTFT, prompt cache hit rate, reference cost, and tokens per model across all cycles on this date.',
-        '汇总当日所有周期中各模型的调用次数、速度、首字延迟、缓存命中率、参考费用与 Token 明细。',
-        bi,
         'Hover or click any metric chip below to inspect its exact formula.',
-        '悬停或点击下方任意指标标签即可查看计算口径。',
     );
 
     let html = '<div class="cal-model-rows">';
-    html += `<div class="cal-gm-section-label"${gmSummaryTip}>${technical ? biHtml('GM Summary', 'GM 汇总') : biHtml('By model', '按模型查看')} · ${metricMode === 'cost' ? biHtml('Share of known model costs', '占已知模型费用') : biHtml('Share of model tokens', '占已统计模型用量')}</div>`;
+    html += `<div class="cal-gm-section-label"${gmSummaryTip}>${technical ? escapeHtml('GM Summary') : escapeHtml('By model')} · ${metricMode === 'cost' ? escapeHtml('Share of known model costs') : escapeHtml('Share of model tokens')}</div>`;
     for (let idx = 0; idx < entries.length; idx++) {
         const [name, ms] = entries[idx];
         const rowKey = `${dateStr}-${idx}`;
@@ -3126,25 +2966,18 @@ function buildMergedGMRows(
             const callsTip = calRichTipAttrs(
                 `cal-gm-calls-${rowKey}`,
                 'Model GM Calls',
-                '模型 GM 调用次数',
                 `${name} completed ${safeMsCalls} recorded model calls on ${dateStr}.`,
-                `${name} 在 ${dateStr} 共记录了 ${safeMsCalls} 次模型调用。`,
-                bi,
             );
-            chips.push(`<span class="cal-chip cal-chip-tools"${callsTip}>${CAL_ICON.calls} <span>${esc(String(safeMsCalls))} ${biHtml('calls', '调用')}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-tools"${callsTip}>${CAL_ICON.calls} <span>${esc(String(safeMsCalls))} ${escapeHtml('calls')}</span></span>`);
         }
         if (safeMsCredits > 0) {
             const creditsTip = calRichTipAttrs(
                 `cal-gm-credits-${rowKey}`,
                 'GM Call Credits',
-                'GM 调用积分',
                 `${safeMsCredits} call credits reported in Generator Metadata for ${name} on ${dateStr}.`,
-                `${name} 在 ${dateStr} 上报了 ${safeMsCredits} 点 GM 调用积分。`,
-                bi,
                 'Per-call telemetry credit units — separate from your Account AI Credits balance.',
-                '单次调用遥测积分单位，与「账号」页的账号 AI 积分余额相互独立。',
             );
-            chips.push(`<span class="cal-chip cal-chip-credits cal-chip-tokens" aria-label="${esc(`${safeMsCredits} ${bi('GM call credits', 'GM 调用积分')}`)}"${creditsTip}>${CAL_ICON.credit} <span>${esc(String(safeMsCredits))} ${biHtml('credits', '积分')}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-credits cal-chip-tokens" aria-label="${esc(`${safeMsCredits} ${'GM call credits'}`)}"${creditsTip}>${CAL_ICON.credit} <span>${esc(String(safeMsCredits))} ${escapeHtml('credits')}</span></span>`);
         }
         const avgSpeed = ms.speedTimeSum > 0
             ? ms.speedOutputSum / ms.speedTimeSum
@@ -3153,28 +2986,20 @@ function buildMergedGMRows(
             const speedTip = calRichTipAttrs(
                 `cal-gm-speed-${rowKey}`,
                 'Avg Generation Speed',
-                '平均生成速度',
                 `Weighted average token output rate (${formatSpeed(avgSpeed)}) for ${name}.`,
-                `${name} 的加权平均 Token 生成速度（${formatSpeed(avgSpeed)}）。`,
-                bi,
                 'Formula: total output tokens ÷ total streaming duration across timed calls.',
-                '计算口径：计时调用的总输出 Token ÷ 总流式耗时。',
             );
-            chips.push(`<span class="cal-chip cal-chip-speed" aria-label="${esc(`${bi('Avg generation speed', '平均生成速度')}: ${formatSpeed(avgSpeed)}`)}"${speedTip}>${CAL_ICON.speed} <span>${biHtml('Avg', '平均')} ${esc(formatSpeed(avgSpeed))}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-speed" aria-label="${esc(`${'Avg generation speed'}: ${formatSpeed(avgSpeed)}`)}"${speedTip}>${CAL_ICON.speed} <span>${escapeHtml('Avg')} ${esc(formatSpeed(avgSpeed))}</span></span>`);
         }
         const avgTTFT = ms.ttftWeight > 0 ? ms.ttftSum / ms.ttftWeight : 0;
         if (avgTTFT > 0) {
             const ttftTip = calRichTipAttrs(
                 `cal-gm-ttft-${rowKey}`,
                 'Avg TTFT (Time to First Token)',
-                '平均首字延迟 (TTFT)',
                 `Average wait time (${formatLatency(avgTTFT)}) from sending a request until the first token begins streaming.`,
-                `从发起请求到模型返回第一个输出 Token 的平均等待时长（${formatLatency(avgTTFT)}）。`,
-                bi,
                 'Weighted by call count across timed calls.',
-                '按计时调用次数加权平均。',
             );
-            chips.push(`<span class="cal-chip cal-chip-ttft" aria-label="${esc(`${bi('Avg TTFT', '平均首字延迟')}: ${formatLatency(avgTTFT)}`)}"${ttftTip}>${CAL_ICON.clock} <span>${technical ? 'TTFT' : biHtml('Avg first token', '平均首字等待')} ${esc(formatLatency(avgTTFT))}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-ttft" aria-label="${esc(`${'Avg TTFT'}: ${formatLatency(avgTTFT)}`)}"${ttftTip}>${CAL_ICON.clock} <span>${technical ? 'TTFT' : escapeHtml('Avg first token')} ${esc(formatLatency(avgTTFT))}</span></span>`);
         }
         const hasTokenCache = ms.tokenCacheWeight > 0;
         const avgCache = hasTokenCache
@@ -3184,52 +3009,37 @@ function buildMergedGMRows(
             const cacheTip = calRichTipAttrs(
                 `cal-gm-cache-${rowKey}`,
                 'Prompt Cache Hit Rate',
-                '提示词缓存命中率',
                 hasTokenCache
                     ? `Share of prompt tokens (${formatCachePercent(avgCache)}) reused from cache — reduces latency and API reference cost.`
                     : `Share of model calls (${formatCachePercent(avgCache)}) that hit prompt cache.`,
                 hasTokenCache
-                    ? `从提示词缓存直接复用的输入 Token 占比（${formatCachePercent(avgCache)}），可显著降低首字延迟与参考费用。`
-                    : `命中提示词缓存的调用占比（${formatCachePercent(avgCache)}）。`,
-                bi,
-                hasTokenCache
                     ? 'Method: token-weighted — Cache Read ÷ (Fresh Input + Cache Read + Cache Write).'
                     : 'Method: legacy call-ratio fallback (token-level cache reads unavailable in older records).',
-                hasTokenCache
-                    ? '计算口径：按 Token 加权 — 缓存读取 ÷（新输入 + 缓存读取 + 缓存写入）。'
-                    : '计算口径：旧版按调用占比回退（历史记录缺少 Token 级缓存读取字段）。',
             );
-            chips.push(`<span class="cal-chip cal-chip-cache" aria-label="${esc(`${bi('Prompt cache hit rate', '提示词缓存命中率')}: ${formatCachePercent(avgCache)}`)}"${cacheTip}>${CAL_ICON.cache} <span>${hasTokenCache ? biHtml('Input reused', '输入复用') : biHtml('Calls with cache hits', '命中缓存的调用占比')} ${esc(formatCachePercent(avgCache))}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-cache" aria-label="${esc(`${'Prompt cache hit rate'}: ${formatCachePercent(avgCache)}`)}"${cacheTip}>${CAL_ICON.cache} <span>${hasTokenCache ? escapeHtml('Input reused') : escapeHtml('Calls with cache hits')} ${esc(formatCachePercent(avgCache))}</span></span>`);
         }
         const costChip = ms.hasCost ? formatCurrencyAmount(ms.cost, currency) : '';
         if (costChip) {
             const costChipTip = calRichTipAttrs(
                 `cal-gm-cost-${rowKey}`,
                 'API Reference Cost',
-                'API 参考费用',
                 `Estimated API cost (${costChip}) for ${name} on ${dateStr}.`,
-                `${name} 在 ${dateStr} 按 API 标价估算的参考费用（${costChip}）。`,
-                bi,
                 'Reference estimate based on public per-1M rates — not actual subscription billing.',
-                '基于公开每百万 Token 标价估算，并非实际订阅账单。',
             );
-            chips.push(`<span class="cal-chip cal-chip-cost"${costChipTip}>${CAL_ICON.dollar} <span>${esc(costChip)}${ms.incomplete ? ' · ' + biHtml('Partial total', '已知小计') : ''}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-cost"${costChipTip}>${CAL_ICON.dollar} <span>${esc(costChip)}${ms.incomplete ? ' · ' + escapeHtml('Partial total') : ''}</span></span>`);
         }
         if (!costChip) {
-            chips.push(`<span class="cal-chip">${biHtml('Estimate', '估算费用')} —</span>`);
+            chips.push(`<span class="cal-chip">${escapeHtml('Estimate')} —</span>`);
         }
         if (ms.totalTokens > 0) {
-            const breakdownTip = `${bi('Input', '新输入')} ${formatTokensCompact(ms.inputTokens)} + ${bi('Cache', '缓存')} ${formatTokensCompact(ms.cacheReadTokens + ms.cacheCreationTokens)} + ${bi('Output', '输出')} ${formatTokensCompact(ms.outputTokens)}${ms.thinkingTokens > 0 ? ` (${bi('Thinking', '思考')} ${formatTokensCompact(ms.thinkingTokens)})` : ''}`;
+            const breakdownTip = `${'Input'} ${formatTokensCompact(ms.inputTokens)} + ${'Cache'} ${formatTokensCompact(ms.cacheReadTokens + ms.cacheCreationTokens)} + ${'Output'} ${formatTokensCompact(ms.outputTokens)}${ms.thinkingTokens > 0 ? ` (${'Thinking'} ${formatTokensCompact(ms.thinkingTokens)})` : ''}`;
             const tokensTip = calRichTipRawAttrs(
                 `cal-gm-tokens-${rowKey}`,
-                bi('Additive Token Breakdown', 'Token 累加构成'),
+                'Additive Token Breakdown',
                 breakdownTip,
-                bi(
-                    'Total = Fresh Input + Cache Read + Cache Write + Output (Thinking is inside Output, never double-counted).',
-                    '总计 = 新输入 + 缓存读取 + 缓存写入 + 输出（思考已包含在输出中，不重复相加）。',
-                ),
+                'Total = Fresh Input + Cache Read + Cache Write + Output (Thinking is inside Output, never double-counted).',
             );
-            chips.push(`<span class="cal-chip cal-chip-tokens"${tokensTip}><span>${formatTokensCompact(ms.totalTokens)} ${biHtml('tokens', 'tokens')}</span></span>`);
+            chips.push(`<span class="cal-chip cal-chip-tokens"${tokensTip}><span>${formatTokensCompact(ms.totalTokens)} ${escapeHtml('tokens')}</span></span>`);
         }
 
         const shareVal = metricMode === 'cost' ? ms.cost : ms.totalTokens;
@@ -3242,11 +3052,8 @@ function buildMergedGMRows(
         const modelNameTip = calRichTipRawAttrs(
             `cal-gm-model-${rowKey}`,
             name,
-            !ms.hasCost && metricMode === 'cost' ? bi('No model amount available', '无可核实的模型金额') : bi(
-                `${sharePct}% · ${metricMode === 'cost' ? 'known model costs' : 'model tokens'} · ${dateStr}`,
-                `${sharePct}% · ${metricMode === 'cost' ? '已知模型费用' : '模型用量'} · ${dateStr}`,
-            ),
-            `${ms.calls} ${bi('calls', '调用')} · ${formatTokensCompact(ms.totalTokens)} ${bi('tokens', 'tokens')}`,
+            !ms.hasCost && metricMode === 'cost' ? 'No model amount available' : `${sharePct}% · ${metricMode === 'cost' ? 'known model costs' : 'model tokens'} · ${dateStr}`,
+            `${ms.calls} ${'calls'} · ${formatTokensCompact(ms.totalTokens)} ${'tokens'}`,
         );
 
         html += `<div class="cal-model-row"><span class="cal-model-name"${modelNameTip}>${esc(name)}${share > 0 ? ` <span class="cal-model-share">${esc(sharePct)}%</span>` : ''}</span><span class="cal-model-chips">${chips.join('')}</span>${barSpan}</div>`;
@@ -3260,8 +3067,6 @@ function buildCyclesDetailsHtml(
     cycles: readonly DailyCycleEntry[],
     dateStr: string,
     currency: CurrencyInput,
-    bi: (en: string, zh: string) => string,
-    biHtml: (en: string, zh: string) => string,
     privacyMasked = false,
 ): string {
     if (cycles.length === 0) { return ''; }
@@ -3269,30 +3074,26 @@ function buildCyclesDetailsHtml(
     const items = cycles.map((c, idx) => {
         const tok = computeCycleTokenTotals(c);
         const startT = c.startTime ? formatShortTime(c.startTime) : '—';
-        const endT = c.isLive ? bi('Live', '实时') : (c.endTime ? formatShortTime(c.endTime) : '—');
-        const surfaces = getCycleSurfaces(c).map(s => formatSurfaceBadgeHtml(s, biHtml)).join('');
+        const endT = c.isLive ? 'Live' : (c.endTime ? formatShortTime(c.endTime) : '—');
+        const surfaces = getCycleSurfaces(c).map(s => formatSurfaceBadgeHtml(s)).join('');
         const costStr = Number.isFinite(c.estimatedCost) ? formatCurrencyAmount(safeCost(c.estimatedCost), currency) : '';
         const acctTag = c.accountEmail && !privacyMasked ? `<span class="cal-account-tag">${esc(c.accountEmail)}</span>` : '';
         const safeCycleCalls = safeCalInt(c.gmTotalCalls);
         const safeCycleCredits = safeCalNum(c.gmTotalCredits);
         const safeCycleRetries = safeCalInt(c.gmRetryCount);
         const retryTag = safeCycleRetries > 0
-            ? `<span class="cal-chip cal-chip-errors">${esc(String(safeCycleRetries))} ${biHtml('retries', '重试')}</span>`
+            ? `<span class="cal-chip cal-chip-errors">${esc(String(safeCycleRetries))} ${escapeHtml('retries')}</span>`
             : '';
         const triggers = c.triggeredBy?.slice(0, 2) ?? [];
         const triggerList = (privacyMasked ? triggers.map(maskAccountText) : triggers).join(', ');
         const triggerTip = triggerList ? calRichTipAttrs(
             `cal-cycle-reset-${dateStr}-${idx}`,
             'Cycle Settlement Trigger',
-            '周期结算触发原因',
             `This archival segment closed when a quota reset occurred for: ${triggerList}.`,
-            `当 ${triggerList} 触发配额重置时，该段历史用量自动封存为一个周期记录。`,
-            bi,
             'Cycles split a day cleanly across quota resets or midnight rollovers without double-counting.',
-            '按配额重置或午夜跨天切分周期，确保全天汇总不重复统计。',
         ) : '';
         const triggerTag = triggerList
-            ? `<span class="cal-chip"${triggerTip}>${biHtml('Reset', '重置')}: ${esc(triggerList)}</span>`
+            ? `<span class="cal-chip"${triggerTip}>${escapeHtml('Reset')}: ${esc(triggerList)}</span>`
             : '';
 
         return `
@@ -3304,10 +3105,10 @@ function buildCyclesDetailsHtml(
                     ${acctTag}
                 </div>
                 <div class="cal-cycle-stats">
-                    ${safeCycleCalls > 0 ? `<span class="cal-chip cal-chip-tools">${esc(String(safeCycleCalls))} ${biHtml('calls', '调用')}</span>` : ''}
-                    ${tok.totalTokens > 0 ? `<span class="cal-chip cal-chip-tokens">${esc(formatTokensCompact(tok.totalTokens))} ${biHtml('tokens', 'tokens')}</span>` : ''}
+                    ${safeCycleCalls > 0 ? `<span class="cal-chip cal-chip-tools">${esc(String(safeCycleCalls))} ${escapeHtml('calls')}</span>` : ''}
+                    ${tok.totalTokens > 0 ? `<span class="cal-chip cal-chip-tokens">${esc(formatTokensCompact(tok.totalTokens))} ${escapeHtml('tokens')}</span>` : ''}
                     ${costStr ? `<span class="cal-chip cal-chip-cost">${esc(costStr)}</span>` : ''}
-                    ${safeCycleCredits > 0 ? `<span class="cal-chip">${esc(String(safeCycleCredits))} ${biHtml('credits', '积分')}</span>` : ''}
+                    ${safeCycleCredits > 0 ? `<span class="cal-chip">${esc(String(safeCycleCredits))} ${escapeHtml('credits')}</span>` : ''}
                     ${retryTag}
                     ${triggerTag}
                 </div>
@@ -3317,19 +3118,15 @@ function buildCyclesDetailsHtml(
     const cyclesSummaryTip = calRichTipAttrs(
         `cal-cycles-summary-${dateStr}`,
         'Cycle History',
-        '周期记录',
         'Each cycle is an archival segment bounded by a quota pool reset or midnight rollover (plus today\'s live segment if active).',
-        '每条周期记录对应一次配额池重置或午夜跨天结算前的归档区间（当日进行中的会话显示为实时段）。',
-        bi,
         `${cycles.length} segment(s) recorded on ${dateStr}.`,
-        `${dateStr} 共记录 ${cycles.length} 个周期段。`,
     );
 
     const safeDateAttr = esc(dateStr);
     return `
         <details class="cal-cycles-details" id="cal-cycles-${safeDateAttr}" data-state-key="cal-cycles-${safeDateAttr}">
             <summary class="cal-cycles-summary"${cyclesSummaryTip}>
-                <span>${biHtml('Cycle History', '周期记录')} (${cycles.length})</span>
+                <span>${escapeHtml('Cycle History')} (${cycles.length})</span>
             </summary>
             <div class="cal-cycles-list">${items}</div>
         </details>`;
@@ -3555,7 +3352,7 @@ export function getCalendarTabStyles(): string {
         @media (max-width:540px), (pointer:coarse) {
             .cal-heatmap-section { --cal-size:24px; }
             .cal-trend-day { font-size:.75rem; }
-            .cal-cell-mini, .cal-header-cell .bi-sep { display:none; }
+            .cal-cell-mini { display:none; }
             .cal-header-cell { display:grid; justify-content:center; }
             .cal-bar-row { grid-template-columns:1fr 1fr; gap:4px; }
             .cal-bar-track { grid-column:1/-1; grid-row:2; }

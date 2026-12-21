@@ -13,6 +13,7 @@
  *   when `buildId` changes across same-version rebuilds.
  */
 
+import { createStorageControls } from './storage-controls';
 import { collectPricingInputOverrides, type PricingInputLike } from '../pricing-overrides';
 import {
     resolveRouteFocusTarget,
@@ -232,6 +233,8 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         }
     }
 
+    const storageControls = createStorageControls(byId, sendBridgeOrPost, scheduleTimeout, cancelTrackedTimeout);
+
     function getOwnPageOrigin(): string {
         try {
             if (window.location && typeof window.location.origin === 'string' && window.location.origin && window.location.origin !== 'null') {
@@ -379,37 +382,10 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         sfEl.placeholder = subscriptionPlanPlaceholders[planId] || defaultSubscriptionFeePlaceholder;
     }
 
-    function pickLocalizedText(enText?: string, zhText?: string): string {
-        const lang = (document.body && document.body.getAttribute('data-lang')) || 'both';
-        const enStr = typeof enText === 'string' ? enText.trim() : '';
-        const zhStr = typeof zhText === 'string' ? zhText.trim() : '';
-        if (lang === 'en') { return enStr || zhStr; }
-        if (lang === 'zh') { return zhStr || enStr; }
-        if (enStr && zhStr && enStr !== zhStr) { return enStr + ' / ' + zhStr; }
-        return enStr || zhStr;
-    }
-
     function setBtnLabel(el: Element | null, lbl: string): void {
         if (!el) { return; }
         const target = el.querySelector('span') || el;
-        const sepIdx = typeof Node !== 'undefined' && target instanceof Node && document.body?.getAttribute('data-lang') === 'both'
-            ? lbl.lastIndexOf(' / ')
-            : -1;
-        if (sepIdx > 0 && /[\u4e00-\u9fff]/.test(lbl.slice(sepIdx + 3))) {
-            target.textContent = '';
-            const mk = (cls: string, txt: string, langAttr?: string) => {
-                const s = document.createElement('span');
-                s.className = cls;
-                if (langAttr) { s.setAttribute('lang', langAttr); }
-                s.textContent = txt;
-                target.appendChild(s);
-            };
-            mk('bi-en', lbl.slice(0, sepIdx));
-            mk('bi-sep', ' / ');
-            mk('bi-zh', lbl.slice(sepIdx + 3), 'zh-CN');
-        } else {
-            target.textContent = lbl;
-        }
+        target.textContent = lbl;
     }
 
     function getCdpRevealLabel(platform: string): string {
@@ -438,7 +414,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (st) { syncCdpLauncherUi(st); syncAppOnboardingBannerUi({ launcherInstalled: Boolean(st.installed) }); }
         if (cdpStatusObj && typeof cdpStatusObj === 'object') { syncCdpStatusUi(cdpStatusObj); }
         const isRev = (cmd || payload?.action) === 'revealCdpLauncher';
-        const loc = pickLocalizedText(payload?.messageEn as string | undefined, payload?.messageZh as string | undefined);
+        const loc = payload?.messageEn as string | undefined;
         const pathSfx = st && typeof st.launcherPath === 'string' && st.launcherPath && (!loc || loc.indexOf(st.launcherPath) < 0) ? (' (' + st.launcherPath + ')') : '';
         const failed = !payload || payload.ok === false;
         const fb = failed
@@ -474,8 +450,8 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             }
         }
         const noteEl = byId('cdpLauncherNote');
-        if (noteEl && (launcherStatus.noteEn || launcherStatus.noteZh)) {
-            noteEl.textContent = pickLocalizedText(launcherStatus.noteEn, launcherStatus.noteZh);
+        if (noteEl && launcherStatus.noteEn) {
+            noteEl.textContent = launcherStatus.noteEn;
         }
         const setupBtn = byId('cdpSetupLauncherBtn');
         if (setupBtn) {
@@ -596,11 +572,11 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             : hasUpd && latestTag ? 'update_available'
             : !hasUpd && (phase === 'up_to_date' || phase === 'not_modified'
                 || (!phase && latestTag && updateStatus.checkedAt)) ? 'up_to_date' : 'idle';
-        const label = statusCode === 'checking' ? pickLocalizedText('Checking…', '正在检查…')
-            : statusCode === 'applying' ? pickLocalizedText('Updating files…', '正在更新文件…')
-            : statusCode === 'applied' ? pickLocalizedText('Files updated. Reload pending.', '文件已更新，待重新加载')
-            : statusCode === 'idle' ? phase === 'throttled' ? pickLocalizedText('Check deferred', '暂缓检查')
-                : pickLocalizedText('Updates not checked', '尚未检查更新')
+        const label = statusCode === 'checking' ? 'Checking…'
+            : statusCode === 'applying' ? 'Updating files…'
+            : statusCode === 'applied' ? 'Files updated. Reload pending.'
+            : statusCode === 'idle' ? phase === 'throttled' ? 'Check deferred'
+                : 'Updates not checked'
             : statusCode === 'error' ? strings.checkFailedText
             : statusCode === 'update_available' ? strings.updateAvailablePillTpl.replace(/\{ver\}/g, () => latestTag)
             : curTag ? strings.upToDatePillTpl.replace(/\{ver\}/g, () => curTag) : strings.upToDateText;
@@ -643,7 +619,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         const checkedTime = updateStatus.checkedAt ? new Date(updateStatus.checkedAt) : null;
         if (checkedAtLabel && checkedTime && Number.isFinite(checkedTime.getTime()) && checkedTime.getTime() > 0) {
             checkedAtLabel.setAttribute('datetime', checkedTime.toISOString());
-            checkedAtLabel.textContent = checkedTime.toLocaleString(currentViewLang === 'zh' ? 'zh-CN' : 'en-US');
+            checkedAtLabel.textContent = checkedTime.toLocaleString('en-US');
         }
 
         const aboutPills = document.querySelectorAll('[data-about-update-status]');
@@ -773,7 +749,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     let activeAnchor = (document.body && document.body.getAttribute('data-initial-anchor')) || '';
     const lastTabHtmls: Record<string, string> = {};
     const eocVisibleTabs: Record<string, boolean> = {};
-    let currentViewLang = (document.body && (document.body.getAttribute('data-view-lang') || document.body.getAttribute('data-lang'))) || 'both';
     let composingTarget: EventTarget | null = null;
     let pendingSessions: string | undefined;
     addTrackedListener(document, 'compositionstart', e => { composingTarget = e.target; }, true);
@@ -831,7 +806,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         doc: document,
         send: (key, value, done) => sendBridgeOrPost({ command: 'setAppSetting', key, value },
             result => done(Boolean(result && result.ok !== false && result.committed !== false)), () => done(false)),
-        onFailed: () => flashFeedback('languagePreferenceFeedback', a11yStrings.settingsSaveFailed || 'Error', 2400),
+        onFailed: () => flashFeedback('appearanceFeedback', a11yStrings.settingsSaveFailed || 'Error', 2400),
         onChartChange: (copyRegister, usePatterns) => {
             syncQuotaLabels();
             if (currentRequestIsland && requestsTabCtrl) {
@@ -845,7 +820,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     });
     const palette = createPaletteBridge({
         bridge, vscode, sendBridgeOrPost, download: triggerClientDownload,
-        language: () => currentViewLang === 'zh' || currentViewLang === 'en' ? currentViewLang : 'both',
     });
     const syncPaletteVisibility = () => palette.show(activeTab === 'settings' && !document.hidden);
     addTrackedListener(document, 'visibilitychange', syncPaletteVisibility);
@@ -1038,7 +1012,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             const back = document.createElement('button');
             back.type = 'button';
             back.id = 'reqReturnToFilter';
-            back.textContent = pickLocalizedText('Back to original filters', '返回原筛选');
+            back.textContent = 'Back to original filters';
             byId('reqMoreFiltersBtn')?.before(back);
         }
         switchTab('requests', true);
@@ -1066,7 +1040,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             }
             returnToContext();
             const status = byId('ctxRequestStatus');
-            if (status) { status.textContent = currentViewLang === 'zh' ? '该请求已不可用。' : 'Request unavailable.'; }
+            if (status) { status.textContent = 'Request unavailable.'; }
         });
         return true;
     }
@@ -1122,7 +1096,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                         onOpenWaterfallDrawer: (row, triggerSelector, drawerHtml, fromPollTick) => {
                             if (!fromPollTick) { hideRichTip(true); }
                             const back = contextOrigin
-                                ? `<button type="button" id="ctxBackToContext">← ${pickLocalizedText('Back to context', '返回上下文')}</button>`
+                                ? `<button type="button" id="ctxBackToContext">← ${'Back to context'}</button>`
                                 : '';
                             persistentDrawer?.openOrPatch({
                                 key: `req-wf:${row.id}`,
@@ -1243,23 +1217,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
 
     function getTabNameFromPaneId(paneId: string): string {
         return paneId && paneId.indexOf('tab-') === 0 ? paneId.substring(4) : '';
-    }
-    function getTabNameFromNode(node: Element | null): string {
-        const pane = node && typeof node.closest === 'function' ? node.closest('.tab-pane') : null;
-        return pane ? getTabNameFromPaneId(pane.id || '') : '';
-    }
-    function captureVisibleEocTabs(): Record<string, boolean> {
-        const visibleTabs: Record<string, boolean> = {};
-        for (let pi = 0; pi < tabPanes.length; pi++) {
-            const paneName = getTabNameFromPaneId(tabPanes[pi].id || '');
-            if (!paneName) { continue; }
-            const sentinel = tabPanes[pi].querySelector('.eoc-sentinel');
-            if (sentinel && sentinel.classList.contains('eoc-visible')) {
-                visibleTabs[paneName] = true;
-                eocVisibleTabs[paneName] = true;
-            }
-        }
-        return visibleTabs;
     }
     function restoreVisibleEoc(tabName: string): void {
         const pane = byId('tab-' + tabName);
@@ -1742,9 +1699,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (input.value !== raw) { input.value = raw; }
         input.dataset.customFxCurrency = fxDraft?.currency ?? (confirmedRate ? currency : '');
         input.placeholder = String(CURRENCY_PRESETS[currency].defaultRatePerUsd);
-        const hint = conflict ? pickLocalizedText(`Switch back to ${conflict} to retry, or press Esc to discard.`,
-            `切回 ${conflict} 重试，或按 Esc 放弃草稿。`) : fxFailed ? (fxDraft ? pickLocalizedText(
-            'Not saved. Enter to retry, Esc to discard.', '未保存。Enter 重试，Esc 放弃。') : a11yStrings.settingsSaveFailed || 'Error') : '';
+        const hint = conflict ? `Switch back to ${conflict} to retry, or press Esc to discard.` : fxFailed ? (fxDraft ? 'Not saved. Enter to retry, Esc to discard.' : a11yStrings.settingsSaveFailed || 'Error') : '';
         const feedback = byId('customFxRateFeedback');
         if (feedback && (hint || feedback.getAttribute('role') === 'alert')) {
             feedback.setAttribute('role', hint ? 'alert' : 'status');
@@ -1827,7 +1782,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             return;
         }
         metricPending.set(key, edit);
-        metricFeedback(key, edit.tab, pickLocalizedText('Saving…', '正在保存…'));
+        metricFeedback(key, edit.tab, 'Saving…');
         sendBridgeOrPost({ command: 'setAppSetting', key, value: edit.value },
             reply => finishMetric(key, edit, !!reply && reply.ok !== false && reply.committed !== false),
             () => finishMetric(key, edit, false));
@@ -1870,7 +1825,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         const actionAttrs = [
             'data-action', 'data-overview-target', 'data-switch-tab', 'data-navigate-tab',
             'data-ctx-viz', 'data-cal-date', 'data-cal-nav', 'data-history-action',
-            'data-summary-mode', 'data-copy-command', 'data-tab', 'data-lang', 'data-zoom',
+            'data-summary-mode', 'data-copy-command', 'data-tab', 'data-zoom',
             'data-history-filter', 'data-history-shortcut', 'data-mode',
         ];
         for (let ai = 0; ai < actionAttrs.length; ai++) {
@@ -2121,40 +2076,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         hideRichTip(true);
     }
 
-    // ─── Per-View Compact Language Engine (<= 480px CSS px, view-local ONLY, zero host mutation) ───
-    function syncPerViewCompactLanguage(): void {
-        if (!document.body) { return; }
-        const bodyLang = document.body.getAttribute('data-lang') || 'both';
-        const primaryLang = document.body.getAttribute('data-primary-lang') === 'zh' ? 'zh' : 'en';
-        let nextViewLang = bodyLang;
-        let isCompact = false;
-        if (bodyLang === 'both') {
-            const z = getEffectiveZoomFactor();
-            const rawW = (typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0)
-                ? window.innerWidth
-                : ((document.documentElement && document.documentElement.clientWidth) || 0);
-            const cssW = rawW > 0 ? (rawW / z) : 0;
-            if (cssW > 0 && cssW <= 480) {
-                nextViewLang = primaryLang;
-                isCompact = true;
-            }
-        }
-        const languageChanged = currentViewLang !== nextViewLang;
-        currentViewLang = nextViewLang;
-        const documentLang = nextViewLang === 'zh' ? 'zh-CN' : 'en';
-        if (document.documentElement && document.documentElement.lang !== documentLang) {
-            document.documentElement.lang = documentLang;
-        }
-        if (document.body.getAttribute('data-view-lang') !== nextViewLang) {
-            document.body.setAttribute('data-view-lang', nextViewLang);
-        }
-        const compactFlag = isCompact ? 'true' : 'false';
-        if (document.body.getAttribute('data-compact-lang') !== compactFlag) {
-            document.body.setAttribute('data-compact-lang', compactFlag);
-        }
-        if (languageChanged) { syncPaletteVisibility(); }
-    }
-
     // Explicit deep link (URL or unconsumed data-initial-tab) beats saved tab state once;
     // on VS Code hide/reveal re-evaluation of the same HTML, honor savedState.activeTab instead.
     const urlDeepLink = readUrlDeepLink();
@@ -2179,7 +2100,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     } else {
         syncNativeHudVisibility();
     }
-    syncPerViewCompactLanguage();
     syncPaletteVisibility();
     raf(() => { updateTabSlider(); });
     if (document.fonts && document.fonts.ready) {
@@ -2192,7 +2112,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     if (typeof ResizeObserver !== 'undefined') {
         const viewRo = new ResizeObserver(() => {
             if (!isMounted) { return; }
-            syncPerViewCompactLanguage();
             updateTabSlider();
         });
         if (tabBarEl) { viewRo.observe(tabBarEl); }
@@ -2200,7 +2119,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         cleanups.push(() => { viewRo.disconnect(); });
     }
     addTrackedListener(window, 'resize', () => {
-        syncPerViewCompactLanguage();
         updateTabSlider();
     });
     addTrackedListener(window, 'hashchange', () => {
@@ -2230,7 +2148,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         error.id = 'calExportError';
         error.setAttribute('role', 'alert');
         (trigger?.isConnected ? trigger : byId('slot-calendar')?.querySelector('.cal-export-actions'))?.after(error);
-        error.textContent = pickLocalizedText('Export unavailable. Refresh and try again.', '暂时无法导出，请刷新后重试。');
+        error.textContent = 'Export unavailable. Refresh and try again.';
     }
     function syncCalendarDay(date: string | undefined): boolean {
         if (date === undefined || (date && !/^\d{4}-\d{2}-\d{2}$/.test(date))) { return false; }
@@ -2351,21 +2269,26 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         vscode.setState(state);
     }
 
+    // Native toggle does not bubble. Capture it once per client so unmount
+    // releases the handler even when a new build reuses the same document.
+    const restoredDetails = new WeakSet<HTMLDetailsElement>();
+    addTrackedListener(document, 'toggle', event => {
+        const det = event.target as HTMLDetailsElement | null;
+        if (det && restoredDetails.has(det) && document.body.contains(det)) { saveDetails([det]); }
+    }, true);
+
     function restoreDetailsState(rootState: WebviewSavedState): void {
+        storageControls.render();
         const ds = (rootState && rootState.detailsOpen) || {};
         const dd = document.querySelectorAll<HTMLDetailsElement>('details[id]');
         for (let di = 0; di < dd.length; di++) {
             const det = dd[di];
-            if (det.getAttribute('data-details-bound') === 'true') { continue; }
+            if (restoredDetails.has(det)) { continue; }
+            restoredDetails.add(det);
             const stateKey = detailKey(det);
             if (stateKey && Object.prototype.hasOwnProperty.call(ds, stateKey)) {
                 det.open = !!ds[stateKey];
             }
-            det.addEventListener('toggle', function(this: HTMLDetailsElement) {
-                if (this.isConnected === false) { return; }
-                saveDetails([this]);
-            });
-            det.setAttribute('data-details-bound', 'true');
         }
     }
 
@@ -2592,17 +2515,16 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             setBtnLabel(btn, quotaCopy('agyCalibrateBtnText') || 'Check latest quota');
             armAgyCooldownButtonTimer(cooldownMs);
         }
-        const locMsg = pickLocalizedText(payload?.messageEn as string | undefined, payload?.messageZh as string | undefined);
+        const locMsg = payload?.messageEn as string | undefined;
         const ok = stCode === 'ok' && payload?.ok !== false;
         const simple = ok && payload?.accountVerified === true && !payload.error
-            && payload.messageEn === 'Calibrated quota snapshot via agy usage.'
-            && payload.messageZh === '已通过 agy usage 校准配额快照。';
+            && payload.messageEn === 'Calibrated quota snapshot via agy usage.';
         let msgText = simple && appearance.settings.copyRegister === 'plain' ? '' : locMsg;
         if (!msgText) {
             if (stCode === 'binary_not_found') { msgText = extraStrings.agyNotFoundText || 'agy CLI not found'; }
             else if (stCode === 'cooldown') { msgText = extraStrings.agyCooldownText || 'Cooldown active'; }
             else if (!ok) { msgText = String(payload?.error || payload?.errorMessage || strings.grFailedText || 'Calibration failed'); }
-            else if (payload?.accountVerified === false) { msgText = pickLocalizedText('Account not verified', '账号未核验'); }
+            else if (payload?.accountVerified === false) { msgText = 'Account not verified'; }
             else { msgText = quotaCopy('agyCalibratedText') || strings.savedText || 'Calibrated'; }
         }
         if (statusEl) {
@@ -2687,7 +2609,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             vscode.setState(s);
             vscode.postMessage({ command: 'setZoomLevel', value: level });
         }
-        syncPerViewCompactLanguage();
         raf(() => {
             updateTabSlider();
             if (richTipActiveEl) {
@@ -2774,34 +2695,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 document.body.setAttribute('data-hide-eoc', eocCb.checked ? 'false' : 'true');
             }
             vscode.postMessage({ command: 'setPanelPref', key: 'panelShowEndOfContent', value: eocCb.checked });
-        });
-    }
-
-    // ─── Language Switcher ───
-    let confirmedLanguage = document.body?.getAttribute('data-lang-pref') || 'auto';
-    function blockLanguageChange(control?: HTMLElement): boolean {
-        if (!palette.hasDraft) { return false; }
-        flashFeedback('paletteLanguageHint', pickLocalizedText(
-            'Apply or cancel your palette changes first.', '请先应用或取消配色修改。'), 5000);
-        if (!control) { return true; }
-        if (control.tagName === 'SELECT') {
-            (control as HTMLSelectElement).value = confirmedLanguage;
-            control.scrollIntoView({ block: 'center' });
-        }
-        focusAfterTipDismiss(control);
-        return true;
-    }
-    const switcher = document.querySelector('.lang-switcher');
-    if (switcher) {
-        addTrackedListener(switcher, 'click', (e: Event) => {
-            const rawTarget = e.target as Node | null;
-            const target = rawTarget instanceof Element
-                ? rawTarget
-                : (rawTarget && rawTarget.parentElement ? rawTarget.parentElement : null);
-            const btn = target && typeof target.closest === 'function' ? target.closest<HTMLElement>('.lang-btn') : null;
-            if (btn && btn.dataset && btn.dataset.lang && !blockLanguageChange(btn)) {
-                vscode.postMessage({ command: 'switchLanguage', lang: btn.dataset.lang });
-            }
         });
     }
 
@@ -3251,6 +3144,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         byId('cdpStatusPill')?.removeAttribute('data-tip-body');
         const popBody = byId('acctPopoverBody');
         if (popBody && typeof emptyAccountPopoverHtml === 'string') { popBody.innerHTML = emptyAccountPopoverHtml; }
+        document.querySelector('.acct-popover-dot')?.remove();
         renderPrivacyRemaskPlaceholder(false);
     }
 
@@ -3284,16 +3178,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (!msg) { return; }
         if ((msg.type ?? msg.command) === 'paletteResult') {
             palette.receive(msg);
-            return;
-        }
-        if (ideHostNonce && msg.command === 'checkLanguageChange') {
-            const { requestId } = msg;
-            if (requestId && Date.now() > Number(msg.until)) { return; }
-            const allowed = !!requestId && !blockLanguageChange();
-            // Hold off new edits during the host commit. An empty check releases the editor.
-            const editor = byId('paletteEditor');
-            if (editor) { editor.inert = allowed; }
-            if (requestId) { vscode.postMessage({ command: 'languageChangeChecked', requestId, allowed }); }
             return;
         }
         if (msg.command === 'privacyMaskState' || msg.command === 'privacyMaskUpdated') {
@@ -3361,10 +3245,10 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             } else if (!failed && typeof msg.showPanelHoverTooltips === 'boolean') {
                 applyHoverTipsPreference(msg.showPanelHoverTooltips);
             }
-            const fbGroups = 'polling:pollingInterval|quotaNotify:quotaNotificationThreshold|statePath:statePath|panelHint:panelShowTabScrollHint|appOverlays:appComposerRingEnabled,appTopBarEnabled,cdpOverlayFontSize,cdpOverlayHighContrast|languagePreference:languagePreference,showNativeHudBar,appShowNativeHudBar,ideShowNativeHudBar,nativeHudAutoHideOnOverview,showPanelHoverTooltips,themeMode,autoThemePair,a11yPatternOverlay,copyRegister|telemetryMetrics:showQuotaValue,contextPctBasis,speedMetricMode,quotaWindowMode,quotaDirectionMode|updates:autoCheckUpdates|orchPricingMode:orchestratorPricingMode|subscription:subscriptionPlan,subscriptionMonthlyFee,subscriptionCurrency|calendarRetention:calendarRetentionDays|activityMaxRecentSteps:activityMaxRecentSteps|activityMaxArchives:activityMaxArchives';
+            const fbGroups = 'polling:pollingInterval|quotaNotify:quotaNotificationThreshold|statePath:statePath|panelHint:panelShowTabScrollHint|appOverlays:appComposerRingEnabled,appTopBarEnabled,cdpOverlayFontSize,cdpOverlayHighContrast|appearance:showNativeHudBar,appShowNativeHudBar,ideShowNativeHudBar,nativeHudAutoHideOnOverview,showPanelHoverTooltips,themeMode,autoThemePair,a11yPatternOverlay,copyRegister|telemetryMetrics:showQuotaValue,contextPctBasis,speedMetricMode,quotaWindowMode,quotaDirectionMode|updates:autoCheckUpdates|orchPricingMode:orchestratorPricingMode|subscription:subscriptionPlan,subscriptionMonthlyFee,subscriptionCurrency|calendarRetention:calendarRetentionDays|activityMaxRecentSteps:activityMaxRecentSteps|activityMaxArchives:activityMaxArchives';
             let fbId: string | undefined;
             if (typeof msg.key === 'string') {
-                if (msg.key.startsWith('statusBar.') || toggleKeys.includes(msg.key)) { fbId = 'languagePreferenceFeedback'; }
+                if (msg.key.startsWith('statusBar.') || toggleKeys.includes(msg.key)) { fbId = 'appearanceFeedback'; }
                 for (const g of fbGroups.split('|')) {
                     const [pfx, keys] = g.split(':');
                     if (keys.split(',').indexOf(msg.key) >= 0) { fbId = pfx + 'Feedback'; break; }
@@ -3394,6 +3278,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (msg.command === 'appOnboardingDismissed') {
             syncAppOnboardingBannerUi({ dismissed: typeof msg.appOnboardingDismissed === 'boolean' ? msg.appOnboardingDismissed : Boolean(msg.dismissed) });
         }
+        if (msg.command === 'storageDiagnosticsResult') { storageControls.receive(msg); }
         if (msg.command === 'globalRulesFileContent') { handleGlobalRulesReply('read', msg); }
         if (msg.command === 'globalRulesSaveResult') { handleGlobalRulesReply('save', msg); }
         if (msg.command === 'globalRulesActionResult') { handleGlobalRulesReply('action', msg); }
@@ -3432,6 +3317,63 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         if (msg.command === 'cdpLauncherResult') {
             applyCdpLauncherReply(msg, typeof msg.action === 'string' ? msg.action : null, 'onboardingFeedback');
         }
+        if (msg.command === 'planHandoffResult' || msg.command === 'planCliPreviewResult') {
+            const text = String(msg.prompt || msg.displayCommand || '');
+            const titleText = msg.command === 'planCliPreviewResult'
+                ? 'Phase 2 CLI Command Preview'
+                : `Handoff Prompt (${String(msg.mode || '')})`;
+            if (msg.command === 'planHandoffResult' && text && navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(text).catch(() => {});
+            }
+            const fb = msg.ok
+                ? (msg.command === 'planHandoffResult'
+                    ? 'Handoff prompt copied to clipboard.'
+                    : 'CLI command preview ready.')
+                : String(msg.error || a11yStrings.settingsSaveFailed || 'Error');
+            flashFeedback('plansFeedback', fb, 5000);
+            announcePolite(fb);
+            if (msg.ok && text && document.body) {
+                document.querySelectorAll('body > dialog.plans-dialog').forEach(d => d.remove());
+                const dlg = document.createElement('dialog');
+                dlg.className = 'plans-dialog';
+                const heading = document.createElement('strong');
+                heading.textContent = titleText;
+                const pre = document.createElement('pre');
+                pre.textContent = text;
+                const metaNote = document.createElement('small');
+                metaNote.textContent = msg.maxRoundsWarning
+                    ? 'Warning: max review rounds reached — consider escalating to planner.'
+                    : (typeof msg.note === 'string' ? msg.note : '');
+                const actions = document.createElement('div');
+                actions.className = 'plans-dialog-actions';
+                const copyBtn = document.createElement('button');
+                copyBtn.type = 'button';
+                copyBtn.className = 'action-btn plans-btn-primary';
+                copyBtn.textContent = 'Copy';
+                copyBtn.addEventListener('click', () => {
+                    if (navigator.clipboard?.writeText) { void navigator.clipboard.writeText(text).catch(() => {}); }
+                    flashFeedback('plansFeedback', 'Copied.', 2500);
+                });
+                const closeBtn = document.createElement('button');
+                closeBtn.type = 'button';
+                closeBtn.className = 'action-btn';
+                closeBtn.textContent = 'Close';
+                closeBtn.addEventListener('click', () => { dlg.close(); dlg.remove(); });
+                actions.append(copyBtn, closeBtn);
+                dlg.append(heading, pre);
+                if (metaNote.textContent) { dlg.append(metaNote); }
+                dlg.append(actions);
+                document.body.appendChild(dlg);
+                if (typeof dlg.showModal === 'function') { dlg.showModal(); } else { dlg.setAttribute('open', ''); }
+            }
+        }
+        if (msg.command === 'planActionResult') {
+            const fb = msg.ok
+                ? String(msg.messageEn || strings.savedText)
+                : String(msg.error || a11yStrings.settingsSaveFailed || 'Error');
+            flashFeedback('plansFeedback', fb, 4000);
+            announcePolite(fb);
+        }
         if (msg.command === 'claudeBridgeResult') {
             const setupBtn = byId('setupClaudeBridgeBtn') as HTMLButtonElement | null;
             const removeBtn = byId('removeClaudeBridgeBtn') as HTMLButtonElement | null;
@@ -3451,10 +3393,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             if (removeBtn && bridgeStatusObj?.state) {
                 removeBtn.hidden = bridgeStatusObj.state !== 'connected';
             }
-            const bridgeText = pickLocalizedText(
-                String(msg.messageEn || msg.error || strings.savedText),
-                String(msg.messageZh || msg.error || strings.savedText),
-            );
+            const bridgeText = String(msg.messageEn || msg.error || strings.savedText);
             flashFeedback('providersFeedback', bridgeText, 5000);
             announcePolite(bridgeText);
         }
@@ -3484,6 +3423,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 const [id, k] = p.split(':');
                 if (typeof msg[k] === 'boolean') { const cbEl = byId(id) as HTMLInputElement | null; if (cbEl) { cbEl.checked = msg[k] as boolean; } }
             }
+            if (typeof msg.claudeUsageApiEnabled === 'boolean') { applyClaudeUsageApiUi(msg.claudeUsageApiEnabled); }
             if (typeof msg.nativeHudAutoHideOnOverview === 'boolean' && document.body) {
                 document.body.setAttribute('data-hud-auto-hide-overview', String(msg.nativeHudAutoHideOnOverview));
                 syncNativeHudVisibility();
@@ -3500,12 +3440,11 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 if (cb) { cb.checked = splitHudBool; }
                 syncNativeHudVisibility();
             }
-            for (const p of 'languagePreferenceSelect:languagePreference,cdpOverlayFontSizeSelect:cdpOverlayFontSize,statusTooltipDensity:tooltipDensity,subscriptionCurrencySelect:subscriptionCurrency,subscriptionPlanSelect:subscriptionPlan'.split(',')) {
+            for (const p of 'cdpOverlayFontSizeSelect:cdpOverlayFontSize,statusTooltipDensity:tooltipDensity,subscriptionCurrencySelect:subscriptionCurrency,subscriptionPlanSelect:subscriptionPlan'.split(',')) {
                 const [id, k] = p.split(':');
                 if (typeof msg[k] === 'string') { const sEl = byId(id) as HTMLSelectElement | null; if (sEl) { sEl.value = msg[k] as string; } }
             }
             if (typeof msg.lockToMainAgent === 'boolean') { syncLockMainVisual(msg.lockToMainAgent); }
-            if (typeof msg.languagePreference === 'string') { confirmedLanguage = msg.languagePreference; }
             if (typeof msg.orchestratorPricingMode === 'string') { syncOrchestratorPricingModeVisual(msg.orchestratorPricingMode); }
             if (typeof msg.subscriptionPlan === 'string') { syncSubscriptionFeePlaceholder(msg.subscriptionPlan); }
             if (typeof msg.pollingInterval === 'number') { const el = byId('pollingInput') as HTMLInputElement | null; if (el) { el.value = String(msg.pollingInterval); } }
@@ -3618,11 +3557,65 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         });
     }
 
+    function applyClaudeUsageApiUi(enabled: boolean): void {
+        document.querySelectorAll('[data-cua-when]').forEach((el) => {
+            (el as HTMLElement).hidden = el.getAttribute('data-cua-when') !== (enabled ? 'on' : 'off');
+        });
+        const row = byId('claudeUsageApiRow');
+        if (row) { row.setAttribute('data-claude-usage-api-enabled', enabled ? 'true' : 'false'); }
+    }
+
+    function setClaudeUsageApiEnabled(enabled: boolean): void {
+        const failText = a11yStrings.settingsSaveFailed || 'Error';
+        sendBridgeOrPost(
+            { command: 'setAppSetting', key: 'claudeUsageApiEnabled', value: enabled },
+            (result) => {
+                if (!result || result.ok === false || result.committed === false) {
+                    flashFeedback('claudeUsageApiFeedback', failText, 3000);
+                    announcePolite(failText);
+                    return;
+                }
+                applyClaudeUsageApiUi(enabled);
+                flashFeedback('claudeUsageApiFeedback', strings.savedText, 2500);
+            },
+            () => {
+                flashFeedback('claudeUsageApiFeedback', failText, 3000);
+                announcePolite(failText);
+            },
+            () => { applyClaudeUsageApiUi(enabled); },
+        );
+    }
+
+    /**
+     * Clone the server-rendered consent template into <body> so periodic tab
+     * re-renders cannot close it. Only an explicit confirm enables polling;
+     * Esc, backdrop-less close and "Keep off" all leave it disabled.
+     */
+    function openClaudeUsageApiConsent(): void {
+        const tpl = document.querySelector('template[data-claude-usage-api-consent]') as HTMLTemplateElement | null;
+        if (!tpl || !document.body) { return; }
+        document.querySelectorAll('body > dialog.cua-dialog').forEach((d) => d.remove());
+        const dlg = (tpl.content.cloneNode(true) as DocumentFragment).querySelector('dialog') as HTMLDialogElement | null;
+        if (!dlg) { return; }
+        const opener = document.activeElement as HTMLElement | null;
+        document.body.appendChild(dlg);
+        dlg.addEventListener('close', () => {
+            const confirmed = dlg.returnValue === 'confirm';
+            dlg.remove();
+            if (opener && typeof opener.focus === 'function' && opener.isConnected) { opener.focus(); }
+            if (confirmed) { setClaudeUsageApiEnabled(true); }
+        });
+        if (typeof dlg.showModal === 'function') {
+            dlg.showModal();
+        } else {
+            dlg.setAttribute('open', '');
+        }
+    }
+
     function commitAppSettingControl(el: HTMLElement | null): void {
         if (!el || typeof el.getAttribute !== 'function') { return; }
         const key = el.getAttribute('data-app-setting');
         if (!key) { return; }
-        if (key === 'languagePreference' && blockLanguageChange(el)) { return; }
         const fbId = el.getAttribute('data-feedback-id') || '';
         const inputEl = el as HTMLInputElement;
         if (key === 'customFxRate' || key === 'displayCurrency') {
@@ -4232,7 +4225,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             const topic = (helpBtn.getAttribute('data-help') || '') as DualLayerTipTopic;
             if (topic) {
                 hideRichTip(true);
-                singlePopoverMgr.openRichTip(helpBtn, topic, currentViewLang === 'zh' ? 'zh' : 'en');
+                singlePopoverMgr.openRichTip(helpBtn, topic, 'en');
                 return;
             }
         }
@@ -4253,7 +4246,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             if (!returnToRequests(locatedFrom.handle, locatedFrom.id)) {
                 locatedFrom = null;
                 byId('reqReturnToFilter')?.remove();
-                setFeedback('reqFeedback', pickLocalizedText('The original request no longer matches.', '原请求已不再匹配。'));
+                setFeedback('reqFeedback', 'The original request no longer matches.');
                 byId('req-ledger-heading')?.focus();
             }
             return;
@@ -4283,10 +4276,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 const status = byId('sessionJumpStatus') || document.createElement('p');
                 status.id = 'sessionJumpStatus';
                 status.setAttribute('role', 'status');
-                status.textContent = pickLocalizedText(
-                    'This request is missing from the current session data. Refresh and try again.',
-                    '当前会话记录中未找到这条请求。请刷新后重试。',
-                );
+                status.textContent = 'This request is missing from the current session data. Refresh and try again.';
                 sessionJump.after(status);
             }
             return;
@@ -4566,14 +4556,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             return;
         }
 
-        const cleanup = target.closest('#cleanOrphanBucketsBtn');
-        if (cleanup) {
-            const reason = byId('cleanupUnavailable') || document.createElement('span');
-            reason.id = 'cleanupUnavailable';
-            reason.setAttribute('role', 'status');
-            cleanup.after(reason);
-            reason.textContent = pickLocalizedText('This host does not support cleanup. No files were removed.',
-                '当前宿主尚未提供清理功能，未删除任何文件。');
+        const storageButton = target.closest('#storageCheckBtn, #storageOptimizeBtn, #storageConfirmBtn, #storageCancelBtn');
+        if (storageButton) {
+            storageControls.click(storageButton.id);
             return;
         }
 
@@ -4793,13 +4778,57 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             return;
         }
 
+        // ── Claude Code usage API (opt-in, consent dialog) ──
+        if (target.closest('[data-action="claudeUsageApiConsent"]')) {
+            openClaudeUsageApiConsent();
+            return;
+        }
+        if (target.closest('[data-action="claudeUsageApiDisable"]')) {
+            setClaudeUsageApiEnabled(false);
+            return;
+        }
+
+        // ── Cross-AI Plans & Orchestrator Actions ──
+        const planFilterBtn = target.closest<HTMLButtonElement>('[data-plan-filter]');
+        if (planFilterBtn) {
+            const filterVal = planFilterBtn.getAttribute('data-plan-filter') || 'all';
+            const section = planFilterBtn.closest('#plans-orchestrator-section');
+            if (section) {
+                section.querySelectorAll<HTMLButtonElement>('[data-plan-filter]').forEach((b) => {
+                    b.setAttribute('aria-pressed', String(b === planFilterBtn));
+                });
+                section.querySelectorAll<HTMLElement>('[data-plan-card]').forEach((card) => {
+                    const st = card.getAttribute('data-plan-status') || '';
+                    card.hidden = filterVal !== 'all' && st !== filterVal;
+                });
+            }
+            return;
+        }
+        const planActionBtn = target.closest<HTMLButtonElement>(
+            '[data-action="buildPlanHandoff"], [data-action="previewPlanCliCommand"], [data-action="createPlanScaffold"], [data-action="refreshPlans"], [data-action="openPlanFile"]',
+        );
+        if (planActionBtn) {
+            const cmd = planActionBtn.getAttribute('data-action') || '';
+            const payload: Record<string, unknown> = { command: cmd };
+            const planId = planActionBtn.getAttribute('data-plan-id');
+            const planMode = planActionBtn.getAttribute('data-plan-mode');
+            const planRel = planActionBtn.getAttribute('data-plan-rel');
+            if (planId) { payload.planId = planId; }
+            if (planMode) { payload.mode = planMode; }
+            if (planRel) { payload.relPath = planRel; }
+            if (planActionBtn.getAttribute('data-init-roadmap') === 'true') { payload.initRoadmap = true; }
+            sendBridgeOrPost(payload, () => {}, () => {
+                flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000);
+            });
+            return;
+        }
         // ── External Providers: Claude Code statusLine Bridge & Custom Dirs ──
         const bridgeBtn = target.closest('[data-action="setupClaudeBridge"], [data-action="removeClaudeBridge"]');
         if (bridgeBtn) {
             const cmd = bridgeBtn.getAttribute('data-action') || 'setupClaudeBridge';
             const forceReplace = cmd === 'setupClaudeBridge' && bridgeBtn.getAttribute('data-confirm-replace') === 'true';
             (bridgeBtn as HTMLButtonElement).disabled = true;
-            setFeedback('providersFeedback', pickLocalizedText('Updating ~/.claude/settings.json…', '正在配置 ~/.claude/settings.json…'));
+            setFeedback('providersFeedback', 'Updating ~/.claude/settings.json…');
             sendBridgeOrPost(
                 { command: cmd, ...(forceReplace ? { force: true } : {}) },
                 (reply) => {
@@ -4810,10 +4839,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                     } else {
                         bridgeBtn.removeAttribute('data-confirm-replace');
                     }
-                    const fb = pickLocalizedText(
-                        String(reply.messageEn || reply.error || strings.savedText),
-                        String(reply.messageZh || reply.error || strings.savedText),
-                    );
+                    const fb = String(reply.messageEn || reply.error || strings.savedText);
                     flashFeedback('providersFeedback', fb, 5000);
                 },
                 () => {
@@ -5279,6 +5305,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         hudHostEl.setAttribute('data-hud-enabled', 'true');
     }
 
+    const scrollableSelectors = ['.prc-edit-list', '.raw-json', '.act-timeline', '.details-body', '.cp-viewer', '.cp-card-body'];
+    const scrollableSelector = scrollableSelectors.join(',');
+
     function applyIncrementalUpdate(msg: IncrementalUpdatePayload): void {
         if (!msg) { return; }
         const snap = msg.snapshot;
@@ -5315,21 +5344,10 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             }
         }
         const priorSubject = contextHandle();
-        const visibleEocTabs = captureVisibleEocTabs();
         const changedTabKeys: string[] = [];
-
-        const heatmapLeft = document.querySelector('.cal-heatmap-scroll')?.scrollLeft;
-        const scrollableSelectors = ['.prc-edit-list', '.raw-json', '.act-timeline', '.details-body', '.cp-viewer', '.cp-card-body'];
-        const savedScrolls: Record<string, number> = {};
-        for (let ss = 0; ss < scrollableSelectors.length; ss++) {
-            const sel = scrollableSelectors[ss];
-            const els = document.querySelectorAll(sel);
-            for (let se = 0; se < els.length; se++) {
-                if (els[se].scrollTop > 0) {
-                    savedScrolls[sel + ':' + se] = els[se].scrollTop;
-                }
-            }
-        }
+        let heatmapLeft: number | undefined;
+        let eocChanged = false;
+        const savedScrolls: { pane: HTMLElement; selector: string; index: number; top: number }[] = [];
 
         const patchedSlots = new Set<string>();
         const hasCanonicalRequests = typeof tabs.requests === 'string';
@@ -5519,6 +5537,19 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 }
                 return true;
             };
+            // Preserve only the subtree being replaced. A scroller in another
+            // slot must not inherit this slot's offset when rows appear or vanish.
+            if (resolved.slotKey === 'calendar') { heatmapLeft = pane.querySelector('.cal-heatmap-scroll')?.scrollLeft; }
+            if (pane.querySelector(scrollableSelector)) {
+                for (const selector of scrollableSelectors) {
+                    pane.querySelectorAll<HTMLElement>(selector).forEach((el, index) => {
+                        const top = el.scrollTop;
+                        if (top > 0) { savedScrolls.push({ pane, selector, index, top }); }
+                    });
+                }
+            }
+            const oldEoc = pane.querySelector('.eoc-sentinel');
+            const visibleEoc = oldEoc?.classList.contains('eoc-visible');
             if (resolved.slotKey === 'settings') {
                 if (fxDraft && focusedId === 'customFxRateInput') { continue; }
                 // Keep the live draft on malformed updates. Never reparse or cache a rejected fragment.
@@ -5534,6 +5565,8 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                     });
                 }
             }
+            if (oldEoc || tabHtml.includes('eoc-sentinel')) { eocChanged = true; }
+            if (visibleEoc) { restoreVisibleEoc(resolved.paneName); }
             if (isPricingSlot || focusedId) { restoreDetailsState(vscode.getState() || {}); }
             if (resolved.unhideWhenNonEmpty) {
                 pane.hidden = !tabHtml.trim();
@@ -5618,7 +5651,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             changedTabKeys.push(resolved.paneName);
         }
         if (changedTabKeys.includes('settings')) {
-            confirmedLanguage = (byId('languagePreferenceSelect') as HTMLSelectElement | null)?.value ?? confirmedLanguage;
             syncCurrencyControls();
             appearance.syncControls();
             syncPaletteVisibility();
@@ -5704,26 +5736,14 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             }
         }
 
-        for (let cti = 0; cti < changedTabKeys.length; cti++) {
-            if (visibleEocTabs[changedTabKeys[cti]]) {
-                restoreVisibleEoc(changedTabKeys[cti]);
-            }
+        if (changedTabKeys.length) { restoreDetailsState(vscode.getState() || {}); }
+        if (patchedSlots.has('overview') || patchedSlots.has('context')) {
+            applyContextVizMode(getContextVizMode());
+            renderLockedCtxDrawer();
         }
-
-        // CRITICAL: restore details, context viz mode & locked category drawer immediately after innerHTML swap
-        restoreDetailsState(vscode.getState() || {});
-        applyContextVizMode(getContextVizMode());
-        renderLockedCtxDrawer();
-
-        for (let rs = 0; rs < scrollableSelectors.length; rs++) {
-            const rsel = scrollableSelectors[rs];
-            const rels = document.querySelectorAll(rsel);
-            for (let re = 0; re < rels.length; re++) {
-                const rkey = rsel + ':' + re;
-                if (savedScrolls[rkey]) {
-                    rels[re].scrollTop = savedScrolls[rkey];
-                }
-            }
+        for (const { pane, selector, index, top } of savedScrolls) {
+            const el = pane.querySelectorAll<HTMLElement>(selector)[index];
+            if (el) { el.scrollTop = top; }
         }
 
         if (msg.time) {
@@ -5752,30 +5772,33 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 lastAccountPopoverHtml = nextPopHtml;
             }
         }
-        const trigEl = byId('acctPopoverTrigger');
-        const dotEl = document.querySelector('.acct-popover-dot');
-        const parsedReadyCount = Number(tabs.accountPopoverReadyCount);
-        const readyCount = Number.isFinite(parsedReadyCount) && tabs.accountPopoverReadyCount !== ''
-            ? parsedReadyCount
-            : (tabs.accountPopoverHasReady ? 1 : 0);
-        if (trigEl) {
-            trigEl.classList.toggle('has-ready', Boolean(tabs.accountPopoverHasReady));
-        }
-        if (tabs.accountPopoverHasReady) {
-            if (!dotEl) {
-                if (trigEl) {
-                    const d = document.createElement('span');
-                    d.className = readyCount > 1 ? 'acct-popover-dot has-count' : 'acct-popover-dot';
-                    d.setAttribute('aria-hidden', 'true');
-                    if (readyCount > 1) { d.textContent = String(readyCount); }
-                    trigEl.appendChild(d);
+        // A partial calendar or history update has no new account state.
+        if (typeof tabs.accountPopoverHasReady === 'boolean' || typeof tabs.accountPopover === 'string') {
+            const trigEl = byId('acctPopoverTrigger');
+            const dotEl = document.querySelector('.acct-popover-dot');
+            const parsedReadyCount = Number(tabs.accountPopoverReadyCount);
+            const readyCount = Number.isFinite(parsedReadyCount) && tabs.accountPopoverReadyCount !== ''
+                ? parsedReadyCount
+                : (tabs.accountPopoverHasReady ? 1 : 0);
+            if (trigEl) {
+                trigEl.classList.toggle('has-ready', Boolean(tabs.accountPopoverHasReady));
+            }
+            if (tabs.accountPopoverHasReady) {
+                if (!dotEl) {
+                    if (trigEl) {
+                        const d = document.createElement('span');
+                        d.className = readyCount > 1 ? 'acct-popover-dot has-count' : 'acct-popover-dot';
+                        d.setAttribute('aria-hidden', 'true');
+                        if (readyCount > 1) { d.textContent = String(readyCount); }
+                        trigEl.appendChild(d);
+                    }
+                } else {
+                    dotEl.classList.toggle('has-count', readyCount > 1);
+                    dotEl.textContent = readyCount > 1 ? String(readyCount) : '';
                 }
             } else {
-                dotEl.classList.toggle('has-count', readyCount > 1);
-                dotEl.textContent = readyCount > 1 ? String(readyCount) : '';
+                if (dotEl) { dotEl.remove(); }
             }
-        } else {
-            if (dotEl) { dotEl.remove(); }
         }
 
         if (msg.snapshot && typeof msg.snapshot.lockToMainAgent === 'boolean') {
@@ -5824,8 +5847,8 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         reanchorRichTipPopover();
         updateTabSlider();
         if (refreshBtn) { refreshBtn.classList.remove('spinning'); }
-        bindEocObserver();
-        raf(() => { initErrorOverflow(); });
+        if (eocChanged) { bindEocObserver(); }
+        if (changedTabKeys.length) { raf(() => { initErrorOverflow(); }); }
 
         const errToggle2 = byId('modelStatsErrToggle');
         const cardsGrid2 = document.querySelector('.act-cards-grid');
@@ -5949,16 +5972,12 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     function bindEocObserver(): void {
         if (typeof IntersectionObserver === 'undefined') { return; }
         if (_eocObserver) { _eocObserver.disconnect(); }
-        _eocObserver = new IntersectionObserver((entries) => {
+        _eocObserver ??= new IntersectionObserver((entries) => {
             for (let ei = 0; ei < entries.length; ei++) {
                 const isVisible = entries[ei].isIntersecting;
                 entries[ei].target.classList.toggle('eoc-visible', isVisible);
                 if (!isVisible) {
                     entries[ei].target.classList.remove('eoc-no-transition');
-                }
-                const tabName = getTabNameFromNode(entries[ei].target);
-                if (tabName) {
-                    eocVisibleTabs[tabName] = isVisible;
                 }
             }
         }, { rootMargin: '0px', threshold: 0.1 });
@@ -6010,7 +6029,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             buildId,
             activeTab,
             activeAnchor,
-            viewLang: currentViewLang,
+            viewLang: 'en',
             privacyMasked: isAccountMasked(),
             mounted: isMounted,
             drawerOpen: persistentDrawer?.isOpen() ?? false,
@@ -6019,7 +6038,47 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     };
     win.__ACM_WEBVIEW_CLIENT__ = handle;
 
-    vscode.postMessage({ command: 'panelReady' });
+    const onPlanControlChange = (ev: Event) => {
+        const el = ev.target as HTMLElement | null;
+        if (!el) { return; }
+        const action = el.getAttribute('data-action');
+        if (action === 'updatePlanStatus' && el instanceof HTMLSelectElement) {
+            const rawMtime = Number(el.getAttribute('data-plan-mtime'));
+            const payload: Record<string, unknown> = {
+                command: 'updatePlanStatus',
+                planId: el.getAttribute('data-plan-id') || '',
+                status: el.value,
+            };
+            if (Number.isFinite(rawMtime) && rawMtime > 0) { payload.mtimeMs = rawMtime; }
+            sendBridgeOrPost(payload, () => {}, () => { flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000); });
+        } else if (action === 'assignPlanRole' && el instanceof HTMLSelectElement) {
+            const rawMtime = Number(el.getAttribute('data-plan-mtime'));
+            const payload: Record<string, unknown> = {
+                command: 'assignPlanRole',
+                planId: el.getAttribute('data-plan-id') || '',
+                role: el.getAttribute('data-plan-role') || '',
+                provider: el.value,
+            };
+            if (Number.isFinite(rawMtime) && rawMtime > 0) { payload.mtimeMs = rawMtime; }
+            sendBridgeOrPost(payload, () => {}, () => { flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000); });
+        } else if (action === 'togglePlanChecklistItem' && el instanceof HTMLInputElement) {
+            const rawMtime = Number(el.getAttribute('data-plan-mtime'));
+            const text = el.getAttribute('data-plan-text');
+            const payload: Record<string, unknown> = {
+                command: 'togglePlanChecklistItem',
+                planId: el.getAttribute('data-plan-id') || '',
+                line: Number(el.getAttribute('data-plan-line') || 0),
+                checked: el.checked,
+            };
+            if (Number.isFinite(rawMtime) && rawMtime > 0) { payload.mtimeMs = rawMtime; }
+            if (text !== null) { payload.text = text; }
+            sendBridgeOrPost(payload, () => {}, () => { flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000); });
+        }
+    };
+    document.addEventListener('change', onPlanControlChange);
+    cleanups.push(() => document.removeEventListener('change', onPlanControlChange));
+
+    vscode.postMessage({ command: 'panelReady', ...(bridge?.surface === 'vscode' ? { canonicalTabs: true } : {}) });
     scheduleTimeout(() => { if (isMounted) { ensureV2TabControllersMounted(); } }, 32);
     return handle;
 }

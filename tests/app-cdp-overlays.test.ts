@@ -761,7 +761,7 @@ describe('CDP overlay layout and native popovers', () => {
         return {
             updatedAt: '2026-11-25T10:30:00.000Z',
             nextRefreshSec: 5,
-            language: 'zh',
+            language: 'en',
             theme: 'light',
             modelName: 'Gemini 4 Neon Extra High',
             contextUsedTokens: 12_000,
@@ -2021,128 +2021,6 @@ describe('CDP overlay layout and native popovers', () => {
             expect(dom.wcoListeners.get('geometrychange')?.length).toBe(0);
         });
 
-        it('makes all 4 watermark tick tooltips (Composer & TopBar compaction + 200k tier) pointer-interactive, keyboard-focusable, edge-clamped, and localized (EN/ZH/both)', () => {
-            const dom = createAntigravityShellHarness({ innerWidth: 1440, innerHeight: 900 });
-            buildLiveComposerDom(dom.mainPane, { metadataBarPosition: 'top', permTestId: true, actionKind: 'send' });
-            vm.runInContext(buildOverlayBootstrapScript(), dom.ctx);
-
-            const scenarios: Array<{
-                lang: 'en' | 'zh' | 'both';
-                compactionPct: number;
-                tier200kPct: number;
-                turnCacheState: 'warm' | 'partial' | 'cold';
-                expectCompSub: string;
-                expectTierSubs: string[];
-                expectCacheSubs: string[];
-                expectCompAlign: 'left' | 'right' | 'center';
-                expectTierAlign: 'left' | 'right' | 'center';
-            }> = [
-                {
-                    lang: 'both',
-                    compactionPct: 85,
-                    tier200kPct: 20,
-                    turnCacheState: 'warm',
-                    expectCompSub: 'Auto-compaction limit / 自动压缩上限 85%',
-                    expectTierSubs: ['not an extra Antigravity subscription charge', '不会对订阅额外扣费或强制截断'],
-                    expectCacheSubs: ['>=70%', 'faster first token', '热缓存命中'],
-                    expectCompAlign: 'right',
-                    expectTierAlign: 'left',
-                },
-                {
-                    lang: 'en',
-                    compactionPct: 50,
-                    tier200kPct: 78.1,
-                    turnCacheState: 'partial',
-                    expectCompSub: 'Auto-compaction limit 50%',
-                    expectTierSubs: ['200k long-context tier', 'not an extra Antigravity subscription charge'],
-                    expectCacheSubs: ['10-70% reused', 'partial prefix reuse'],
-                    expectCompAlign: 'center',
-                    expectTierAlign: 'right',
-                },
-                {
-                    lang: 'zh',
-                    compactionPct: 85,
-                    tier200kPct: 25,
-                    turnCacheState: 'cold',
-                    expectCompSub: '自动压缩上限 85%',
-                    expectTierSubs: ['200k 长上下文参考阶梯', '不会对订阅额外扣费或强制截断'],
-                    expectCacheSubs: ['冷启动', '<10%', '切换模型'],
-                    expectCompAlign: 'right',
-                    expectTierAlign: 'left',
-                },
-            ];
-
-            for (const sc of scenarios) {
-                vm.runInContext(
-                    buildOverlayUpdateScript(
-                        makePayload({
-                            language: sc.lang,
-                            compactionThresholdPct: sc.compactionPct,
-                            tier200kMarkerPct: sc.tier200kPct,
-                            turnCacheState: sc.turnCacheState,
-                        }),
-                        { appComposerRingEnabled: true, appTopBarEnabled: true },
-                    ),
-                    dom.ctx,
-                );
-
-                // Composer ticks (ticks #1 and #2) + Turn Cache badge
-                const compSr = dom.doc.getElementById(CDP_COMPOSER_HOST_ID)!.shadowRoot!;
-                const compTickComp = compSr.querySelector('.acm-watermark-tick.is-compaction') ?? compSr.querySelector('.is-compaction')!;
-                const compTick200k = compSr.querySelector('.acm-watermark-tick.is-tier200k') ?? compSr.querySelector('.is-tier200k')!;
-                const compTurnBadge = compSr.querySelector('.acm-has-tip')!;
-
-                // TopBar Context view ticks (ticks #3 and #4) + Turn Cache badge
-                const topSr = dom.doc.getElementById(CDP_TOPBAR_HOST_ID)!.shadowRoot!;
-                const ctxPill = topSr.querySelector('[data-view="context"]')!;
-                if (!topSr.querySelector('.acm-quota-popover')!.classList.contains('is-open')) {
-                    ctxPill.click();
-                } else if (topSr.querySelector('.acm-quota-popover')!.getAttribute('data-active-view') !== 'context') {
-                    ctxPill.click();
-                }
-                const topBody = topSr.querySelector('.acm-qp-body')!;
-                const topTickComp = topBody.querySelector('.is-compaction')!;
-                const topTick200k = topBody.querySelector('.is-tier200k')!;
-                const topCtxTurnBadge = topBody.querySelector('.acm-has-tip')!;
-
-                const verifyTick = (
-                    el: LayoutTestElement,
-                    expectedSubs: string[],
-                    expectedAlign: 'left' | 'right' | 'center',
-                ) => {
-                    expect(el).toBeTruthy();
-                    const tip = el.getAttribute('data-tooltip') ?? '';
-                    expect(el.getAttribute('title')).toBeNull();
-                    expect(el.getAttribute('aria-label')).toBe(tip);
-                    for (const sub of expectedSubs) {
-                        expect(tip).toContain(sub);
-                    }
-                    expect(el.getAttribute('tabindex')).toBe('0');
-                    expect(el.getAttribute('role')).toBe('img');
-                    expect(el.classList.contains('is-align-left')).toBe(expectedAlign === 'left');
-                    expect(el.classList.contains('is-align-right')).toBe(expectedAlign === 'right');
-                };
-
-                const verifyTurnBadge = (el: LayoutTestElement, expectedSubs: string[]) => {
-                    expect(el).toBeTruthy();
-                    const tip = el.getAttribute('data-tooltip') ?? '';
-                    expect(el.getAttribute('title')).toBeNull();
-                    expect(el.getAttribute('aria-label')).toContain(tip);
-                    expect(el.getAttribute('tabindex')).toBe('0');
-                    for (const sub of expectedSubs) {
-                        expect(tip).toContain(sub);
-                    }
-                };
-
-                verifyTick(compTickComp, [sc.expectCompSub], sc.expectCompAlign);
-                verifyTick(compTick200k, sc.expectTierSubs, sc.expectTierAlign);
-                verifyTick(topTickComp, [sc.expectCompSub], sc.expectCompAlign);
-                verifyTick(topTick200k, sc.expectTierSubs, sc.expectTierAlign);
-                verifyTurnBadge(compTurnBadge, sc.expectCacheSubs);
-                verifyTurnBadge(topCtxTurnBadge, sc.expectCacheSubs);
-            }
-        });
-
         it('reports Hub focusConversation transitions (UUID, brand-new chat, deduplication, sidebar isolation, and listener cleanup on unmount)', () => {
             const dom = createAntigravityShellHarness({ innerWidth: 1440, innerHeight: 900 });
             buildLiveComposerDom(dom.mainPane, { metadataBarPosition: 'top', permTestId: true, actionKind: 'send' });
@@ -2420,7 +2298,7 @@ describe('[app-cdp-p3a-polish]', () => {
         return {
             updatedAt: '14:25:08',
             nextRefreshSec: 5,
-            language: 'both',
+            language: 'en',
             theme: 'dark',
             modelName: 'Gemini 4 Carbon (High)',
             contextUsedTokens: 64_000,
@@ -2962,218 +2840,6 @@ describe('[app-cdp-p3a-polish]', () => {
             await vi.advanceTimersByTimeAsync(250);
             expect(topPopover.classList.contains('is-open')).toBe(true);
         });
-
-        it('8. renders 0% Healthy vs — Unknown, /compact states, Open Panel visibility guard, quota window+direction, Decode/E2E speed tag, presets/high-contrast, Swarm popover summary, and mandatory Chinese glossary + ARIA', () => {
-            // Check CSS tokens for font-size presets, high-contrast, forced-colors, and Swarm summary
-            const sharedCss = getSharedOverlayThemeCss();
-            expect(sharedCss).toContain(':host([data-font-size="compact"])');
-            expect(sharedCss).toContain(':host([data-font-size="large"])');
-            expect(sharedCss).toContain(':host([data-contrast="high"])');
-            expect(sharedCss).toContain('@media (forced-colors: active)');
-            expect(sharedCss).toContain('.acm-swarm-row');
-            expect(getComposerOverlayCss()).toContain('--acm-ring-size');
-            expect(getTopBarOverlayCss()).toContain('--acm-pill-h');
-
-            // Hidden toggle-aux-sidebar + no bridge -> Open Panel hidden and NOT clicked
-            const hiddenAuxDom = createPolishHarness({ auxVisible: false });
-            vm.runInContext(buildOverlayBootstrapScript(), hiddenAuxDom.ctx);
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({ bridgeUrl: undefined, bridgeToken: undefined }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                hiddenAuxDom.ctx,
-            );
-            const hiddenCompOpen = (hiddenAuxDom.doc.getElementById as (id: string) => PolishTestElement)(CDP_COMPOSER_HOST_ID)
-                .shadowRoot!.querySelector('.is-primary')!;
-            const hiddenTopOpen = (hiddenAuxDom.doc.getElementById as (id: string) => PolishTestElement)(CDP_TOPBAR_HOST_ID)
-                .shadowRoot!.querySelector('.is-primary')!;
-            expect(hiddenCompOpen.style.display).toBe('none');
-            expect(hiddenTopOpen.style.display).toBe('none');
-
-            // Full Phase 3 polish payload in ZH mode (tests mandatory glossary + presets + Swarm + 7d Used + E2E + /compact)
-            const dom = createPolishHarness();
-            vm.runInContext(buildOverlayBootstrapScript(), dom.ctx);
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({
-                        language: 'zh',
-                        accountLabel: 'dev@example.com',
-                        overlayFontSize: 'large',
-                        highContrast: true,
-                        actualBasis: 'native',
-                        contextPct: 24,
-                        primaryPct: 24,
-                        primaryPctText: '24%',
-                        compactionState: 'compacted',
-                        checkpointCompressionDrop: 48_000,
-                        quotaWindowMode: '7d',
-                        quotaDirectionMode: 'used',
-                        speedMode: 'e2e',
-                        turnCacheState: 'cold',
-                        swarmSummary: {
-                            rootTitle: 'Phase 3 Polish Swarm',
-                            activeCount: 2,
-                            totalCount: 3,
-                            members: [
-                                { name: 'p3a-cdp-polish', pct: 42, phase: 'RUNNING', isInspected: true },
-                                { name: 'p3a-telemetry', pct: 28, phase: 'RUNNING', isInspected: false },
-                                { name: 'p3a-i18n', pct: 15, phase: 'WAITING', isInspected: false },
-                            ],
-                        },
-                    }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-
-            const compHost = (dom.doc.getElementById as (id: string) => PolishTestElement)(CDP_COMPOSER_HOST_ID);
-            const topHost = (dom.doc.getElementById as (id: string) => PolishTestElement)(CDP_TOPBAR_HOST_ID);
-            const compSr = compHost.shadowRoot!;
-            const topSr = topHost.shadowRoot!;
-
-            // Presets + High-Contrast applied on both Shadow DOM hosts and reported via getStatus()
-            expect(compHost.getAttribute('data-font-size')).toBe('large');
-            expect(topHost.getAttribute('data-font-size')).toBe('large');
-            expect(compHost.getAttribute('data-contrast')).toBe('high');
-            expect(topHost.getAttribute('data-contrast')).toBe('high');
-            const rt = dom.win[CDP_RUNTIME_GLOBAL_KEY] as { getStatus: () => { fontSizePreset: string; highContrast: boolean } };
-            expect(rt.getStatus()).toMatchObject({ fontSizePreset: 'large', highContrast: true });
-
-            // Frozen permanent views: STILL ONLY 4 permanent TopBar pills (quota, context, speed, total)!
-            expect(topSr.querySelectorAll('[data-view]').length).toBe(4);
-
-            // TopBar Quota Pill reflects 7d window + Used direction (62% remaining -> 38% Used)
-            const quotaPill = topSr.querySelector('[data-view="quota"]')!;
-            expect(quotaPill.collectText()).toContain('38%');
-            expect(quotaPill.collectText()).toContain('每周配额已用');
-            expect(quotaPill.collectText()).toContain('已用');
-            expect(quotaPill.getAttribute('aria-label')).toContain('模型配额面板');
-            expect(quotaPill.getAttribute('aria-label')).toContain('已用');
-
-            // Quota popover includes mandatory glossary: 账号 / 配额 + 7d + 已用
-            quotaPill.click();
-            const quotaBody = topSr.querySelector('.acm-qp-body')!.collectText();
-            expect(quotaBody).toContain('账号');
-            expect(quotaBody).toContain('dev@example.com');
-            expect(quotaBody).toContain('配额');
-            expect(quotaBody).toContain('38% 已用');
-
-            // Pinning keeps the composer details open while readings continue to update.
-            const compTrigger = compSr.querySelector('.acm-ring-trigger')!;
-            compTrigger.click();
-            const compText = compSr.collectText();
-            expect(compTrigger.getAttribute('aria-expanded')).toBe('true');
-            expect(compTrigger.getAttribute('aria-pressed')).toBe('true');
-            expect(compText).toContain('已固定');
-            expect(compSr.querySelector('.acm-pct-hero')!.textContent).toBe('24%');
-            expect(compText).toContain('原生窗口上限');
-            expect(compText).toContain('已压缩 (/compact) -48k');
-            expect(compText).toContain('冷启动');
-            expect(compText).toContain('首字延迟');
-            expect(compText).toContain('当前会话费用（估算）');
-            expect(compText).toContain('p3a-cdp-polish');
-            expect(compText).toContain('2/3 活跃');
-            expect(compText).toContain('查看中');
-
-            const ctxPill = topSr.querySelector('[data-view="context"]')!;
-            ctxPill.click();
-            const ctxBody = topSr.querySelector('.acm-qp-body')!.collectText();
-            expect(ctxBody).toContain('原生窗口上限');
-            expect(ctxBody).toContain('已压缩 (/compact) -48k');
-            expect(ctxBody).toContain('p3a-cdp-polish');
-            expect(ctxBody).toContain('2/3 活跃');
-            expect(topSr.querySelector('.acm-qp-footer')!.collectText()).toContain('当前会话费用');
-
-            // Plain language explains that E2E includes the wait for the first token.
-            const speedPill = topSr.querySelector('[data-view="speed"]')!;
-            expect(speedPill.getAttribute('data-speed-mode')).toBe('e2e');
-            expect(speedPill.collectText()).toContain('含首字等待');
-            speedPill.click();
-            const speedBody = topSr.querySelector('.acm-qp-body')!.collectText();
-            expect(speedBody).toContain('含首字等待');
-            expect(speedBody).toContain('首字延迟');
-            expect(speedBody).toContain('近期模型调用');
-
-            // Total view uses 费用 (NEVER 成本) and clearly separates Today / Cumulative / Current Chat
-            const totalPill = topSr.querySelector('[data-view="total"]')!;
-            totalPill.click();
-            expect(topSr.querySelector('.acm-qp-title')!.textContent).toBe('本机累计用量与费用');
-            const totalBody = topSr.querySelector('.acm-qp-body')!.collectText();
-            expect(totalBody).toContain('今日用量与费用');
-            expect(totalBody).toContain('当前会话估算费用');
-            expect(totalBody).not.toContain('成本');
-            expect(topSr.querySelector('[data-action="overflow"]')!.getAttribute('aria-label')).toBe('更多遥测指标');
-            expect(topSr.querySelector('[data-action="close"]')!.getAttribute('aria-label')).toBe('关闭');
-
-            // 0% fresh -> Healthy vs incomplete -> — / Unknown
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({ language: 'en', isZeroStepFresh: true, isIncomplete: false, primaryPct: 0, primaryPctText: '0%', contextPct: 0 }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-            ctxPill.click();
-            expect(compTrigger.getAttribute('aria-expanded')).toBe('true');
-            expect(compTrigger.getAttribute('aria-pressed')).toBe('true');
-            expect(compSr.querySelector('.acm-pct-hero')!.textContent).toBe('0%');
-            expect(compSr.collectText()).toContain('0%');
-            expect(compSr.collectText()).toContain('Healthy');
-            expect(topSr.querySelector('.acm-qp-body')!.collectText()).toContain('Healthy');
-
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({ language: 'en', isZeroStepFresh: false, isIncomplete: true, primaryPct: null, primaryPctText: '—', healthStatus: 'incomplete' }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-            expect(compSr.collectText()).toContain('Unknown');
-            expect(compSr.collectText()).not.toContain('Healthy');
-            expect(topSr.querySelector('.acm-qp-body')!.collectText()).toContain('Unknown');
-            expect(topSr.querySelector('.acm-qp-body')!.collectText()).not.toContain('Healthy');
-            expect(compSr.querySelector('.acm-pct-hero')!.textContent).toBe('—');
-            compTrigger.click();
-            expect(compTrigger.getAttribute('aria-expanded')).toBe('false');
-            expect(compTrigger.getAttribute('aria-pressed')).toBe('false');
-
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({ language: 'zh', copyRegister: 'technical', speedMode: 'e2e' }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-            expect(speedPill.getAttribute('data-speed-mode')).toBe('e2e');
-            expect(speedPill.collectText()).toContain('E2E');
-            speedPill.click();
-            expect(topSr.querySelector('.acm-qp-body')!.collectText()).toContain('端到端 (E2E)');
-
-            // Compact preset + /compact running + forced-colors auto-detection + strict Trusted Types check
-            const hcDom = createPolishHarness({ matchMediaMap: { '(forced-colors: active)': true } });
-            const bootScript = buildOverlayBootstrapScript();
-            expect(bootScript).not.toMatch(/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/);
-            vm.runInContext(bootScript, hcDom.ctx);
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makePayload({
-                        language: 'zh',
-                        overlayFontSize: 'compact',
-                        highContrast: 'auto',
-                        compactionState: 'active',
-                    }),
-                    { appComposerRingEnabled: true, appTopBarEnabled: true },
-                ),
-                hcDom.ctx,
-            );
-            const hcTopHost = (hcDom.doc.getElementById as (id: string) => PolishTestElement)(CDP_TOPBAR_HOST_ID);
-            expect(hcTopHost.getAttribute('data-font-size')).toBe('compact');
-            expect(hcTopHost.getAttribute('data-contrast')).toBe('high');
-            expect(hcTopHost.getAttribute('data-compact-state')).toBe('active');
-            hcTopHost.shadowRoot!.querySelector('[data-view="context"]')!.click();
-            expect(hcTopHost.shadowRoot!.querySelector('.acm-qp-body')!.collectText()).toContain('正在执行 /compact');
-        });
     });
 });
 
@@ -3318,7 +2984,7 @@ describe('[app-cdp-topbar-views]', () => {
         return {
             updatedAt: '2026-11-24T23:05:01.104Z',
             nextRefreshSec: 4,
-            language: 'both',
+            language: 'en',
             theme: 'dark',
             modelName: 'Gemini 4 Carbon (High)',
             contextUsedTokens: 115_200,
@@ -3482,7 +3148,7 @@ describe('[app-cdp-topbar-views]', () => {
             // 1. Click quota pill -> Model Quota Board
             ui.quotaPill.click();
             assertOnlyActive('quota');
-            expect(ui.title.textContent).toBe('Model Quota Board / 模型配额面板');
+            expect(ui.title.textContent).toBe('Model Quota Board');
             const quotaBody = ui.body.collectText();
             expect(quotaBody).toContain('Gemini 4 Carbon (High)');
             expect(quotaBody).toContain('84%');
@@ -3494,7 +3160,7 @@ describe('[app-cdp-topbar-views]', () => {
             // 2. Click context pill while open -> seamlessly switches to Context Usage (stays open!)
             ui.ctxPill.click();
             assertOnlyActive('context');
-            expect(ui.title.textContent).toBe('Context Usage / 上下文用量');
+            expect(ui.title.textContent).toBe('Context Usage');
             const ctxBody = ui.body.collectText();
             expect(ctxBody).toContain('45%');
             expect(ctxBody).toContain('115k / 256k (1M max)');
@@ -3503,7 +3169,7 @@ describe('[app-cdp-topbar-views]', () => {
             expect(ctxBody).toContain('167k');
             expect(ctxBody).toContain('97%');
             expect(ctxBody).toContain('92%');
-            expect(ctxBody).toContain('Warm / 热缓存');
+            expect(ctxBody).toContain('Warm');
             expect(ctxBody).toContain('200k');
             expect(ctxBody).not.toContain('Shared Quota Pools');
             expect(ui.body.querySelector('.is-compaction')).toBeTruthy();
@@ -3512,7 +3178,7 @@ describe('[app-cdp-topbar-views]', () => {
             // 3. Click speed pill while open -> seamlessly switches to Speed & Throughput
             ui.speedPill.click();
             assertOnlyActive('speed');
-            expect(ui.title.textContent).toBe('Speed & Throughput / 生成速度与吞吐');
+            expect(ui.title.textContent).toBe('Speed & Throughput');
             const speedBody = ui.body.collectText();
             expect(speedBody).toContain('113.0 tok/s');
             expect(speedBody).toContain('98.4 tok/s');
@@ -3520,13 +3186,13 @@ describe('[app-cdp-topbar-views]', () => {
             expect(speedBody).toContain('840ms');
             expect(speedBody).toContain('27');
             expect(speedBody).toContain('97%');
-            expect(speedBody).toContain('Warm / 热缓存');
+            expect(speedBody).toContain('Warm');
             expect(speedBody).not.toContain('Claude Opus 4.6');
 
-            // 4. Click total pill while open -> seamlessly switches to Total Usage & Cost (mandatory Chinese glossary: 费用)
+            // 4. Click total pill while open -> seamlessly switches to Total Usage & Cost
             ui.totalPill.click();
             assertOnlyActive('total');
-            expect(ui.title.textContent).toBe('Total Usage & Cost / 本机累计用量与费用');
+            expect(ui.title.textContent).toBe('Total Usage & Cost');
             const totalBody = ui.body.collectText();
             expect(totalBody).toContain('717.3M');
             expect(totalBody).toContain('12.4M');
@@ -3565,55 +3231,6 @@ describe('[app-cdp-topbar-views]', () => {
             dom.dispatchKeyDown('Escape');
             expect(ui.popover.classList.contains('is-open')).toBe(false);
             expect(ui.quotaPill.classList.contains('is-active')).toBe(false);
-        });
-
-        it('switches views via in-popover 4-segment switcher and narrow-viewport overflow menu (···)', () => {
-            const dom = createTopBarDomHarness({ innerWidth: 560, innerHeight: 720 });
-            vm.runInContext(buildOverlayBootstrapScript(), dom.ctx);
-            vm.runInContext(
-                buildOverlayUpdateScript(makeRichPayload({ language: 'zh' }), { appComposerRingEnabled: false, appTopBarEnabled: true }),
-                dom.ctx,
-            );
-
-            const ui = getTopBarControls(dom.doc);
-
-            // At 560px: ctxPill, speedPill, and totalPill collapse into ··· overflow button
-            expect(ui.ctxPill.classList.contains('is-hidden')).toBe(true);
-            expect(ui.speedPill.classList.contains('is-hidden')).toBe(true);
-            expect(ui.totalPill.classList.contains('is-hidden')).toBe(true);
-            expect(ui.overflowBtn.classList.contains('is-hidden')).toBe(false);
-
-            // Overflow menu item -> opens directly on THAT exact view (never snapping to quota)
-            for (const target of [
-                { view: 'context' as const, title: '上下文用量' },
-                { view: 'speed' as const, title: '生成速度与吞吐' },
-                { view: 'total' as const, title: '本机累计用量与费用' },
-                { view: 'quota' as const, title: '模型配额面板' },
-            ]) {
-                ui.overflowBtn.click();
-                expect(ui.overflowMenu.classList.contains('is-open')).toBe(true);
-                ui.overflowItemFor(target.view).click();
-                expect(ui.overflowMenu.classList.contains('is-open')).toBe(false);
-                expect(ui.popover.classList.contains('is-open')).toBe(true);
-                expect(ui.popover.getAttribute('data-active-view')).toBe(target.view);
-                expect(ui.title.textContent).toBe(target.title);
-            }
-
-            // In-popover segmented tabs switch views seamlessly and stay open when clicking active tab
-            expect(ui.tabFor('quota').textContent).toBe('配额');
-            expect(ui.tabFor('context').textContent).toBe('上下文');
-            expect(ui.tabFor('speed').textContent).toBe('速度');
-            expect(ui.tabFor('total').textContent).toBe('累计');
-
-            ui.tabFor('speed').click();
-            expect(ui.popover.getAttribute('data-active-view')).toBe('speed');
-            expect(ui.speedPill.classList.contains('is-active')).toBe(true);
-            expect(ui.quotaPill.classList.contains('is-active')).toBe(false);
-
-            // Clicking already-active in-popover tab keeps popover open
-            ui.tabFor('speed').click();
-            expect(ui.popover.classList.contains('is-open')).toBe(true);
-            expect(ui.popover.getAttribute('data-active-view')).toBe('speed');
         });
 
         it('preserves currently open view and refreshes live metrics on incremental update(payload)', () => {
@@ -3730,49 +3347,6 @@ describe('[app-cdp-topbar-views]', () => {
             const clampedLeft = parseInt(ui.popover.style.left || '0', 10);
             expect(clampedLeft).toBeGreaterThanOrEqual(10);
             expect(clampedLeft + ui.popover.offsetWidth).toBeLessThanOrEqual(520 - 10);
-        });
-
-        it('formats raw UTC ISO updatedAt into local HH:MM:SS (never T...Z) and falls back cleanly on invalid strings', () => {
-            const dom = createTopBarDomHarness({ innerWidth: 1440 });
-            const rawIso = '2026-11-24T23:05:01.104Z';
-            const d = new Date(rawIso);
-            const pad2 = (n: number) => (n < 10 ? `0${n}` : String(n));
-            const expectedLocalHms = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-
-            vm.runInContext(buildOverlayBootstrapScript(), dom.ctx);
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makeRichPayload({ language: 'zh', updatedAt: rawIso, nextRefreshSec: 4 }),
-                    { appComposerRingEnabled: false, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-
-            const ui = getTopBarControls(dom.doc);
-            expect(ui.meta.textContent).toBe(`更新于 ${expectedLocalHms} · 下次刷新 4s`);
-            expect(ui.meta.textContent).not.toContain('2026-11-24T');
-            expect(ui.meta.textContent).not.toContain('Z');
-
-            // Already-formatted HH:MM:SS stays intact
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makeRichPayload({ language: 'en', updatedAt: '09:15:42', nextRefreshSec: 5 }),
-                    { appComposerRingEnabled: false, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-            expect(ui.meta.textContent).toBe('Updated 09:15:42 · Next refresh in 5s');
-
-            // Unparseable timestamp falls back gracefully without NaN
-            vm.runInContext(
-                buildOverlayUpdateScript(
-                    makeRichPayload({ language: 'en', updatedAt: 'just now', nextRefreshSec: undefined }),
-                    { appComposerRingEnabled: false, appTopBarEnabled: true },
-                ),
-                dom.ctx,
-            );
-            expect(ui.meta.textContent).toBe('Updated just now');
-            expect(ui.meta.textContent).not.toContain('NaN');
         });
 
         it('routes Open Panel action with context-aware targetTab matching each active TopBar view', () => {

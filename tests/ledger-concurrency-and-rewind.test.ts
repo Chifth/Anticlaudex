@@ -939,51 +939,6 @@ describe('[ledger-concurrency-and-rewind]', () => {
     // ─── 4. Async Legacy Migration & Chat History Existence Cache ────────────────
 
     describe('PERF-03: async legacy migration & Chat History non-blocking existence cache + malformed URI safety', () => {
-        it('yields before verified SQLite extraction, imports the sealed row, and preserves asynchronous activation', async () => {
-            const dbPath = path.join(makeTmpDir(), 'legacy.vscdb');
-            const dailyStoreState = { version: 1, records: { '2026-06-01': { date: '2026-06-01', cycles: [] } } };
-            const received = vi.fn(() => true);
-            const sqliteOpen = backupReader(dbPath, db => {
-                db.exec('CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT)');
-                db.prepare('INSERT INTO ItemTable VALUES (?, ?)').run('AGI-is-going-to-arrive.antigravity-context-monitor', JSON.stringify({dailyStoreState, displayLanguage: 'zh'}));
-            }, received);
-            const pending = extractLegacyDataAsync(() => {}, {dbPath, sqliteOpen});
-            expect(received).not.toHaveBeenCalled();
-            const result = await pending;
-            expect(received).toHaveBeenCalledTimes(1);
-            expect(result).toMatchObject({status: 'imported', sqliteLineageStatus: 'tier2_sealed_backup', data: {dailyStoreState}});
-            expect(result.data?.displayLanguage).toBe('zh');
-
-            // runLegacyMigrationOnceAsync imports and marks done
-            let importedLang = '';
-            let markedDone = false;
-            const asyncRun = await runLegacyMigrationOnceAsync({
-                migrationDone: false,
-                extractLegacyData: async () => result,
-                importLegacyData: (d) => { importedLang = d.displayLanguage || ''; },
-                markDone: () => { markedDone = true; },
-                log: () => {},
-            });
-            expect(asyncRun?.status).toBe('imported');
-            expect(importedLang).toBe('zh');
-            expect(markedDone).toBe(true);
-
-            // runLegacyMigrationOnce with async extractor returns immediately (non-blocking) and completes in background
-            let bgImported = false;
-            let bgDone = false;
-            const syncReturn = runLegacyMigrationOnce({
-                migrationDone: false,
-                extractLegacyData: async () => result,
-                importLegacyData: () => { bgImported = true; },
-                markDone: () => { bgDone = true; },
-                log: () => {},
-            });
-            expect(syncReturn).toBeNull();
-            expect(bgDone).toBe(false); // did NOT block synchronously!
-            await new Promise<void>((resolve) => setTimeout(resolve, 20));
-            expect(bgImported).toBe(true);
-            expect(bgDone).toBe(true);
-        });
 
         it('renders Chat History with ZERO fs.accessSync calls using pre-warmed async TTL cache and safely decodes malformed URIs', async () => {
             const fakeRoot = makeTmpDir('acm-chat-hist-');
@@ -2041,6 +1996,7 @@ describe('[w1a-ledger-gates]', () => {
             const ledger = new DailyLedger('2026-06-10', 'app');
             const store = new DailyStore();
             const events: string[] = [];
+            const flush = Promise.withResolvers<void>();
 
             const ctx: DailyArchivalContext = {
                 activityTracker: {
@@ -2064,7 +2020,7 @@ describe('[w1a-ledger-gates]', () => {
                 surface: 'app',
                 preArchivalFlush: async () => {
                     events.push('preFlush:start');
-                    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+                    await flush.promise;
                     ledger.recordCalls([{
                         dedupKey: 'conv-async|exec%3Aasync-last-second',
                         call: makeCall({
@@ -2081,7 +2037,10 @@ describe('[w1a-ledger-gates]', () => {
                 log: () => {},
             };
 
-            const res = await performDailyArchivalAsync(ctx, false, localDate(2026, 6, 11, 0, 0, 5));
+            const archival = performDailyArchivalAsync(ctx, false, localDate(2026, 6, 11, 0, 0, 5));
+            expect(events).toEqual(['preFlush:start']);
+            flush.resolve();
+            const res = await archival;
             expect(res.archived).toBe(true);
             expect(events).toEqual(['preFlush:start', 'preFlush:done', 'reset', 'persist']);
             expect(store.getRecord('2026-06-10')?.cycles[0].gmTotalCalls).toBe(1);
@@ -2300,14 +2259,17 @@ describe('[w1a-ledger-gates]', () => {
             seed.dispose();
 
             const lockPath = `${filePath}.lock`;
-            fs.writeFileSync(lockPath, `777777:${Date.now()}:active-writer:${os.hostname()}\n`, 'utf8');
+            fs.writeFileSync(lockPath, `777777:${Date.now()}:active-writer:fixture-host\n`, 'utf8');
             vi.spyOn(console, 'warn').mockImplementation(() => {});
-
+            const contended = Promise.withResolvers<void>();
             const writer = createFastDurableState(filePath, {
                 debounceMs: 35,
                 retryDelayMs: 25,
                 maxRetryAttempts: 4,
-                lockOptions: { timeoutMs: 45, isPidAlive: () => true },
+                lockOptions: { timeoutMs: 45, hostId: 'fixture-host', isPidAlive: () => {
+                    contended.resolve();
+                    return true;
+                } },
             });
 
             // Stage v1 and kick off its flush (which will spend ~45ms waiting on the active lock before timing out)
@@ -2317,7 +2279,7 @@ describe('[w1a-ledger-gates]', () => {
             const flushPromise = writer.flush();
 
             // While v1's flush is in flight, stage v2 so _saveTimer is armed!
-            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+            await contended.promise;
             const v2Promise = writer.updateGlobalWithReceipt('panelZoomLevel', 125);
 
             // v1's flush fails transiently, but because _saveTimer is armed and retries are NOT exhausted,

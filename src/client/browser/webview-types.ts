@@ -75,7 +75,6 @@ export interface CdpLauncherStatusLike {
     platform?: string;
     launcherPath?: string;
     noteEn?: string;
-    noteZh?: string;
 }
 
 export interface CdpStatusLike {

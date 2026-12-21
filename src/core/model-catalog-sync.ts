@@ -94,6 +94,7 @@ export interface ModelCatalogSyncOptions {
     getExistingSpec?: (resolvedId: string) => ExistingModelSpecLike | undefined;
     /** Return true if `resolvedId` is present in the live user model picker configs. */
     isInLivePicker?: (resolvedId: string) => boolean;
+    getPickerSku?: (resolvedId: string) => string | undefined;
 }
 
 export interface ModelCatalogSyncResult {
@@ -442,6 +443,10 @@ export function parseAvailableModelsSyncPayload(
             || (modelVal && options.resolveKnownModelId ? options.resolveKnownModelId(modelVal) : undefined)
             || (modelIdVal && options.resolveKnownModelId ? options.resolveKnownModelId(modelIdVal) : undefined);
 
+        // Check the accepted SKU before writing even a checkpointer override.
+        const pickerSku = resolved && options.getPickerSku?.(resolved);
+        if (pickerSku && pickerSku !== modelIdVal && pickerSku !== catalogId) { continue; }
+
         const exps = isPlainRecord(c.modelExperiments?.experiments)
             ? (c.modelExperiments!.experiments as Record<string, { stringValue?: unknown } | undefined>)
             : {};
@@ -575,7 +580,7 @@ export function parseAvailableModelsSyncPayload(
         });
     }
 
-    const hasEffectiveUpdates = Object.keys(contextLimitOverrides).length > 0 || imageMetadataSynced;
+    const hasEffectiveUpdates = Object.keys(contextLimitOverrides).length > 0 || entries.some(entry => entry.completeMetadata);
 
     return {
         entries,

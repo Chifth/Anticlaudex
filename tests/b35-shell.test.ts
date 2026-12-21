@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublishedMonitorObservation } from '../src/core/context-display';
-import { getCopyRegister, getLanguage, setCopyRegisterInMemory, setLanguageInMemory } from '../src/i18n-core';
+import { getCopyRegister, getLanguage, setCopyRegisterInMemory } from '../src/i18n-core';
 import { groupModelQuotas } from '../src/model-quota';
 import type { ModelConfig, QuotaWindowSummary, UserQuotaSummary } from '../src/models';
 import { buildQuotaCapUiSummary, formatQuotaLevelPercent, formatQuotaWindowPercent } from '../src/monitor-overview';
@@ -13,9 +13,7 @@ import {
 
 const lang = getLanguage();
 const register = getCopyRegister();
-beforeEach(() => setLanguageInMemory('en'));
 afterEach(() => {
-    setLanguageInMemory(lang);
     setCopyRegisterInMemory(register);
 });
 
@@ -43,9 +41,8 @@ function chip(html: string, metric: string) {
 
 describe('B35 shared shell', () => {
     it.each(['ide', 'app-sidecar'] as const)('embeds the complete icons and seven keyboard tabs on %s', surface => {
-        setLanguageInMemory('both');
         for (const lockToMainAgent of [false, true]) {
-            const html = buildMonitorDocumentHtml({ surface, now, primaryCompactLang: 'zh', initialTab: 'about',
+            const html = buildMonitorDocumentHtml({ surface, now, initialTab: 'about',
                 showPanelHoverTooltips: false, lockToMainAgent });
             const header = html.split('<div class="panel-topbar">')[1].split('<div class="native-hud-host"')[0];
             expect(header).not.toMatch(/\b(?:undefined|NaN)\b|\stitle="/);
@@ -290,9 +287,7 @@ describe('Quota cycles at render time', () => {
         expire(weekly, now);
         expect(render()).toContain('Awaiting update');
         expect(render()).not.toMatch(/Exhausted|40%|left 0%|quota-fill/);
-        setLanguageInMemory('zh');
-        expect(render()).toContain('等待读取');
-        setLanguageInMemory('en');
+        expect(render()).toContain('Awaiting update');
         expect(chip(buildNativeHudHtml({ ...base, quotaSummary, quotaWindowMode: 'tightest' }), 'quota')).toContain('5h left 40%');
         expire(weekly, now + 60_000);
         expect(render()).toContain('Exhausted');

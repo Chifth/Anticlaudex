@@ -5,7 +5,7 @@
  * Extracted as the single source of truth shared between `src/app/cdp-launcher.ts`,
  * `src/app/cdp-discovery.ts`, and `scripts/install-app-plugin.mjs`:
  * - Safe launcher path & target discovery across macOS, Windows, and Linux
- * - macOS AppleScript `default button "Cancel"` / `"取消"`, first-entry `AppleLanguages`
+ * - macOS AppleScript `default button "Cancel"`, first-entry `AppleLanguages`
  *   locale detection, symlink & `CFBundleIdentifier` bundle ownership guards
  * - Linux XDG Base Directory validation, `.desktop` `Exec=` Freedesktop escaping,
  *   Flatpak / Snap / AppImage detection & sandbox boundary notes
@@ -41,8 +41,7 @@ export const WINDOWS_LOCALIZED_DESKTOP_NAMES = [
 
 export const LINUX_FLATPAK_BOUNDARY_NOTE_EN =
     'Flatpak runs inside a user-controlled sandbox: launch via `flatpak run com.google.Antigravity --remote-debugging-port=0` (or its exported shim). Flatpak only sees directories granted by its sandbox permissions and stores DevToolsActivePort under `~/.var/app/com.google.Antigravity/config/Antigravity/`.';
-export const LINUX_FLATPAK_BOUNDARY_NOTE_ZH =
-    'Flatpak 运行在受用户控制的沙箱内：请通过 `flatpak run com.google.Antigravity --remote-debugging-port=0`（或其导出入口）启动。Flatpak 仅能访问沙箱授权目录，其 DevToolsActivePort 位于 `~/.var/app/com.google.Antigravity/config/Antigravity/`。';
+export const LINUX_FLATPAK_BOUNDARY_NOTE_ZH = LINUX_FLATPAK_BOUNDARY_NOTE_EN;
 
 /** Process-matching regex covering Linux AppImage invocations and `/tmp/.mount_*` mounts. */
 export const LINUX_APPIMAGE_PROCESS_RE =
@@ -131,7 +130,6 @@ export interface LinuxFlatpakDetectionResult {
     /** Sandbox `DevToolsActivePort` location under `~/.var/app/<appId>/config/Antigravity/`. */
     sandboxPortFilePath: string;
     noteEn: string;
-    noteZh: string;
 }
 
 // ─── Cross-Platform Path & Escaping Helpers ──────────────────────────────────
@@ -330,7 +328,6 @@ export function detectLinuxFlatpakInstallation(options: {
             launchTarget: shimMatch,
             sandboxPortFilePath,
             noteEn: LINUX_FLATPAK_BOUNDARY_NOTE_EN,
-            noteZh: LINUX_FLATPAK_BOUNDARY_NOTE_ZH,
         };
     }
 
@@ -346,7 +343,6 @@ export function detectLinuxFlatpakInstallation(options: {
             launchTarget: `flatpak:${LINUX_FLATPAK_APP_ID}`,
             sandboxPortFilePath,
             noteEn: LINUX_FLATPAK_BOUNDARY_NOTE_EN,
-            noteZh: LINUX_FLATPAK_BOUNDARY_NOTE_ZH,
         };
     }
 
@@ -356,7 +352,6 @@ export function detectLinuxFlatpakInstallation(options: {
         launchTarget: null,
         sandboxPortFilePath,
         noteEn: LINUX_FLATPAK_BOUNDARY_NOTE_EN,
-        noteZh: LINUX_FLATPAK_BOUNDARY_NOTE_ZH,
     };
 }
 
@@ -1066,7 +1061,6 @@ export interface WindowsTrayConflictDetection {
     readonly hasCdpInstance: boolean;
     readonly arglessPids: readonly number[];
     readonly warningEn: string;
-    readonly warningZh: string;
 }
 
 /**
@@ -1118,9 +1112,6 @@ export function detectWindowsArglessAntigravityConflict(
         arglessPids: realPids,
         warningEn: hasArglessConflict
             ? `Notice: Antigravity.exe${pidSuffix} is currently running without --remote-debugging-port (check the Windows system tray / notification area). Quit Antigravity completely from the system tray before launching "Antigravity (CDP)", otherwise single-instance handoff will reuse the running argless process.`
-            : '',
-        warningZh: hasArglessConflict
-            ? `提示：检测到未开启 --remote-debugging-port 的 Antigravity.exe${pidSuffix} 正在运行（可能驻留在 Windows 系统托盘/通知区域）。请先从系统托盘右键完全退出 Antigravity，再启动「Antigravity (CDP)」，否则单实例复用会沿用无参进程。`
             : '',
     };
 }
@@ -1178,28 +1169,24 @@ export function getSafeCdpLaunchCommand(platform: NodeJS.Platform = process.plat
 export function getCdpLauncherPlatformNotes(
     platform: NodeJS.Platform,
     launcherPath: string,
-): { noteEn: string; noteZh: string } {
+): { noteEn: string; } {
     if (platform === 'darwin') {
         return {
             noteEn: `Creates a zero-patch CDP-badged launcher bundle at "${launcherPath}" (prefers /Applications when writable, falls back to ~/Applications; never modifies /Applications/Antigravity.app). Drag "Antigravity (CDP).app" from Finder into your Dock — NEVER right-click the running Antigravity Dock icon and choose "Keep in Dock" (that pins argless Antigravity.app and loses CDP after restart).`,
-            noteZh: `在 "${launcherPath}" 创建带 CDP 角标的零侵入持久化启动器（优先写入 /Applications，无权限时自动回退 ~/Applications；绝不修改 /Applications/Antigravity.app）。请从访达将「Antigravity (CDP).app」拖入程序坞固定，切勿右键运行中的图标选「在程序坞中保留」（否则固定的是无参原版，完全退出重开后会丢失 CDP）。`,
         };
     }
     if (platform === 'win32') {
         return {
             noteEn: `Creates zero-patch Desktop (OneDrive-aware) & Start Menu "${CDP_LAUNCHER_DISPLAY_NAME}" shortcuts with a CDP-badged icon pointing directly to Antigravity.exe --remote-debugging-port=0 (supports native right-click "Pin to taskbar", single icon merge, zero CMD flash; avoid pinning the running taskbar icon directly).`,
-            noteZh: `在真实桌面（兼容 OneDrive 重定向）与开始菜单创建带 CDP 角标的零侵入「${CDP_LAUNCHER_DISPLAY_NAME}」快捷方式，直接指向 Antigravity.exe 并附带 --remote-debugging-port=0（支持原生右键「固定到任务栏」、单图标合并且无黑框闪烁；请勿直接右键运行中的任务栏图标固定）。`,
         };
     }
     if (platform === 'linux') {
         return {
             noteEn: `Creates a zero-patch CDP-badged desktop entry at "${launcherPath}" and wrapper in ~/.local/bin/antigravity-cdp (handles standard/Snap/Flatpak/AppImage detection with non-killing conflict dialog, X11 StartupWMClass=Antigravity, and Wayland app_id=Antigravity). Pin "Antigravity (CDP)" from the Application Launcher / Show Apps ("Pin to Dash" / "Add to Favorites") rather than pinning the running Dock window icon. ${LINUX_FLATPAK_BOUNDARY_NOTE_EN}`,
-            noteZh: `在 "${launcherPath}" 创建带 CDP 角标的零侵入桌面入口并在 ~/.local/bin/antigravity-cdp 生成启动脚本（兼容标准安装/Snap/Flatpak/AppImage 检测、冲突时弹窗提醒绝不强杀，同时适配 X11 StartupWMClass=Antigravity 与 Wayland app_id=Antigravity）。请在「显示应用」菜单中搜索「Antigravity (CDP)」并选择「固定到停靠栏 / 添加到收藏夹」，切勿右键运行中的窗口图标固定。${LINUX_FLATPAK_BOUNDARY_NOTE_ZH}`,
         };
     }
     return {
         noteEn: `Persistent CDP launcher generation is not supported on platform "${platform}". Launch Antigravity with --remote-debugging-port=0 manually.`,
-        noteZh: `当前平台 "${platform}" 暂不支持自动生成持久化 CDP 启动器，请手动附带 --remote-debugging-port=0 启动 Antigravity。`,
     };
 }
 
@@ -1458,7 +1445,7 @@ export function buildMacOsInfoPlist(): string {
 
 /**
  * Build the macOS `Antigravity (CDP).app/Contents/MacOS/launch` script.
- * - Uses `default button "Cancel"` / `"取消"` (D4 safe default)
+ * - Uses `default button "Cancel"` (D4 safe default)
  * - Reads ONLY the first entry of `AppleLanguages` (never matches secondary `zh` lines)
  * - Activates foreground dialogs + falls back cleanly on TCC Automation permission denial
  * - Waits up to 15s (0.25s ticks) for graceful teardown before launching with `--remote-debugging-port=0`
@@ -1495,11 +1482,7 @@ export function buildMacOsLauncherScript(targetAppPath = '/Applications/Antigrav
         '}',
         '',
         'if [ ! -d "$APP_PATH" ]; then',
-        '  if detect_locale_zh; then',
-        '    osascript -e \'activate\' -e \'display alert "未找到 Antigravity App" message "未能找到 Antigravity.app，请先安装 Antigravity App。"\' >/dev/null 2>&1 || true',
-        '  else',
-        '    osascript -e \'activate\' -e \'display alert "Antigravity App Not Found" message "Could not locate Antigravity.app. Please install Antigravity App first."\' >/dev/null 2>&1 || true',
-        '  fi',
+        '  osascript -e \'activate\' -e \'display alert "Antigravity App Not Found" message "Could not locate Antigravity.app. Please install Antigravity App first."\' >/dev/null 2>&1 || true',
         '  exit 1',
         'fi',
         '',
@@ -1537,22 +1520,12 @@ export function buildMacOsLauncherScript(targetAppPath = '/Applications/Antigrav
         '    exit 0',
         '  fi',
         '',
-        '  if detect_locale_zh; then',
-        '    CHOICE="$(osascript \\',
-        '      -e \'activate\' \\',
-        '      -e \'set dialogResult to display dialog "Antigravity 当前正在运行且未开启 CDP 远程调试。是否退出并以 CDP 模式重新启动？" with title "Antigravity (CDP)" buttons {"取消", "退出并重启"} default button "取消" cancel button "取消"\' \\',
-        '      -e \'return button returned of dialogResult\' 2>/dev/null || true)"',
-        '    if [ "$CHOICE" != "退出并重启" ]; then',
-        '      exit 0',
-        '    fi',
-        '  else',
-        '    CHOICE="$(osascript \\',
-        '      -e \'activate\' \\',
-        '      -e \'set dialogResult to display dialog "Antigravity is currently running without CDP remote debugging. Quit & relaunch with CDP enabled?" with title "Antigravity (CDP)" buttons {"Cancel", "Quit & Relaunch"} default button "Cancel" cancel button "Cancel"\' \\',
-        '      -e \'return button returned of dialogResult\' 2>/dev/null || true)"',
-        '    if [ "$CHOICE" != "Quit & Relaunch" ]; then',
-        '      exit 0',
-        '    fi',
+        '  CHOICE="$(osascript \\',
+        '    -e \'activate\' \\',
+        '    -e \'set dialogResult to display dialog "Antigravity is currently running without CDP remote debugging. Quit & relaunch with CDP enabled?" with title "Antigravity (CDP)" buttons {"Cancel", "Quit & Relaunch"} default button "Cancel" cancel button "Cancel"\' \\',
+        '    -e \'return button returned of dialogResult\' 2>/dev/null || true)"',
+        '  if [ "$CHOICE" != "Quit & Relaunch" ]; then',
+        '    exit 0',
         '  fi',
         '',
         '  QUIT_RC=0',
@@ -1560,25 +1533,15 @@ export function buildMacOsLauncherScript(targetAppPath = '/Applications/Antigrav
         '  if [ "$QUIT_RC" -ne 0 ]; then',
         '    sleep 0.5',
         '    if [ -n "$(find_main_pids)" ]; then',
-        '      if detect_locale_zh; then',
-        '        osascript \\',
-        '          -e \'activate\' \\',
-        '          -e \'display alert "需要权限以退出 Antigravity" message "请在「系统设置 > 隐私与安全性 > 自动化」中允许 Antigravity (CDP) 控制权限，或先按 Cmd+Q 手动退出 Antigravity 后再重新打开 Antigravity (CDP)。"\' >/dev/null 2>&1 || true',
-        '      else',
-        '        osascript \\',
-        '          -e \'activate\' \\',
-        '          -e \'display alert "Permission Needed to Quit Antigravity" message "Allow Automation permission for Antigravity (CDP) in System Settings > Privacy & Security > Automation, or press Cmd+Q to quit Antigravity first and then open Antigravity (CDP) again."\' >/dev/null 2>&1 || true',
-        '      fi',
+        '      osascript \\',
+        '        -e \'activate\' \\',
+        '        -e \'display alert "Permission Needed to Quit Antigravity" message "Allow Automation permission for Antigravity (CDP) in System Settings > Privacy & Security > Automation, or press Cmd+Q to quit Antigravity first and then open Antigravity (CDP) again."\' >/dev/null 2>&1 || true',
         '      exit 1',
         '    fi',
         '  fi',
         '',
         '  if ! wait_for_exit; then',
-        '    if detect_locale_zh; then',
-        '      osascript -e \'activate\' -e \'display alert "Antigravity 仍在退出中" message "Antigravity 在 15 秒内尚未完全退出。请等待程序坞图标下方的指示点消失后，再重新打开 Antigravity (CDP)。"\' >/dev/null 2>&1 || true',
-        '    else',
-        '      osascript -e \'activate\' -e \'display alert "Antigravity Still Closing" message "Antigravity did not finish exiting within 15 seconds. Wait for its Dock indicator dot to disappear, then open Antigravity (CDP) again."\' >/dev/null 2>&1 || true',
-        '    fi',
+        '    osascript -e \'activate\' -e \'display alert "Antigravity Still Closing" message "Antigravity did not finish exiting within 15 seconds. Wait for its Dock indicator dot to disappear, then open Antigravity (CDP) again."\' >/dev/null 2>&1 || true',
         '    exit 1',
         '  fi',
         'else',
@@ -1706,11 +1669,7 @@ export function buildLinuxLauncherScript(targetAppPath?: string): string {
         'fi',
         '',
         'if [ "$STATE" = "nocdp" ]; then',
-        '  if is_zh_locale; then',
-        '    CONFLICT_MSG="Antigravity 当前正在运行且未开启 CDP 远程调试。请先完全退出 Antigravity，再重新打开 Antigravity (CDP)。"',
-        '  else',
-        '    CONFLICT_MSG="Antigravity is already running without CDP remote debugging. Please quit Antigravity completely first, then open Antigravity (CDP) again."',
-        '  fi',
+        '  CONFLICT_MSG="Antigravity is already running without CDP remote debugging. Please quit Antigravity completely first, then open Antigravity (CDP) again."',
         '  show_conflict_notice "$CONFLICT_MSG"',
         '  exit 1',
         'fi',

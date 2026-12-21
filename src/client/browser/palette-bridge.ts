@@ -29,7 +29,6 @@ export function patchPaletteSettings(pane: HTMLElement, staging: DocumentFragmen
 export function createPaletteBridge(options: {
     bridge: AcmHostBridgeLike | null;
     vscode: VsCodeApiLike;
-    language(): 'zh' | 'en' | 'both';
     sendBridgeOrPost(
         message: Record<string, unknown>,
         result: (data: Record<string, unknown> | null) => void,
@@ -68,7 +67,6 @@ export function createPaletteBridge(options: {
     function mount(): void {
         if (!visible) { return; }
         editor ??= createPaletteEditor({
-            language: options.language,
             preview(value) { draft = value; paint(); },
             download(json) {
                 if (!parsePaletteFile(json)) { return false; }

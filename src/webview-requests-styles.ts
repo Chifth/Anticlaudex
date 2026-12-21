@@ -184,11 +184,6 @@ export function getRequestsTabStyles(): string {
 .req-state {color:var(--ed-ok);font-weight:550}
 :is(.req-vrow,.req-waterfall-drawer) small[data-state=unknown] {color:var(--ed-unknown)}
 .req-vrow .rq-session>span {font-weight:600}
-body[data-view-lang="both"] .req-vrow .req-state :is(.bi-en,.bi-zh) {color:inherit;font-size:11px}
-body[data-view-lang="both"] .req-vrow .req-state .bi-sep {display:none}
-body[data-view-lang="both"] .req-vrow .req-state .bi-zh {display:block}
-body[data-view-lang="both"] .req-vrow .rq-cost span,
-body[data-view-lang="both"] .req-vrow .req-state {white-space:normal;line-height:1.25;text-wrap:balance}
 .req-state i {display:inline-block; width:6px;height:6px;margin:0 4px 1px 0; background:currentColor;border-radius:50%}
 #requestsVirtualScroller .req-empty-cell {width:100%;padding:19px 8px;text-align:center;color:var(--ed-ink-secondary);white-space:normal}
 .req-more {padding:8px 12px; flex-wrap:wrap}

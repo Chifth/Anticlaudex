@@ -10,9 +10,12 @@
 //   midnight   → ledger.rollover() → DailyStore                      (day-end flush)
 
 import type { GMCallEntry } from './gm-tracker';
+import {
+    addCacheWriteSplit, addCacheWriteTotals, cacheWriteSplit, type CacheWriteSplit, type CacheWriteTotals,
+} from './gm/types';
 import { expandKnownQuotaPoolModelIds, getQuotaPoolKey, normalizeModelDisplayName, resolveModelId } from './models';
 import { buildGMArchiveKey, isValidCallTimestamp } from './gm/parser';
-import { findPricingForDate, costFromTokens, selectPricingModel } from './pricing-store';
+import { findPricingForDate, costFromTokens, hasUnavailableCacheWrites, selectPricingModel } from './pricing-store';
 import { MIN_OUTPUT_TOKENS_FOR_SPEED, MIN_STREAM_SECONDS } from './telemetry-metrics';
 import {
     aggregateSwarmGroupCost,
@@ -42,7 +45,7 @@ export function normalizeUsageSurface(raw?: string | null): UsageSurface {
 }
 
 /** Per-surface aggregated usage breakdown within a bucket, settled entry, or archived cycle. */
-export interface SurfaceUsageStats {
+export interface SurfaceUsageStats extends CacheWriteSplit {
     calls: number;
     inputTokens: number;
     outputTokens: number;
@@ -54,7 +57,7 @@ export interface SurfaceUsageStats {
 }
 
 /** Per-workspace aggregated usage breakdown captured at ingestion time (never proportionally smeared). */
-export interface WorkspaceUsageStats {
+export interface WorkspaceUsageStats extends CacheWriteSplit {
     calls: number;
     inputTokens: number;
     outputTokens: number;
@@ -146,7 +149,7 @@ export interface LedgerModelTelemetry {
 }
 
 /** Per-model statistics within a ledger bucket */
-export interface LedgerModelStats {
+export interface LedgerModelStats extends CacheWriteSplit {
     calls: number;
     inputTokens: number;
     outputTokens: number;
@@ -176,7 +179,7 @@ export interface LedgerModelStats {
 }
 
 /** Per-call data retained so quota-reset settlement can split by reset cutoff. */
-export interface LedgerRecordedCall {
+export interface LedgerRecordedCall extends CacheWriteSplit {
     callId: string;
     createdAt: string;
     createdAtMs: number;
@@ -212,7 +215,7 @@ export interface LedgerRecordedCall {
 }
 
 /** A single account bucket within a day */
-export interface LedgerAccountBucket {
+export interface LedgerAccountBucket extends CacheWriteTotals {
     accountEmail: string;
     totalCalls: number;
     totalInputTokens: number;
@@ -237,7 +240,7 @@ export interface LedgerAccountBucket {
 }
 
 /** A settled (quota-reset) entry — frozen snapshot of a pool's data at reset time */
-export interface LedgerSettledEntry {
+export interface LedgerSettledEntry extends CacheWriteTotals {
     /** ISO timestamp when settlement occurred */
     settledAt: string;
     /** Account email */
@@ -291,6 +294,8 @@ export type RecordCallStatus = 'added' | 'duplicate' | 'rejected_terminal' | 're
 /** Detailed batch recording result enabling non-deadlocking cursor advancement. */
 export interface RecordCallsDetailedResult {
     added: number;
+    /** Previously queued calls inserted before this batch. A retry can itself be a duplicate. */
+    stagedAdded?: number;
     statuses: RecordCallStatus[];
     /** Length of the leading prefix whose status is 'added' | 'duplicate' | 'rejected_terminal'. */
     contiguousAdvanceCount: number;
@@ -568,6 +573,11 @@ export function collapseLegacyExecRecordedCalls<T extends LegacyMatchableCall & 
                 && typeof source.surface === 'string' && source.surface !== 'unknown') {
                 target.surface = source.surface;
             }
+            const writes = cacheWriteSplit(target.cacheCreation5mTokens ?? source.cacheCreation5mTokens,
+                target.cacheCreation1hTokens ?? source.cacheCreation1hTokens);
+            if ((writes.cacheCreation5mTokens ?? 0) + (writes.cacheCreation1hTokens ?? 0) <= cloned[matchIdx].cacheCreationTokens) {
+                Object.assign(target, writes);
+            }
             for (const k of ['ttftSeconds', 'streamingSeconds', 'surface', 'account', 'authority', 'cascadeId', 'workspace']) {
                 if (target[k] === undefined && source[k] !== undefined) { target[k] = source[k]; }
             }
@@ -609,10 +619,55 @@ export function pruneCollapsedLegacyRecordedCallIds(
  * `buildGMSummaryFromLedger`, which re-price from the token counts kept alongside.
  */
 function estimateCallCostDetail(call: GMCallEntry, dateKey: string): { cost: number; priced: boolean } {
-    const at = call.createdAt || dateKey;
+    const at = call.createdAt || (call.cacheCreation5mTokens || call.cacheCreation1hTokens ? '' : dateKey);
     const fallback = selectPricingModel(call.modelDisplay, call.responseModel);
     const pr = findPricingForDate(selectPricingModel(call.model, fallback), {}, at);
-    return pr ? { cost: costFromTokens(call, pr), priced: true } : { cost: 0, priced: false };
+    return pr && !hasUnavailableCacheWrites(call, pr)
+        ? { cost: costFromTokens(call, pr), priced: true } : { cost: 0, priced: false };
+}
+
+// The enclosing replay checks establish exact step identity and monotonic
+// usage. A late lifetime measurement can classify already counted writes.
+function writeGrowth(recorded: LedgerRecordedCall, call: GMCallEntry): CacheWriteSplit | undefined {
+    let delta: CacheWriteSplit | undefined;
+    for (const key of ['cacheCreation5mTokens', 'cacheCreation1hTokens'] as const) {
+        const value = call[key];
+        if (value === undefined || !Number.isSafeInteger(value) || value < 0) { continue; }
+        if (recorded[key] !== undefined && value <= recorded[key]) { continue; }
+        delta ??= {};
+        delta[key] = value - (recorded[key] ?? 0);
+    }
+    if (!delta) { return; }
+    const split = (recorded.cacheCreation5mTokens ?? 0) + (recorded.cacheCreation1hTokens ?? 0)
+        + (delta.cacheCreation5mTokens ?? 0) + (delta.cacheCreation1hTokens ?? 0);
+    return split <= call.cacheCreationTokens ? delta : undefined;
+}
+
+function reconcileWriteCost(
+    holder: LedgerAccountBucket | LedgerSettledEntry, recorded: LedgerRecordedCall, call: GMCallEntry,
+    delta: CacheWriteSplit | undefined, dateKey: string,
+) {
+    if (delta) {
+        addCacheWriteSplit(recorded, delta);
+        addCacheWriteTotals(holder, delta.cacheCreation5mTokens, delta.cacheCreation1hTokens);
+        const stats = holder.modelStats && Object.hasOwn(holder.modelStats, recorded.modelKey)
+            ? holder.modelStats[recorded.modelKey] : undefined;
+        if (stats) { addCacheWriteSplit(stats, delta); }
+        const surface = normalizeUsageSurface(recorded.surface ?? holder.surface);
+        const key = normalizeWorkspaceKey(recorded.workspace, recorded.authority);
+        const workspace = holder.workspaceBreakdown && Object.hasOwn(holder.workspaceBreakdown, key)
+            ? holder.workspaceBreakdown[key] : undefined;
+        for (const row of [holder.surfaceBreakdown?.[surface], workspace, workspace?.bySurface?.[surface]]) {
+            if (row) { addCacheWriteSplit(row, delta); }
+        }
+    }
+    if (recorded.cacheCreation5mTokens === undefined && recorded.cacheCreation1hTokens === undefined) {
+        return estimateCallCostDetail(call, dateKey);
+    }
+    return estimateCallCostDetail({
+        ...call, createdAt: call.createdAt || recorded.createdAt,
+        cacheCreation5mTokens: recorded.cacheCreation5mTokens, cacheCreation1hTokens: recorded.cacheCreation1hTokens,
+    }, dateKey);
 }
 
 function ledgerAccount(entry: LedgerCallEntry): string {
@@ -878,6 +933,7 @@ function addRecordedCallStats(target: LedgerModelStats, call: LedgerRecordedCall
     target.thinkingTokens += call.thinkingTokens;
     target.cacheReadTokens += call.cacheReadTokens;
     target.cacheCreationTokens += call.cacheCreationTokens;
+    addCacheWriteSplit(target, call);
     target.credits += call.credits;
     target.estimatedCost += call.estimatedCost;
     addCallTelemetryToModelStats(target, call.ttftSeconds, call.streamingSeconds, call.outputTokens, call.cacheReadTokens);
@@ -897,6 +953,7 @@ const BUCKET_TOTAL_MAP = [
 
 function addModelStats(target: LedgerModelStats, source: LedgerModelStats): void {
     for (const k of CORE_STAT_KEYS) { target[k] += source[k]; }
+    addCacheWriteSplit(target, source);
     for (const k of TELEMETRY_SUM_KEYS) { target[k] = (target[k] || 0) + (source[k] || 0); }
     const sMin = source.minTTFT || 0;
     const tMin = target.minTTFT || 0;
@@ -908,6 +965,11 @@ function subtractModelStatsSnapshot(total: LedgerModelStats, represented?: Ledge
     const rep = represented || emptyModelStats();
     const out = emptyModelStats();
     for (const k of CORE_STAT_KEYS) { out[k] = Math.max(0, total[k] - rep[k]); }
+    for (const k of ['cacheCreation5mTokens', 'cacheCreation1hTokens'] as const) {
+        if (total[k] !== undefined && (rep[k] === undefined || total[k] > rep[k])) {
+            out[k] = total[k] - (rep[k] ?? 0);
+        }
+    }
     for (const k of TELEMETRY_SUM_KEYS) { out[k] = Math.max(0, (total[k] || 0) - (rep[k] || 0)); }
     out.minTTFT = (out.ttftCount || 0) > 0 ? (total.minTTFT || 0) : 0;
     out.maxTTFT = (out.ttftCount || 0) > 0 ? (total.maxTTFT || 0) : 0;
@@ -933,6 +995,13 @@ function subtractStatsFromBucket(bucket: LedgerAccountBucket, key: string, stats
     const activeStats = bucket.modelStats[key];
     if (!activeStats) { return; }
     for (const k of CORE_STAT_KEYS) { activeStats[k] = Math.max(0, activeStats[k] - stats[k]); }
+    for (const k of ['cacheCreation5mTokens', 'cacheCreation1hTokens'] as const) {
+        if (stats[k] === undefined || activeStats[k] === undefined) { continue; }
+        activeStats[k] = Math.max(0, activeStats[k] - stats[k]);
+        if (!activeStats[k] && !bucket.recordedCalls.some(c => c.modelKey === key && c[k] !== undefined)) {
+            delete activeStats[k];
+        }
+    }
     for (const k of TELEMETRY_SUM_KEYS) {
         if (activeStats[k] !== undefined || stats[k]) {
             activeStats[k] = Math.max(0, (activeStats[k] || 0) - (stats[k] || 0));
@@ -948,9 +1017,24 @@ function subtractStatsFromBucket(bucket: LedgerAccountBucket, key: string, stats
             .filter(c => c.modelKey === key && typeof c.ttftSeconds === 'number' && c.ttftSeconds > 0)
             .map(c => c.ttftSeconds!);
         if (remainingTtfts.length > 0) {
-            activeStats.minTTFT = Math.min(...remainingTtfts);
-            activeStats.maxTTFT = Math.max(...remainingTtfts);
+            let minT = remainingTtfts[0];
+            let maxT = remainingTtfts[0];
+            for (let i = 1; i < remainingTtfts.length; i++) {
+                const t = remainingTtfts[i];
+                if (t < minT) { minT = t; }
+                if (t > maxT) { maxT = t; }
+            }
+            activeStats.minTTFT = minT;
+            activeStats.maxTTFT = maxT;
         }
+    }
+}
+
+function rebuildWriteTotals(holder: CacheWriteTotals, models: Record<string, LedgerModelStats>): void {
+    delete holder.totalCacheCreation5m;
+    delete holder.totalCacheCreation1h;
+    for (const ms of Object.values(models)) {
+        addCacheWriteTotals(holder, ms.cacheCreation5mTokens, ms.cacheCreation1hTokens);
     }
 }
 
@@ -959,13 +1043,14 @@ function emptySurfaceStats(): SurfaceUsageStats {
 }
 
 function callToSurfaceStats(
-    call: { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number; cacheCreationTokens: number; credits: number },
+    call: CacheWriteSplit & { inputTokens: number; outputTokens: number; thinkingTokens: number; cacheReadTokens: number; cacheCreationTokens: number; credits: number },
     estimatedCost: number,
     calls = 1,
 ): SurfaceUsageStats {
     return {
         calls, inputTokens: call.inputTokens, outputTokens: call.outputTokens, thinkingTokens: call.thinkingTokens,
         cacheReadTokens: call.cacheReadTokens, cacheCreationTokens: call.cacheCreationTokens, credits: call.credits, estimatedCost,
+        ...cacheWriteSplit(call.cacheCreation5mTokens, call.cacheCreation1hTokens),
     };
 }
 
@@ -973,15 +1058,26 @@ function bucketToSurfaceStats(b: LedgerAccountBucket): SurfaceUsageStats {
     return {
         calls: b.totalCalls, inputTokens: b.totalInputTokens, outputTokens: b.totalOutputTokens, thinkingTokens: b.totalThinkingTokens,
         cacheReadTokens: b.totalCacheRead, cacheCreationTokens: b.totalCacheCreation, credits: b.totalCredits, estimatedCost: b.totalEstimatedCost,
+        ...cacheWriteSplit(b.totalCacheCreation5m, b.totalCacheCreation1h),
     };
 }
 
 export function addSurfaceStats(target: SurfaceUsageStats, source: SurfaceUsageStats): void {
     for (const k of CORE_STAT_KEYS) { target[k] += source[k]; }
+    addCacheWriteSplit(target, source);
+}
+
+function subtractWriteSplit(target: CacheWriteSplit, source: CacheWriteSplit): void {
+    for (const key of ['cacheCreation5mTokens', 'cacheCreation1hTokens'] as const) {
+        if (target[key] === undefined || source[key] === undefined) { continue; }
+        if (target[key] > source[key]) { target[key] -= source[key]; }
+        else { delete target[key]; }
+    }
 }
 
 function subtractSurfaceStats(target: SurfaceUsageStats, source: SurfaceUsageStats): void {
     for (const k of CORE_STAT_KEYS) { target[k] = Math.max(0, target[k] - source[k]); }
+    subtractWriteSplit(target, source);
 }
 
 function hasSurfaceStatsData(stats: SurfaceUsageStats): boolean {
@@ -1009,6 +1105,7 @@ export function cloneSurfaceBreakdown(
             calls: safeFiniteNonNeg(val.calls), inputTokens: safeFiniteNonNeg(val.inputTokens),
             outputTokens: safeFiniteNonNeg(val.outputTokens), thinkingTokens: safeFiniteNonNeg(val.thinkingTokens),
             cacheReadTokens: safeFiniteNonNeg(val.cacheReadTokens), cacheCreationTokens: safeFiniteNonNeg(val.cacheCreationTokens),
+            ...cacheWriteSplit(val.cacheCreation5mTokens, val.cacheCreation1hTokens),
             credits: safeFiniteNonNeg(val.credits), estimatedCost: safeFiniteNonNeg(val.estimatedCost),
         });
         if (hasSurfaceStatsData(existing)) {
@@ -1060,6 +1157,7 @@ const WS_STAT_KEYS = [
 
 export function addWorkspaceStats(target: WorkspaceUsageStats, source: WorkspaceUsageStats): void {
     for (const k of WS_STAT_KEYS) { target[k] += safeFiniteNonNeg(source[k]); }
+    addCacheWriteSplit(target, source);
     if (!target.authority && source.authority) { target.authority = source.authority; }
     if (source.bySurface && typeof source.bySurface === 'object' && !Array.isArray(source.bySurface)) {
         if (!target.bySurface) { target.bySurface = {}; }
@@ -1075,6 +1173,7 @@ export function addWorkspaceStats(target: WorkspaceUsageStats, source: Workspace
 
 function subtractWorkspaceStats(target: WorkspaceUsageStats, source: WorkspaceUsageStats): void {
     for (const k of WS_STAT_KEYS) { target[k] = Math.max(0, target[k] - source[k]); }
+    subtractWriteSplit(target, source);
     if (target.bySurface && source.bySurface) {
         for (const [sk, sv] of Object.entries(source.bySurface)) {
             if (!sv) { continue; }
@@ -1112,6 +1211,7 @@ export function cloneWorkspaceBreakdown(
             calls: val.calls, inputTokens: val.inputTokens, outputTokens: val.outputTokens,
             thinkingTokens: val.thinkingTokens, cacheReadTokens: val.cacheReadTokens,
             cacheCreationTokens: val.cacheCreationTokens, credits: val.credits,
+            ...cacheWriteSplit(val.cacheCreation5mTokens, val.cacheCreation1hTokens),
             knownCostUsd: val.knownCostUsd, unpricedCalls: val.unpricedCalls,
             ...(val.authority ? { authority: normalizeAuthorityTag(val.authority) } : {}),
             ...(clonedSurfaces ? { bySurface: clonedSurfaces } : {}),
@@ -1127,7 +1227,7 @@ export function cloneWorkspaceBreakdown(
 export function addCallToWorkspaceBreakdown(
     breakdown: Record<string, WorkspaceUsageStats>,
     workspaceKey: string,
-    call: {
+    call: CacheWriteSplit & {
         inputTokens: number;
         outputTokens: number;
         thinkingTokens: number;
@@ -1151,6 +1251,7 @@ export function addCallToWorkspaceBreakdown(
     addWorkspaceStats(entry, {
         calls: 1, inputTokens: call.inputTokens, outputTokens: call.outputTokens, thinkingTokens: call.thinkingTokens,
         cacheReadTokens: call.cacheReadTokens, cacheCreationTokens: call.cacheCreationTokens, credits: call.credits,
+        ...cacheWriteSplit(call.cacheCreation5mTokens, call.cacheCreation1hTokens),
         knownCostUsd: knownCost, unpricedCalls: call.unpriced ? 1 : 0,
         ...(call.authority ? { authority: normalizeAuthorityTag(call.authority) } : {}),
         bySurface: { [surf]: callToSurfaceStats(call, knownCost) },
@@ -1347,6 +1448,7 @@ export class DailyLedger {
         };
 
         // Reconcile any previously staged NTP clock-rollback calls whose timestamp has now arrived
+        let stagedAdded = 0;
         if (!isStaleWaitingForRollover && this.#pendingClockSkewCalls.size > 0) {
             for (const [skewKey, queued] of [...this.#pendingClockSkewCalls.entries()]) {
                 const qMs = queued.entry.call.createdAt ? Date.parse(queued.entry.call.createdAt) : Number.NaN;
@@ -1356,12 +1458,13 @@ export class DailyLedger {
                 }
                 if (dayStartMs > 0 && qMs >= dayStartMs && (nextDayStartMs <= 0 || qMs < nextDayStartMs)) {
                     this.#pendingClockSkewCalls.delete(skewKey);
-                    this.#recordIntoAccountMap(this.#accounts, this.#dateKey, queued.entry, queued.defaultSurface, false);
+                    const status = this.#recordIntoAccountMap(this.#accounts, this.#dateKey, queued.entry, queued.defaultSurface, false);
+                    if (status === 'added') { stagedAdded++; }
                 } else if (dayStartMs > 0 && qMs < dayStartMs) {
                     const qDateKey = toLocalDateKey(new Date(qMs));
                     this.#pendingClockSkewCalls.delete(skewKey);
                     if (isWithinLateWindow(qMs, qDateKey)) {
-                        this.#recordIntoLateDay(qDateKey, queued.entry, queued.defaultSurface);
+                        if (this.#recordIntoLateDay(qDateKey, queued.entry, queued.defaultSurface) === 'added') { stagedAdded++; }
                     }
                 }
             }
@@ -1449,7 +1552,7 @@ export class DailyLedger {
             }
         }
 
-        return { added, statuses, contiguousAdvanceCount };
+        return { added, ...(stagedAdded > 0 ? { stagedAdded } : {}), statuses, contiguousAdvanceCount };
     }
 
     /**
@@ -1458,7 +1561,8 @@ export class DailyLedger {
      * @returns number of newly recorded calls
      */
     recordCalls(entries: LedgerCallEntry[], defaultSurface?: UsageSurface): number {
-        return this.recordCallsDetailed(entries, defaultSurface).added;
+        const res = this.recordCallsDetailed(entries, defaultSurface);
+        return res.added + (res.stagedAdded ?? 0);
     }
 
     /** Inspect staged near-midnight NTP clock-rollback calls awaiting clock catch-up / midnight rollover. */
@@ -1466,17 +1570,11 @@ export class DailyLedger {
         return [...this.#pendingClockSkewCalls.values()].map(item => item.entry);
     }
 
-    /** Reconcile any staged NTP clock-rollback calls once system time catches up or dateKey rolls over. */
+    get hasPendingClockSkewCalls(): boolean { return this.#pendingClockSkewCalls.size > 0; }
+
+    /** Retain future entries and those still awaiting archival of the previous day. */
     reconcilePendingClockSkewCalls(): number {
-        if (this.#pendingClockSkewCalls.size === 0) { return 0; }
-        const staged = [...this.#pendingClockSkewCalls.values()];
-        this.#pendingClockSkewCalls.clear();
-        let settledCount = 0;
-        for (const { entry, defaultSurface } of staged) {
-            const res = this.recordCallsDetailed([entry], defaultSurface);
-            settledCount += res.added;
-        }
-        return settledCount;
+        return this.hasPendingClockSkewCalls ? this.recordCallsDetailed([]).stagedAdded ?? 0 : 0;
     }
 
     #recordIntoLateDay(
@@ -1574,6 +1672,7 @@ export class DailyLedger {
         bucket.totalThinkingTokens += call.thinkingTokens;
         bucket.totalCacheRead += call.cacheReadTokens;
         bucket.totalCacheCreation += call.cacheCreationTokens;
+        addCacheWriteTotals(bucket, call.cacheCreation5mTokens, call.cacheCreation1hTokens);
         bucket.totalCredits += call.credits;
 
         const costDetail = estimateCallCostDetail(call, effectiveDateKey);
@@ -1604,6 +1703,7 @@ export class DailyLedger {
                 thinkingTokens: call.thinkingTokens,
                 cacheReadTokens: call.cacheReadTokens,
                 cacheCreationTokens: call.cacheCreationTokens,
+                ...cacheWriteSplit(call.cacheCreation5mTokens, call.cacheCreation1hTokens),
                 credits: call.credits,
                 estimatedCost: cost,
                 unpriced,
@@ -1626,6 +1726,7 @@ export class DailyLedger {
         ms.thinkingTokens += call.thinkingTokens;
         ms.cacheReadTokens += call.cacheReadTokens;
         ms.cacheCreationTokens += call.cacheCreationTokens;
+        addCacheWriteSplit(ms, call);
         ms.credits += call.credits;
         ms.estimatedCost += cost;
         addCallTelemetryToModelStats(
@@ -1650,6 +1751,7 @@ export class DailyLedger {
             thinkingTokens: call.thinkingTokens,
             cacheReadTokens: call.cacheReadTokens,
             cacheCreationTokens: call.cacheCreationTokens,
+            ...cacheWriteSplit(call.cacheCreation5mTokens, call.cacheCreation1hTokens),
             credits: call.credits,
             estimatedCost: cost,
         };
@@ -1779,7 +1881,8 @@ export class DailyLedger {
                     const nextStreamCheck = typeof call.streamingSeconds === 'number' && Number.isFinite(call.streamingSeconds) && call.streamingSeconds > 0 ? call.streamingSeconds : 0;
                     const hasTimingGrowth = isExactStepQualifiedExec
                         && (nextStreamCheck > prevStreamCheck || (prevTtftCheck <= 0 && nextTtftCheck > 0));
-                    if (!hasValidIncomingTs && tokensIdentical && !hasTimingGrowth) {
+                    const writeDelta = isExactStepQualifiedExec ? writeGrowth(recorded, call) : undefined;
+                    if (!hasValidIncomingTs && tokensIdentical && !hasTimingGrowth && !writeDelta) {
                         continue;
                     }
 
@@ -1817,7 +1920,7 @@ export class DailyLedger {
                     const hasTokenOrCreditGrowth =
                         !tokensIdentical
                         || (isExactStepQualifiedExec && (call.credits || 0) > (recorded.credits || 0));
-                    if ((hasTokenOrCreditGrowth || hasTimingGrowth) && isExactStepQualifiedExec && isMonotonicNonDecreasing) {
+                    if ((hasTokenOrCreditGrowth || hasTimingGrowth || writeDelta) && isExactStepQualifiedExec && isMonotonicNonDecreasing) {
                         const dIn = call.inputTokens - recorded.inputTokens;
                         const dOut = call.outputTokens - recorded.outputTokens;
                         const dThink = call.thinkingTokens - recorded.thinkingTokens;
@@ -1831,7 +1934,7 @@ export class DailyLedger {
                         const prevCacheHit = recorded.cacheReadTokens > 0;
                         const wasUnpriced = Boolean(recorded.unpriced);
 
-                        const nextCostDetail = estimateCallCostDetail(call, this.#dateKey);
+                        const nextCostDetail = reconcileWriteCost(bucket, recorded, call, writeDelta, this.#dateKey);
                         const prevCost = recorded.estimatedCost || 0;
                         const nextCost = nextCostDetail.priced ? Math.max(prevCost, nextCostDetail.cost) : prevCost;
                         const dCost = Math.max(0, nextCost - prevCost);
@@ -1845,6 +1948,8 @@ export class DailyLedger {
                         recorded.estimatedCost = nextCost;
                         if (nextCostDetail.priced && recorded.unpriced) {
                             delete recorded.unpriced;
+                        } else if (!nextCostDetail.priced && writeDelta) {
+                            recorded.unpriced = true;
                         }
                         if (typeof call.ttftSeconds === 'number' && Number.isFinite(call.ttftSeconds) && call.ttftSeconds > 0) {
                             recorded.ttftSeconds = call.ttftSeconds;
@@ -1931,6 +2036,8 @@ export class DailyLedger {
                                 wsEntry.knownCostUsd += dCost;
                                 if (wasUnpriced && !recorded.unpriced) {
                                     wsEntry.unpricedCalls = Math.max(0, wsEntry.unpricedCalls - 1);
+                                } else if (!wasUnpriced && recorded.unpriced) {
+                                    wsEntry.unpricedCalls++;
                                 }
                                 const surf = normalizeUsageSurface(recorded.surface ?? bucket.surface);
                                 if (wsEntry.bySurface?.[surf]) {
@@ -1967,8 +2074,11 @@ export class DailyLedger {
                             && sameAmount(bucket.totalEstimatedCost, bucketCost);
                         if (fullyRepresented) {
                             const price = findPricingForDate(recorded.modelId || recorded.modelKey, {}, recorded.createdAt);
-                            const cost = price ? costFromTokens(recorded, price) : 0;
-                            if (Number.isFinite(cost) && cost > 0) {
+                            const priced = price && !hasUnavailableCacheWrites(recorded, price);
+                            const cost = priced ? costFromTokens(recorded, price) : 0;
+                            const confirmedFreeWrite = priced && recorded.unpriced
+                                && (recorded.cacheCreation5mTokens || recorded.cacheCreation1hTokens);
+                            if (Number.isFinite(cost) && (cost > 0 || confirmedFreeWrite)) {
                                 recorded.estimatedCost = cost;
                                 stats.estimatedCost += cost;
                                 bucket.totalEstimatedCost += cost;
@@ -2027,7 +2137,10 @@ export class DailyLedger {
                     const incTtft = typeof call.ttftSeconds === 'number' && Number.isFinite(call.ttftSeconds) && call.ttftSeconds > 0 ? call.ttftSeconds : 0;
                     const hasTimingGrowth = incStream > prevStream || (prevTtft <= 0 && incTtft > 0);
                     const hasGrowth = !tokensIdentical || (call.credits || 0) > (recorded.credits || 0);
-                    if (!(hasGrowth || hasTimingGrowth) || !isMonotonic) { continue; }
+                    const writeDelta = writeGrowth(recorded, call);
+                    const recoveredWriteTime = hasValidIncomingTs && !isValidCallTimestamp(recorded.createdAt)
+                        && (recorded.cacheCreation5mTokens || recorded.cacheCreation1hTokens);
+                    if (!(hasGrowth || hasTimingGrowth || writeDelta || recoveredWriteTime) || !isMonotonic) { continue; }
 
                     const dIn = call.inputTokens - recorded.inputTokens;
                     const dOut = call.outputTokens - recorded.outputTokens;
@@ -2038,7 +2151,7 @@ export class DailyLedger {
                     const prevSpeedValid = prevStream >= MIN_STREAM_SECONDS && recorded.outputTokens >= MIN_OUTPUT_TOKENS_FOR_SPEED;
                     const prevCacheHit = recorded.cacheReadTokens > 0;
                     const wasUnpriced = Boolean(recorded.unpriced);
-                    const nextCostDetail = estimateCallCostDetail(call, this.#dateKey);
+                    const nextCostDetail = reconcileWriteCost(s, recorded, call, writeDelta, this.#dateKey);
                     const prevCost = recorded.estimatedCost || 0;
                     const nextCost = nextCostDetail.priced ? Math.max(prevCost, nextCostDetail.cost) : prevCost;
                     const dCost = Math.max(0, nextCost - prevCost);
@@ -2055,6 +2168,7 @@ export class DailyLedger {
                     recorded.credits = Math.max(recorded.credits || 0, call.credits || 0);
                     recorded.estimatedCost = nextCost;
                     if (nextCostDetail.priced && recorded.unpriced) { delete recorded.unpriced; }
+                    else if (!nextCostDetail.priced && writeDelta) { recorded.unpriced = true; }
                     if (typeof call.ttftSeconds === 'number' && Number.isFinite(call.ttftSeconds) && call.ttftSeconds > 0) {
                         recorded.ttftSeconds = call.ttftSeconds;
                     }
@@ -2144,6 +2258,8 @@ export class DailyLedger {
                             wsEntry.knownCostUsd += dCost;
                             if (wasUnpriced && !recorded.unpriced) {
                                 wsEntry.unpricedCalls = Math.max(0, wsEntry.unpricedCalls - 1);
+                            } else if (!wasUnpriced && recorded.unpriced) {
+                                wsEntry.unpricedCalls++;
                             }
                             const surf = normalizeUsageSurface(recorded.surface ?? s.surface);
                             if (wsEntry.bySurface?.[surf]) {
@@ -2261,6 +2377,7 @@ export class DailyLedger {
                         calls: unrepSurf.calls, inputTokens: unrepSurf.inputTokens, outputTokens: unrepSurf.outputTokens,
                         thinkingTokens: unrepSurf.thinkingTokens, cacheReadTokens: unrepSurf.cacheReadTokens,
                         cacheCreationTokens: unrepSurf.cacheCreationTokens, credits: unrepSurf.credits,
+                        ...cacheWriteSplit(unrepSurf.cacheCreation5mTokens, unrepSurf.cacheCreation1hTokens),
                         knownCostUsd: unrepSurf.estimatedCost, unpricedCalls: 0,
                         bySurface: { [fallbackSurf]: unrepSurf },
                     });
@@ -2308,6 +2425,7 @@ export class DailyLedger {
             }
             subtractStatsFromBucket(bucket, key, ms);
         }
+        rebuildWriteTotals(bucket, bucket.modelStats);
 
         if (bucket.surfaceBreakdown) {
             for (const [surfKey, sStats] of Object.entries(settledSurfaceBreakdown)) {
@@ -2368,6 +2486,7 @@ export class DailyLedger {
             ...(settledCallIds.length > 0 ? { recordedCallIds: settledCallIds } : {}),
         };
 
+        rebuildWriteTotals(entry, modelStatsSnapshot);
         this.#settled.push(entry);
         // Settlement clones the rows. The old objects no longer carry the
         // bucket's owner when a v1 row has no per-call account field.
@@ -2481,6 +2600,7 @@ export class DailyLedger {
                 rebuilt.totalThinkingTokens += call.thinkingTokens;
                 rebuilt.totalCacheRead += call.cacheReadTokens;
                 rebuilt.totalCacheCreation += call.cacheCreationTokens;
+                addCacheWriteTotals(rebuilt, call.cacheCreation5mTokens, call.cacheCreation1hTokens);
                 rebuilt.totalCredits += call.credits;
                 rebuilt.totalEstimatedCost += call.estimatedCost;
                 const ms = rebuilt.modelStats[call.modelKey] || emptyModelStats();
@@ -2599,7 +2719,7 @@ export class DailyLedger {
     }
 
     /** Get combined additive token, call, credit, and cost totals (active + settled) for today */
-    getTodayDetailedTotals(): {
+    getTodayDetailedTotals(): CacheWriteTotals & {
         totalCalls: number;
         totalCost: number;
         totalCredits: number;
@@ -2618,6 +2738,7 @@ export class DailyLedger {
         let totalThinkingTokens = 0;
         let totalCacheRead = 0;
         let totalCacheCreation = 0;
+        const writes: CacheWriteTotals = {};
 
         for (const bucket of this.#accounts.values()) {
             totalCalls += bucket.totalCalls;
@@ -2628,6 +2749,7 @@ export class DailyLedger {
             totalThinkingTokens += bucket.totalThinkingTokens;
             totalCacheRead += bucket.totalCacheRead;
             totalCacheCreation += bucket.totalCacheCreation;
+            addCacheWriteTotals(writes, bucket.totalCacheCreation5m, bucket.totalCacheCreation1h);
         }
         for (const entry of this.#settled) {
             totalCalls += entry.totalCalls;
@@ -2638,6 +2760,7 @@ export class DailyLedger {
             totalThinkingTokens += entry.totalThinkingTokens || 0;
             totalCacheRead += entry.totalCacheRead;
             totalCacheCreation += entry.totalCacheCreation || 0;
+            addCacheWriteTotals(writes, entry.totalCacheCreation5m, entry.totalCacheCreation1h);
         }
 
         return {
@@ -2649,6 +2772,7 @@ export class DailyLedger {
             totalThinkingTokens,
             totalCacheRead,
             totalCacheCreation,
+            ...writes,
             totalAdditiveTokens: totalInputTokens + totalCacheRead + totalCacheCreation + totalOutputTokens,
         };
     }
@@ -2702,6 +2826,24 @@ export class DailyLedger {
             ...(Array.isArray(s.settledCalls) && s.settledCalls.length > 0 ? { settledCalls: s.settledCalls.map(c => ({ ...c })) } : {}),
             ...(Array.isArray(s.recordedCallIds) && s.recordedCallIds.length > 0 ? { recordedCallIds: [...s.recordedCallIds] } : {}),
         };
+    }
+
+    /**
+     * Adopt DurableState's merged view, which already includes staged local writes.
+     * A reset can remove the last active bucket. Neither bucket counts nor entry
+     * counts indicate which view is newer. Keep process-only retry and dedup state
+     * without reintroducing active IDs that a peer explicitly rewound.
+     */
+    withMergedState(data: DailyLedgerState | undefined): DailyLedger {
+        if (data?.version !== 1 || !data.dateKey || data.dateKey < this.#dateKey) { return this; }
+        const next = DailyLedger.restore(data);
+        next.#defaultSurface = this.#defaultSurface;
+        next.#pendingClockSkewCalls = new Map(this.#pendingClockSkewCalls);
+        for (const id of this.#lateRecordedIds) {
+            next.#lateRecordedIds.add(id);
+            next.#allRecordedIds.add(id);
+        }
+        return next;
     }
 
     static restore(data: DailyLedgerState | undefined | null): DailyLedger {
@@ -2885,6 +3027,7 @@ export class DailyLedger {
                     calls: 1, inputTokens: c.inputTokens, outputTokens: c.outputTokens,
                     thinkingTokens: c.thinkingTokens, cacheReadTokens: c.cacheReadTokens,
                     cacheCreationTokens: c.cacheCreationTokens, credits: c.credits,
+                    ...cacheWriteSplit(c.cacheCreation5mTokens, c.cacheCreation1hTokens),
                     knownCostUsd: knownCost, unpricedCalls: c.unpriced ? 1 : 0,
                     bySurface: { [surf]: callToSurfaceStats(c, knownCost, 1) },
                 });
@@ -2941,6 +3084,7 @@ export class DailyLedger {
             rebuiltStats[mk] = st;
         }
         bucket.modelStats = rebuiltStats;
+        rebuildWriteTotals(bucket, rebuiltStats);
 
         let totalCalls = 0, totalIn = 0, totalOut = 0, totalThink = 0, totalCr = 0, totalCc = 0, totalCred = 0, totalCost = 0;
         for (const st of Object.values(rebuiltStats)) {
@@ -3025,6 +3169,7 @@ export class DailyLedger {
             rebuiltStats[mk] = st;
         }
         entry.modelStats = rebuiltStats;
+        rebuildWriteTotals(entry, rebuiltStats);
         entry.modelCalls = {};
         let totalCalls = 0, totalIn = 0, totalOut = 0, totalThink = 0, totalCr = 0, totalCc = 0, totalCred = 0, totalCost = 0;
         for (const [mk, st] of Object.entries(rebuiltStats)) {
@@ -3150,6 +3295,7 @@ export class DailyLedger {
                                     thinkingTokens: holder.totalThinkingTokens || 0,
                                     cacheReadTokens: holder.totalCacheRead,
                                     cacheCreationTokens: holder.totalCacheCreation || 0,
+                                    ...cacheWriteSplit(holder.totalCacheCreation5m, holder.totalCacheCreation1h),
                                     credits: holder.totalCredits,
                                     estimatedCost: holder.totalEstimatedCost,
                                 };
@@ -3181,6 +3327,7 @@ export class DailyLedger {
                                 prevUnknown.thinkingTokens = Math.max(0, prevUnknown.thinkingTokens - matchedRc.thinkingTokens);
                                 prevUnknown.cacheReadTokens = Math.max(0, prevUnknown.cacheReadTokens - matchedRc.cacheReadTokens);
                                 prevUnknown.cacheCreationTokens = Math.max(0, prevUnknown.cacheCreationTokens - matchedRc.cacheCreationTokens);
+                                subtractWriteSplit(prevUnknown, matchedRc);
                                 prevUnknown.credits = Math.max(0, prevUnknown.credits - matchedRc.credits);
                                 prevUnknown.estimatedCost = Math.max(0, prevUnknown.estimatedCost - matchedRc.estimatedCost);
                                 if (prevUnknown.calls === 0) {
@@ -3195,6 +3342,7 @@ export class DailyLedger {
                                 thinkingTokens: matchedRc.thinkingTokens,
                                 cacheReadTokens: matchedRc.cacheReadTokens,
                                 cacheCreationTokens: matchedRc.cacheCreationTokens,
+                                ...cacheWriteSplit(matchedRc.cacheCreation5mTokens, matchedRc.cacheCreation1hTokens),
                                 credits: matchedRc.credits,
                                 estimatedCost: matchedRc.estimatedCost,
                             });

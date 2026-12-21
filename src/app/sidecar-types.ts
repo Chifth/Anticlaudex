@@ -121,7 +121,6 @@ export const actionSubject = Symbol('actionSubject');
  * builds stay 100% source-compatible across parallel Wave 2B branches.
  */
 export interface AppSettingsV118Ext {
-    languagePreference?: 'auto' | 'en' | 'zh' | 'both';
     displayCurrency?: CurrencyCode;
     customFxCurrency?: CurrencyCode | null;
     subscriptionPlan?: SubscriptionPlanPresetId;
@@ -190,7 +189,6 @@ export interface CdpPlatformGuide {
     platform: 'darwin' | 'win32' | 'linux';
     command: string;
     en: string;
-    zh: string;
 }
 
 export interface CdpLauncherStatus {
@@ -203,14 +201,12 @@ export interface CdpLauncherStatus {
     targetAppPath?: string;
     safeTerminalCommand: string;
     noteEn: string;
-    noteZh: string;
 }
 
 export interface CdpLauncherActionResult {
     ok: boolean;
     status: CdpLauncherStatus;
     messageEn: string;
-    messageZh: string;
     error?: string;
 }
 
@@ -266,7 +262,7 @@ export interface CdpOverlayPayload {
     paletteView?: PaletteView;
     updatedAt: string;
     nextRefreshSec?: number;
-    language: 'en' | 'zh' | 'both';
+    language: 'en';
     theme?: 'auto' | 'dark' | 'light';
     effectiveTheme?: Exclude<BaseAppSettings['themeMode'], 'auto'> | 'hc-light' | 'hc-dark';
     autoThemePair?: BaseAppSettings['autoThemePair'];
@@ -495,8 +491,6 @@ export interface SidecarRenderContext {
     conversationId?: string;
     /** Active workspace folder URIs if known at render time. */
     workspaceUris?: string[];
-    /** Optional per-request display language override (without mutating persisted state). */
-    lang?: 'zh' | 'en' | 'both';
     /** True when running inside Antigravity App's Sidecar SDK environment. */
     isSidecarEnv: boolean;
     /** Plugin/extension semantic version string. */
@@ -521,8 +515,6 @@ export interface SidecarSnapshotQuery {
     etag?: string;
     /** Current view mode ('aux' | 'sidebar' | 'standalone'). */
     viewMode?: SidecarViewMode;
-    /** Optional per-request display language override. */
-    lang?: 'zh' | 'en' | 'both';
     /** When true, request rendered document HTML alongside snapshot data. */
     includeHtml?: boolean;
     /** Optional host window identifier. */
@@ -564,8 +556,8 @@ export interface SidecarSnapshotPayload {
     contextReport?: string;
     /** Optional compact handoff prompt for one-click copy. */
     handoffPrompt?: string;
-    /** Active display language. */
-    language?: 'zh' | 'en' | 'both';
+    /** Active display language (always English). */
+    language?: 'en';
     /** Whether polling updates are currently paused. */
     paused?: boolean;
     /** True when serving cached telemetry during a transient RPC outage. */
@@ -621,8 +613,19 @@ export type SidecarActionCommand =
     | 'revealGlobalRulesFile'
     | 'exportSettingsBackup'
     | 'importSettingsBackup'
+    | 'storageDiagnostics'
+    | 'optimizeStorage'
     | 'exportRedactedDiagnostics'
     | 'calendarExportMarkdown'
+    | 'refreshPlans'
+    | 'createPlanScaffold'
+    | 'updatePlanStatus'
+    | 'togglePlanChecklistItem'
+    | 'assignPlanRole'
+    | 'linkPlanSession'
+    | 'buildPlanHandoff'
+    | 'previewPlanCliCommand'
+    | 'openPlanFile'
     | (string & {});
 
 export interface SidecarActionRequest {
@@ -815,7 +818,6 @@ export interface HandoffV2Input {
     };
     privacyMasked: boolean;
     redactText?: (raw: string) => string;
-    lang?: 'en' | 'zh' | 'both';
 }
 
 export interface HandoffV2Result {
@@ -881,10 +883,7 @@ export function buildAllowlistedHandoffV2(i: HandoffV2Input): HandoffV2Result {
         dataRevision, subjectKind, canonicalModel, contextPct, primaryPctText, actualBasis, usedTokens,
         primaryLimit, secondaryLimit, compactionWarningActive, workspaceLabel, branchName, swarmSummary, turnStatus,
     };
-    const zh = i.lang === 'zh';
-    const L = zh
-        ? [`## 上下文交接摘要 (HANDOFF v2 · rev ${dataRevision})`, '会话标题', '会话对象', '模型', '上下文', ' · 接近自动压缩', '工作区', '分支', '轮次状态', '状态', '步数', '模型调用', '缓存', '已压缩', '请基于以上结构化上下文继续当前任务，避免重复已完成步骤。']
-        : [`## Context HANDOFF Brief (v2 · rev ${dataRevision})`, 'Session', 'Subject', 'Model', 'Context', ' · compaction alert', 'Workspace', 'Branch', 'Turn Status', 'status', 'steps', 'calls', 'cache', 'compacted', 'Continue from the structured state above without repeating completed work.'];
+    const L = [`## Context HANDOFF Brief (v2 · rev ${dataRevision})`, 'Session', 'Subject', 'Model', 'Context', ' · compaction alert', 'Workspace', 'Branch', 'Turn Status', 'status', 'steps', 'calls', 'cache', 'compacted', 'Continue from the structured state above without repeating completed work.'];
     // Free-text title is NOT in HANDOFF_V2_ALLOWED_FIELDS — omit it completely when privacyMasked is true.
     const safeTitle = !masked && typeof i.title === 'string' && i.title.trim() ? red(i.title.trim().slice(0, 120)) : '';
     const tp = [`${L[9]}=${turnStatus.status}`, ...(turnStatus.stepCount !== null ? [`${L[10]}=${turnStatus.stepCount}`] : []), ...(turnStatus.callCount !== null ? [`${L[11]}=${turnStatus.callCount}`] : []), `${L[12]}=${turnStatus.cacheState}`, ...(turnStatus.speedTps !== null ? [`${turnStatus.speedMode}=${turnStatus.speedTps} tok/s`] : []), ...(turnStatus.compressionDetected ? [L[13]] : [])];
@@ -935,7 +934,6 @@ export interface RecoveryBriefEvaluationInput {
     isUndo?: boolean;
     privacyMasked?: boolean;
     redactText?: (raw: string) => string;
-    lang?: 'en' | 'zh' | 'both';
     nowMs?: number;
 }
 
@@ -963,18 +961,14 @@ export function buildCompactionRecoveryEventKey(parts: {
 
 export function formatCompactionRecoveryBriefForPrivacy(
     brief: CompactionRecoveryBrief,
-    opts?: { privacyMasked?: boolean; redactText?: (raw: string) => string; lang?: 'en' | 'zh' | 'both' },
+    opts?: { privacyMasked?: boolean; redactText?: (raw: string) => string },
 ): CompactionRecoveryBrief {
     const masked = opts?.privacyMasked === true;
     const safeBr = masked ? '[Redacted Branch]' : brief.branch;
     const dropStr = brief.dropTokens
-        ? (opts?.lang === 'zh'
-            ? `（减少 ${fmtTok(brief.dropTokens)}${brief.dropPercent !== null ? ` / ${brief.dropPercent}%` : ''}）`
-            : ` (-${fmtTok(brief.dropTokens)}${brief.dropPercent !== null ? ` / ${brief.dropPercent}%` : ''})`)
+        ? ` (-${fmtTok(brief.dropTokens)}${brief.dropPercent !== null ? ` / ${brief.dropPercent}%` : ''})`
         : '';
-    const summaryRaw = opts?.lang === 'zh'
-        ? `检测到上下文压缩（${brief.model} · ${brief.role} · ${safeBr}）：${fmtTok(brief.previousTokens)} → ${fmtTok(brief.currentTokens)}${dropStr}。仅只读摘要，不会自动注入。`
-        : `Context compaction detected (${brief.model} · ${brief.role} · ${safeBr}): ${fmtTok(brief.previousTokens)} → ${fmtTok(brief.currentTokens)}${dropStr}. Read-only brief (never auto-injected).`;
+    const summaryRaw = `Context compaction detected (${brief.model} · ${brief.role} · ${safeBr}): ${fmtTok(brief.previousTokens)} → ${fmtTok(brief.currentTokens)}${dropStr}. Read-only brief (never auto-injected).`;
     return {
         ...brief,
         branch: safeBr,
@@ -1049,10 +1043,8 @@ export class CompactionRecoveryBriefTracker {
         }
         const dropPercent = effPrevTok ? Math.round((dropTokens / effPrevTok) * 1000) / 10 : null;
         const safeBr = i.privacyMasked ? '[Redacted Branch]' : branch;
-        const dropStr = dropTokens ? (i.lang === 'zh' ? `（减少 ${fmtTok(dropTokens)}${dropPercent !== null ? ` / ${dropPercent}%` : ''}）` : ` (-${fmtTok(dropTokens)}${dropPercent !== null ? ` / ${dropPercent}%` : ''})`) : '';
-        const raw = i.lang === 'zh'
-            ? `检测到上下文压缩（${model} · ${role} · ${safeBr}）：${fmtTok(effPrevTok)} → ${fmtTok(curTok)}${dropStr}。仅只读摘要，不会自动注入。`
-            : `Context compaction detected (${model} · ${role} · ${safeBr}): ${fmtTok(effPrevTok)} → ${fmtTok(curTok)}${dropStr}. Read-only brief (never auto-injected).`;
+        const dropStr = dropTokens ? ` (-${fmtTok(dropTokens)}${dropPercent !== null ? ` / ${dropPercent}%` : ''})` : '';
+        const raw = `Context compaction detected (${model} · ${role} · ${safeBr}): ${fmtTok(effPrevTok)} → ${fmtTok(curTok)}${dropStr}. Read-only brief (never auto-injected).`;
         const brief: CompactionRecoveryBrief = {
             eventKey, cascadeId: cid, model, role, branch: safeBr, previousTokens: effPrevTok, currentTokens: curTok,
             dropTokens, beforeTokens: effPrevTok, afterTokens: curTok, savedTokens: dropTokens,
@@ -1076,13 +1068,16 @@ export const SETTINGS_INT_BOUNDS: Record<string, [number, number]> = {
 };
 export const SETTINGS_ENUM_VALUES: Record<string, readonly string[]> = {
     ...PANEL_APPEARANCE_ENUMS,
-    tooltipDensity: ['auto', 'compact', 'full'], languagePreference: ['auto', 'en', 'zh', 'both'],
+    tooltipDensity: ['auto', 'compact', 'full'],
     contextPctBasis: ['compaction', 'native'], speedMetricMode: ['decode', 'e2e'],
     quotaWindowMode: ['5h', '7d', 'tightest'], quotaDirectionMode: ['remaining', 'used'],
     dashboardProviderFilter: ['all', 'antigravity', 'claude-code', 'codex'],
+    planDefaultPlanner: ['claude-code', 'antigravity', 'codex'],
+    planDefaultImplementer: ['claude-code', 'antigravity', 'codex'],
+    planDefaultReviewer: ['claude-code', 'antigravity', 'codex'],
     cdpOverlayFontSize: ['compact', 'normal', 'large'],
 };
-const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue enableClaudeCode enableCodex'.split(' '));
+const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue enableClaudeCode enableCodex claudeUsageApiEnabled planCliRunnerEnabled'.split(' '));
 const INT_BOUNDS = SETTINGS_INT_BOUNDS;
 const ENUM_VALUES = SETTINGS_ENUM_VALUES;
 const CUSTOM_VALIDATORS: Record<string, (v: unknown) => { ok: true; value: unknown } | { ok: false; error: string }> = {
@@ -1386,7 +1381,7 @@ export function buildRedactedDiagnostics(input: RedactedDiagnosticsInput): { dia
         cacheTtl: t ? { ttlEstimateState: t.ttlEstimateState ?? 'unknown', measuredCacheState: t.measuredCacheState ?? 'unknown', clockAnomaly: t.clockAnomaly ?? 'none', idleSeconds: t.idleSeconds ?? null, causeKinds: t.causeKinds ? [...t.causeKinds] : [] } : null,
         quotaRunway: (input.quotaRunway || []).map(({ poolKey, ...rest }) => ({ poolKey: sanitizeDiagnosticPoolKey(poolKey, unknownPoolAliases), ...rest })),
         cdp: cdp ? { state: cdp.state ?? 'disabled', diagnosticCode: cdp.diagnosticCode ?? 'disabled', composerEnabled: Boolean(cdp.composerEnabled), topBarEnabled: Boolean(cdp.topBarEnabled), fontSizePreset: normalizeCdpOverlayFontSize(cdp.fontSizePreset), highContrast: Boolean(cdp.highContrast) } : null,
-        preferences: p ? { ...panelAppearanceSettings(p), languagePreference: p.languagePreference ?? 'auto', displayCurrency: p.displayCurrency ?? 'USD', contextPctBasis: p.contextPctBasis ?? 'compaction', speedMetricMode: p.speedMetricMode ?? 'decode', quotaWindowMode: p.quotaWindowMode ?? '5h', quotaDirectionMode: p.quotaDirectionMode ?? 'remaining', nativeHudAutoHideOnOverview: p.nativeHudAutoHideOnOverview !== false, showPanelHoverTooltips: p.showPanelHoverTooltips !== false, orchestratorPricingMode: p.orchestratorPricingMode ?? 'mapped' } : null,
+        preferences: p ? { ...panelAppearanceSettings(p), displayCurrency: p.displayCurrency ?? 'USD', contextPctBasis: p.contextPctBasis ?? 'compaction', speedMetricMode: p.speedMetricMode ?? 'decode', quotaWindowMode: p.quotaWindowMode ?? '5h', quotaDirectionMode: p.quotaDirectionMode ?? 'remaining', nativeHudAutoHideOnOverview: p.nativeHudAutoHideOnOverview !== false, showPanelHoverTooltips: p.showPanelHoverTooltips !== false, orchestratorPricingMode: p.orchestratorPricingMode ?? 'mapped' } : null,
     };
     return { diagnostics, json: JSON.stringify(diagnostics, null, 2) + '\n' };
 }
@@ -1405,6 +1400,7 @@ export function combineSerializedRunwayWithWeekly(
 
 /** Optional runtime hook bridge registered by `extension.ts` for `webview-panel.ts` v1.18 features. */
 export interface IdeV118HostHooks {
+    storageActions?: import('./storage-actions').StorageActions;
     getWeeklyQuotaRunways?: () => Record<string, WeeklyQuotaRunwayEstimate>;
     getPromptCacheTtl?: () => PromptCacheTtlEvaluation | null;
     getRecoveryBrief?: () => CompactionRecoveryBrief | null;

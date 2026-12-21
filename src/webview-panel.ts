@@ -1,4 +1,5 @@
 import { execFileSync } from 'child_process';
+import { runStorageAction } from './app/storage-actions';
 import * as crypto from 'crypto';
 import { buildDisplayMetadata, withDisplayMetadata, type DisplayMetadata, type DisplayPolicy } from './core/display-identity';
 import * as fs from 'fs';
@@ -7,7 +8,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { addSensitivePathVariants } from './core/privacy-mask';
 import * as vscode from 'vscode';
-import { tBi, getLanguage, getLanguagePreference, setLanguage, isLanguage, formatClockTime } from './i18n';
+import { getLanguage, formatClockTime } from './i18n';
 import { ContextUsage, TrajectorySummary } from './tracker';
 import { ModelConfig, UserStatusInfo, normalizeModelDisplayName, type OrchestratorSettings, type UserQuotaSummary } from './models';
 import { ActivitySummary } from './activity-tracker';
@@ -88,6 +89,33 @@ import {
     removeClaudeStatuslineBridge,
     setupClaudeStatuslineBridge,
 } from './providers/claude-bridge-setup';
+import { execFile } from 'child_process';
+import {
+    assignPlanRole,
+    buildPlanHandoffPrompt,
+    createPlanScaffold,
+    linkPlanSession,
+    nextFreePlanId,
+    normalizeOrchestratorProvider,
+    normalizePlanStatus,
+    redactRoadmapPlansForPrivacy,
+    resolvePlanFilePath,
+    resolvePlansConfig,
+    resolvePlansDir,
+    scanRoadmapPlans,
+    togglePlanCheckbox,
+    updatePlanStatus,
+    type PlanHandoffMode,
+    type PlanRole,
+    type RoadmapSnapshot,
+} from './providers/plan-orchestrator';
+import {
+    buildCliInvocation,
+    detectAllCliTools,
+    PlanCliProbeScheduler,
+    resolveCliProfile,
+    type CliDetectionResult,
+} from './providers/plan-cli-runner';
 import { buildProfileContent } from './webview-profile-tab';
 import {
     buildCalendarExportData,
@@ -162,7 +190,6 @@ export interface IdeCdpLauncherActionResult {
     ok: boolean;
     status: CdpLauncherStatus;
     messageEn: string;
-    messageZh: string;
     error?: string;
 }
 
@@ -232,7 +259,6 @@ function createIdeCdpLauncherCore(opts: IdeCdpLauncherCoreOptions = {}): IdeCdpL
                 ok: status.installed,
                 status,
                 messageEn: `Created persistent CDP launcher at ${status.launcherPath}.`,
-                messageZh: `已在 ${status.launcherPath} 创建持久化 CDP 启动器。`,
             };
         }
         if (platform === 'win32' && resolved.winDesktopLnkPath && resolved.winStartMenuLnkPath) {
@@ -273,7 +299,6 @@ function createIdeCdpLauncherCore(opts: IdeCdpLauncherCoreOptions = {}): IdeCdpL
                 ok: status.installed,
                 status,
                 messageEn: `Created persistent Windows CDP shortcuts at ${status.launcherPath}.`,
-                messageZh: `已在 ${status.launcherPath} 创建 Windows 持久化 CDP 快捷方式。`,
             };
         }
         if (platform === 'linux' && resolved.linuxWrapperPath && resolved.linuxDesktopEntryPath) {
@@ -297,7 +322,6 @@ function createIdeCdpLauncherCore(opts: IdeCdpLauncherCoreOptions = {}): IdeCdpL
                 ok: status.installed,
                 status,
                 messageEn: `Created persistent CDP desktop entry at ${status.launcherPath}.`,
-                messageZh: `已在 ${status.launcherPath} 创建持久化 CDP 启动入口。`,
             };
         }
         const status = inspectCdpLauncherStatus(opts);
@@ -306,7 +330,6 @@ function createIdeCdpLauncherCore(opts: IdeCdpLauncherCoreOptions = {}): IdeCdpL
             status,
             error: `Run \`node scripts/install-app-plugin.mjs --setup-cdp-launcher\` to create the ${platform} CDP launcher.`,
             messageEn: 'On this platform, create the persistent CDP launcher from Antigravity App Settings or via `node scripts/install-app-plugin.mjs --setup-cdp-launcher`.',
-            messageZh: '当前平台请在 Antigravity App 设置页或运行 `node scripts/install-app-plugin.mjs --setup-cdp-launcher` 创建持久化 CDP 启动器。',
         };
     } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -316,7 +339,6 @@ function createIdeCdpLauncherCore(opts: IdeCdpLauncherCoreOptions = {}): IdeCdpL
             status,
             error,
             messageEn: `Failed to create persistent CDP launcher: ${error}`,
-            messageZh: `创建持久化 CDP 启动器失败：${error}`,
         };
     }
 }
@@ -362,7 +384,6 @@ function removeIdeCdpLauncherCore(opts: CoreLauncherPathOptions = {}): IdeCdpLau
             ok: !status.installed,
             status,
             messageEn: 'Removed persistent CDP launcher.',
-            messageZh: '已移除持久化 CDP 启动器。',
         };
     } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -372,7 +393,6 @@ function removeIdeCdpLauncherCore(opts: CoreLauncherPathOptions = {}): IdeCdpLau
             status,
             error,
             messageEn: `Failed to remove persistent CDP launcher: ${error}`,
-            messageZh: `移除持久化 CDP 启动器失败：${error}`,
         };
     }
 }
@@ -385,7 +405,6 @@ async function revealIdeCdpLauncherCore(opts: CoreLauncherPathOptions = {}): Pro
             status,
             error: 'Persistent CDP launcher is not installed yet.',
             messageEn: 'Persistent CDP launcher is not installed yet.',
-            messageZh: '持久化 CDP 启动器尚未创建。',
         };
     }
     try {
@@ -394,7 +413,6 @@ async function revealIdeCdpLauncherCore(opts: CoreLauncherPathOptions = {}): Pro
             ok: true,
             status,
             messageEn: 'Revealed persistent launcher.',
-            messageZh: '已定位持久化启动器。',
         };
     } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
@@ -403,7 +421,6 @@ async function revealIdeCdpLauncherCore(opts: CoreLauncherPathOptions = {}): Pro
             status,
             error,
             messageEn: `Failed to reveal persistent launcher: ${error}`,
-            messageZh: `定位持久化启动器失败：${error}`,
         };
     }
 }
@@ -422,6 +439,12 @@ let panel: vscode.WebviewPanel | undefined;
 let extensionCtx: vscode.ExtensionContext | undefined;
 let nextTabRequest = 0;
 let pendingTab: { tab: string; requestId: number; openAccountPopover?: boolean } | undefined;
+// A regular poll can read current host state on demand. Keep at most one
+// projection, never a queue of snapshots or a reference to another panel.
+let pendingPoll: (() => PanelPayload) | undefined;
+// A rejected reading cannot become current just because inspection ends.
+let selectionReadingRejected = false;
+let canonicalTabs = false;
 
 /** Cached data for re-rendering after language switch. */
 let lastUsage: ContextUsage | null = null;
@@ -476,6 +499,11 @@ let lastAgyUsageCliStatus: Partial<AgyUsageCliUiStatus> | null = null;
 let lastShowQuotaValue: boolean | undefined = undefined;
 let lastExternalProviders: MultiProviderSnapshot | null = null;
 let lastExternalProvidersLoading = false;
+let lastRoadmapPlans: RoadmapSnapshot | null = null;
+let lastPlanCliStatuses: CliDetectionResult[] | null = null;
+const panelPlanCliProbeScheduler = new PlanCliProbeScheduler({
+    probeAll: (overrides) => detectAllCliTools(overrides),
+});
 let lastProviderCacheSizes: ProviderCacheSizes | null = null;
 let lastAntigravityPoolContexts: AntigravityPoolContexts | null = null;
 let lastAgentActivityState: AgentActivityStateMap | null = null;
@@ -1016,7 +1044,6 @@ function redactCdpStatusForPrivacy(
                     ...cdp.launcherStatus,
                     safeTerminalCommand: scrubSensitiveText(cdp.launcherStatus.safeTerminalCommand, ctx),
                     noteEn: scrubSensitiveText(cdp.launcherStatus.noteEn, ctx),
-                    noteZh: scrubSensitiveText(cdp.launcherStatus.noteZh, ctx),
                     ...(cdp.launcherStatus.launcherPath
                         ? { launcherPath: redactStateFilePath(cdp.launcherStatus.launcherPath) }
                         : {}),
@@ -1133,7 +1160,6 @@ function readIdeDocumentSettings(sync = true): MonitorDocumentSettings {
             nativeHudAutoHideOnOverview: shared.nativeHudAutoHideOnOverview,
             showPanelHoverTooltips: shared.showPanelHoverTooltips !== false,
             ...panelAppearanceSettings(shared),
-            languagePreference: shared.languagePreference,
             contextPctBasis: shared.contextPctBasis,
             speedMetricMode: shared.speedMetricMode,
             quotaWindowMode: shared.quotaWindowMode,
@@ -1225,12 +1251,15 @@ function clearDisposedPanel(): void {
     invalidatePanelDocument();
     historyEpoch++;
     queuedRender = undefined;
+    pendingDocument = undefined;
     // A new panel may initially supply only a partial payload. Never let the
     // previous panel's live calls shadow its freshly verified history.
     lastGMSummary = lastGMFullSummary = null;
     lastGMConversations = {};
     lastTrajectories = [];
     lastConversationOptions = [];
+    lastWindowSelectionState = null;
+    lastPublishedObservation = null;
     lastDailyStore = undefined;
     lastCliDays = undefined;
     lastTodayLedgerActive = [];
@@ -1239,6 +1268,8 @@ function clearDisposedPanel(): void {
     panel = undefined;
     panelHostNonce = '';
     pendingTab = undefined;
+    pendingPoll = undefined;
+    selectionReadingRejected = false;
     isPaused = false;
     lastCdpStatus = null;
     ideCdpProbeSeq += 1;
@@ -1264,8 +1295,8 @@ export async function openUriInEditor(target: vscode.Uri): Promise<void> {
 function reportStateFileError(action: 'open' | 'reveal', err: unknown): void {
     const reason = err instanceof Error ? err.message : String(err);
     const warning = action === 'open'
-        ? tBi('Failed to open state file.', '打开状态文件失败。')
-        : tBi('Failed to reveal state file.', '定位状态文件失败。');
+        ? 'Failed to open state file.'
+        : 'Failed to reveal state file.';
     void vscode.window.showWarningMessage(`${warning} ${reason}`);
     safePostMessage({ command: 'stateFileActionResult', action, ok: false, message: warning });
 }
@@ -1278,12 +1309,9 @@ export async function confirmLargeStateFileOpen(fileSizeBytes: number): Promise<
         return 'open';
     }
 
-    const openLabel = tBi('Open Anyway', '仍然打开');
-    const revealLabel = tBi('Reveal Instead', '改为定位');
-    const message = tBi(
-        `The state file is ${formatFileSize(fileSizeBytes)}. Opening it as plain text may stall the editor. Recommended: reveal it in the file manager instead.`,
-        `状态文件大小为 ${formatFileSize(fileSizeBytes)}。直接作为文本打开可能导致编辑器卡顿。更推荐先在文件管理器中定位它。`,
-    );
+    const openLabel = 'Open Anyway';
+    const revealLabel = 'Reveal Instead';
+    const message = `The state file is ${formatFileSize(fileSizeBytes)}. Opening it as plain text may stall the editor. Recommended: reveal it in the file manager instead.`;
     const choice = await vscode.window.showWarningMessage(message, { modal: true }, openLabel, revealLabel);
     if (choice === openLabel) {
         return 'open';
@@ -1740,10 +1768,7 @@ async function revealAuthorizedResult(
     action: string,
 ): Promise<boolean> {
     if (!result.ok || !result.resolvedPath) {
-        const warning = tBi(
-            'Blocked reveal request: path is missing or outside active authorized workspace folders.',
-            '已阻止定位请求：目标路径不存在或不在当前已打开的工作区目录内。',
-        );
+        const warning = 'Blocked reveal request: path is missing or outside active authorized workspace folders.';
         void vscode.window.showWarningMessage(warning);
         safePostMessage({
             command: 'historyActionResult',
@@ -1788,7 +1813,11 @@ export function syncMonitorPanelPalette(paletteView: PaletteView, appearance: Pa
 }
 
 function refreshRevealedPanel(): void {
-    if (!isPaused) { postCurrentTabs(); return; }
+    if (panel?.visible === false) { return; }
+    if (!isPaused || (awaitingSelectionUpdate && pendingPoll)) {
+        if (readPendingPoll() && panelSelectionReady()) { postCurrentTabs(); }
+        return;
+    }
     const bridge = getIdePanelHostBridge();
     bridge.syncDurableStateFromDisk(false);
     const view = bridge.getPaletteView?.();
@@ -1826,85 +1855,9 @@ if (!window.__ACM_BRIDGE__ && typeof acquireVsCodeApi === 'function') {
 }`;
 
 let paletteDocument = 0;
-let languageCheck: { requestId: string; finish(allowed: boolean): void } | undefined;
-let pickingLanguage: { cancelled: boolean } | undefined;
-let savingLanguage: Promise<unknown> | undefined;
-
-export function cancelLanguageCheck(): void {
-    if (pickingLanguage) { pickingLanguage.cancelled = true; }
-    languageCheck?.finish(false);
-}
-
 function invalidatePanelDocument(): void {
+    canonicalTabs = false;
     paletteDocument++;
-    cancelLanguageCheck();
-}
-
-function checkLanguageChange(): Promise<boolean> {
-    const requestId = crypto.randomBytes(16).toString('hex');
-    const timeout = 2000;
-    const until = Date.now() + timeout;
-    return new Promise(resolve => {
-        const finish = (allowed: boolean) => {
-            if (languageCheck?.requestId !== requestId) { return; }
-            clearTimeout(timer);
-            languageCheck = undefined;
-            resolve(allowed && Date.now() <= until);
-        };
-        const timer = setTimeout(() => finish(false), timeout);
-        languageCheck = { requestId, finish };
-        Promise.resolve(safePostMessage({ command: 'checkLanguageChange', requestId, until })).then(
-            sent => { if (!sent) { finish(false); } }, () => finish(false),
-        );
-    });
-}
-
-/** A native picker must not persist a choice before its owning document agrees. */
-export async function pickMonitorLanguage(): Promise<void> {
-    if (pickingLanguage) { return; }
-    const owner = panel;
-    const request = { cancelled: false };
-    const previous = getLanguagePreference();
-    const current = () => owner === panel && !request.cancelled
-        && (!owner || owner.visible) && previous === getLanguagePreference();
-    if (!current()) {
-        void vscode.window.showWarningMessage(tBi('Show the monitor panel before switching languages.', '请先显示监控面板再切换语言。'));
-        return;
-    }
-    pickingLanguage = request;
-    let asked = false;
-    try {
-        const options = [
-            ['auto', 'Auto / 自动', 'Follow IDE, then system / 跟随 IDE，其次跟随系统'],
-            ['zh', '简体中文', 'Chinese only / 仅显示中文'],
-            ['en', 'English', 'English only / 仅显示英文'],
-            ['both', 'Bilingual / 双语', 'One language in narrow panels / 窄栏只显示主语言'],
-        ];
-        const pick = await vscode.window.showQuickPick(options.map(([pref, label, description]) => ({
-            pref, label: '$(globe) ' + label, description,
-            detail: pref === previous ? '$(check) Current / 当前' : '',
-        })), { title: tBi('Monitor language', '监控面板语言'), placeHolder: tBi('Select a display language', '选择显示语言') });
-        if (!pick || pick.pref === previous || !current()) { return; }
-        if (owner) {
-            asked = true;
-            if (!await checkLanguageChange() || !current()) { return; }
-        }
-        const write = getIdePanelHostBridge().updateSharedAppSetting('languagePreference', pick.pref);
-        savingLanguage = write;
-        const result = await write.catch(() => undefined);
-        if (!result?.ok || !result.committed) {
-            void vscode.window.showWarningMessage(tBi('Could not save the language.', '未能保存语言设置。'));
-        } else if (owner && owner === panel) {
-            refreshMonitorPanelLanguage();
-            asked = false;
-        }
-    } finally {
-        pickingLanguage = undefined;
-        savingLanguage = undefined;
-        if (asked && owner === panel) {
-            void Promise.resolve(safePostMessage({ command: 'checkLanguageChange' })).catch(() => {});
-        }
-    }
 }
 
 async function handlePaletteCommand(msg: Record<string, unknown>, ownerNonce: string): Promise<void> {
@@ -1927,7 +1880,7 @@ async function handlePaletteCommand(msg: Record<string, unknown>, ownerNonce: st
                 }
             }
         } catch { /* Never surface the target path or file contents. */ }
-        if (current()) { void vscode.window.showWarningMessage(tBi('Could not export palette.', '无法导出配色。')); }
+        if (current()) { void vscode.window.showWarningMessage('Could not export palette.'); }
         return;
     }
 
@@ -2056,8 +2009,6 @@ function resolvePanelQuotaCapSummary(
             privacyMasked: redactPrivacy,
             showQuotaValue: effectiveShowQuotaValue,
             isCustomModelActive: lastIsCustomModelActive,
-            language: effectiveAppSettings.languagePreference === 'both' ? 'both' : getLanguage(),
-            primaryCompactLang: getLanguage() === 'zh' ? 'zh' : 'en',
             agyUsageCliStatus: resolvedIdeCliStatus,
         });
         if (!redactPrivacy) {
@@ -2165,7 +2116,31 @@ function buildIdeQuotaSummaryLines(): ContextQuotaSummaryLine[] {
     });
 }
 
+function readPendingPoll(): boolean {
+    if (!pendingPoll) { return true; }
+    try {
+        cachePayload(pendingPoll());
+        return true;
+    } catch {
+        // Outside the polling loop: never fall back to the last subject or
+        // let a waiting history publication paint it. A later poll can retry.
+        queuedRender = undefined;
+        return false;
+    }
+}
+
 function cachePayload(p: PanelPayload): void {
+    pendingPoll = undefined;
+    const selection = 'windowSelectionState' in p ? p.windowSelectionState : lastWindowSelectionState;
+    const member = selection?.inspectedMemberId;
+    // A clear is authoritative even while an inspection is in flight. Never
+    // cache a different member's telemetry for a later manual repaint.
+    selectionReadingRejected = !!member && !!p.currentUsage && p.currentUsage.cascadeId !== member;
+    if (selectionReadingRejected) {
+        lastWindowSelectionState = selection ?? null;
+        queuedRender = undefined;
+        return;
+    }
     lastUsage = p.currentUsage;
     lastMonitorStatus = p.monitorStatus;
     lastAllUsages = p.allTrajectoryUsages;
@@ -2226,6 +2201,8 @@ function cachePayload(p: PanelPayload): void {
     if ('externalProviders' in p) { lastExternalProviders = p.externalProviders ?? null; }
     if ('externalProvidersLoading' in p) { lastExternalProvidersLoading = Boolean(p.externalProvidersLoading); }
     else if (p.externalProviders) { lastExternalProvidersLoading = false; }
+    if ('roadmapPlans' in p) { lastRoadmapPlans = p.roadmapPlans ?? null; }
+    if ('planCliStatuses' in p) { lastPlanCliStatuses = p.planCliStatuses ?? null; }
     if ('providerCacheSizes' in p) { lastProviderCacheSizes = p.providerCacheSizes ?? null; }
     if ('antigravityPoolContexts' in p) { lastAntigravityPoolContexts = p.antigravityPoolContexts ?? null; }
     if ('agentActivityState' in p) { lastAgentActivityState = p.agentActivityState ?? null; }
@@ -2321,12 +2298,13 @@ export function showMonitorPanel(p: PanelPayload): void {
                 : null,
             privacyMasked: panelPrivacyMasked,
             redactText: privacyCtx ? (s: string) => scrubSensitiveText(s, privacyCtx) : undefined,
-            lang: getLanguage(),
         });
     };
 
     panel.webview.onDidReceiveMessage(async (msg: {
         command: string;
+        canonicalTabs?: boolean;
+        confirmed?: boolean;
         lang?: string;
         text?: string;
         value?: unknown;
@@ -2336,6 +2314,20 @@ export function showMonitorPanel(p: PanelPayload): void {
         mode?: string;
         url?: string;
         force?: boolean;
+        planId?: string;
+        title?: string;
+        parentId?: string | null;
+        goal?: string;
+        initRoadmap?: boolean;
+        filePath?: string;
+        relPath?: string;
+        mtimeMs?: number;
+        status?: string;
+        role?: string;
+        provider?: string;
+        sessionId?: string;
+        line?: number;
+        checked?: boolean;
         expanded?: boolean;
         masked?: boolean;
         privacyMasked?: boolean;
@@ -2384,12 +2376,6 @@ export function showMonitorPanel(p: PanelPayload): void {
         impliedCapUsd?: number;
     }) => {
         if (panelHostNonce !== ownerNonce || !msg || typeof msg !== 'object') { return; }
-        if (msg.command === 'languageChangeChecked') {
-            if (languageCheck && msg.requestId === languageCheck.requestId) {
-                languageCheck.finish(panel?.visible === true && msg.allowed === true && Object.keys(msg).length === 3);
-            }
-            return;
-        }
         if (msg.command === 'statusBarSurface' && panel?.visible) {
             const { background, noFolderBackground } = msg as Record<string, unknown>;
             getIdePanelHostBridge().setStatusBarSurface?.(vscode.workspace.workspaceFolders?.length ? background : noFolderBackground);
@@ -2403,7 +2389,7 @@ export function showMonitorPanel(p: PanelPayload): void {
         }
         if (msg.command === 'panelReady') {
             panelAwaitingInitialReady = false;
-            cancelLanguageCheck();
+            canonicalTabs = msg.canonicalTabs === true;
             refreshRevealedPanel();
             sendPendingTab();
             scheduleIdeCdpProbeIfEnabled();
@@ -2447,25 +2433,16 @@ export function showMonitorPanel(p: PanelPayload): void {
             // Explicit host re-render on unmask (reveals real identity) and re-mask (evicts revealed DOM)
             postCurrentTabs();
             postSettingsControlSync();
-        } else if (msg.command === 'switchLanguage' && extensionCtx) {
-            if (!isLanguage(msg.lang)) {
-                console.warn('[Antigravity Context Monitor] Ignoring invalid language switch request:', msg.lang);
-                return;
-            }
-            cancelLanguageCheck();
-            const bridge = getIdePanelHostBridge();
-            bridge.markDisplayLanguageModified();
-            await setLanguage(msg.lang, extensionCtx, panelDurableState);
-            await bridge.updateSharedAppSetting('languagePreference', msg.lang).catch(() => {});
-            await bridge.flushDurableState();
-            refreshMonitorPanelLanguage();
-            vscode.commands.executeCommand('anticlaudex.refresh');
         } else if (msg.command === 'refresh') {
             vscode.commands.executeCommand('anticlaudex.refresh');
         } else if (msg.command === 'togglePause') {
             isPaused = !isPaused;
             safePostMessage({ command: 'setPaused', paused: isPaused });
-            if (!isPaused) { postCurrentTabs(); }
+            if (!isPaused) { refreshRevealedPanel(); }
+        } else if (!readPendingPoll()) {
+            // Reports and edits require a current subject. Privacy, refresh
+            // and pause controls above must still work on a failed reading.
+            return;
         } else if (msg.command === 'toggleNativeHud') {
             // Expanded state is persisted in webview state; no host-side mutation required
             return;
@@ -2508,6 +2485,12 @@ export function showMonitorPanel(p: PanelPayload): void {
             if (latestSel !== undefined) { lastWindowSelectionState = latestSel; }
             safePostMessage({ command: 'syncSettingsControls', lockToMainAgent: nextLocked });
             refreshPanelSelection();
+        } else if (!panelSelectionMatches() && (msg.command === 'copyContextReport'
+            || msg.command === 'copyHandoffPrompt' || msg.command === 'previewHandoffV2')) {
+            safePostMessage({
+                command: msg.command === 'previewHandoffV2' ? 'handoffV2PreviewResult' : 'copyActionResult',
+                action: msg.command, ok: false, staleSubject: true,
+            });
         } else if (msg.command === 'copyContextReport') {
             const rawSnapshot = buildFallbackSnapshotForReport();
             const privacyCtx = panelPrivacyMasked ? collectSensitiveContext() : null;
@@ -2667,6 +2650,10 @@ export function showMonitorPanel(p: PanelPayload): void {
                 postSettingsControlSync();
                 postCurrentTabs();
             }
+        } else if (msg.command === 'storageDiagnostics' || msg.command === 'optimizeStorage') {
+            const currentPanel = panel;
+            const result = await runStorageAction(getIdeV118HostHooks()?.storageActions, msg);
+            if (panel === currentPanel) { safePostMessage(result); }
         } else if (msg.command === 'exportRedactedDiagnostics') {
             const hooks = getIdeV118HostHooks();
             if (!hooks?.exportRedactedDiagnostics) {
@@ -2733,7 +2720,6 @@ export function showMonitorPanel(p: PanelPayload): void {
             }
         } else if (msg.key && (msg.command === 'setAppSetting' || msg.command === 'updateSetting'
             || (msg.command === 'setConfig' && isPanelAppearanceKey(msg.key)))) {
-            if (msg.key === 'languagePreference') { cancelLanguageCheck(); }
             const bridge = getIdePanelHostBridge();
             const res = msg.key === 'customFxRate' && msg.expectedCurrency !== undefined
                 ? await bridge.updateSharedAppSetting(msg.key, msg.value, msg.expectedCurrency)
@@ -2784,12 +2770,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                 }
                 if (panel) {
                     safePostMessage({ command: 'configSaved', key: res.normalizedKey });
-                    if (res.normalizedKey === 'languagePreference') {
-                        // The header, document language and client strings live
-                        // outside updateTabs. Rebuild only on a committed change.
-                        refreshMonitorPanelLanguage('settings');
-                        return;
-                    }
                     if (isOverlayToggle && lastCdpStatus) {
                         const outboundCdp = panelPrivacyMasked
                             ? redactCdpStatusForPrivacy(lastCdpStatus, collectSensitiveContext())
@@ -2813,12 +2793,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                     lastAppSettings = bridge.getSharedAppSettings();
                     postSettingsControlSync();
                     postCurrentTabs();
-                }
-                if (msg.key === 'languagePreference') {
-                    safePostMessage({
-                        command: 'syncSettingsControls',
-                        languagePreference: bridge.getSharedAppSettings().languagePreference,
-                    });
                 }
             }
         } else if (msg.command === 'pinQuotaCapBaseline' || msg.command === 'unpinQuotaCapBaseline') {
@@ -2910,7 +2884,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                     status: 'binary_not_found',
                     cooldownRemainingMs: 0,
                     messageEn: 'agy CLI calibration is unavailable.',
-                    messageZh: '当前不可用 agy CLI 配额校准。',
                 });
                 return;
             }
@@ -2945,7 +2918,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                     ...calRes,
                     estimatorAccountKey: maskedEstKey,
                     messageEn: scrubSensitiveText(calRes.messageEn, postAwaitCtx),
-                    messageZh: scrubSensitiveText(calRes.messageZh, postAwaitCtx),
                     ...(calRes.error ? { error: scrubSensitiveText(calRes.error, postAwaitCtx) } : {}),
                 }
                 : calRes;
@@ -3009,7 +2981,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                 ok: launcherRes.ok,
                 launcherStatus: outboundCdp?.launcherStatus,
                 messageEn: privacyCtx ? scrubSensitiveText(launcherRes.messageEn, privacyCtx) : launcherRes.messageEn,
-                messageZh: privacyCtx ? scrubSensitiveText(launcherRes.messageZh, privacyCtx) : launcherRes.messageZh,
                 ...(launcherRes.error ? { error: privacyCtx ? scrubSensitiveText(launcherRes.error, privacyCtx) : launcherRes.error } : {}),
                 cdpStatus: outboundCdp,
             });
@@ -3046,12 +3017,206 @@ export function showMonitorPanel(p: PanelPayload): void {
                 ok: launcherRes.ok,
                 launcherStatus: outboundCdp?.launcherStatus,
                 messageEn: privacyCtx ? scrubSensitiveText(launcherRes.messageEn, privacyCtx) : launcherRes.messageEn,
-                messageZh: privacyCtx ? scrubSensitiveText(launcherRes.messageZh, privacyCtx) : launcherRes.messageZh,
                 ...(launcherRes.error ? { error: privacyCtx ? scrubSensitiveText(launcherRes.error, privacyCtx) : launcherRes.error } : {}),
                 cdpStatus: outboundCdp,
             });
             if (panel) {
                 postSettingsControlSync();
+            }
+        } else if (
+            msg.command === 'refreshPlans'
+            || msg.command === 'createPlanScaffold'
+            || msg.command === 'updatePlanStatus'
+            || msg.command === 'togglePlanChecklistItem'
+            || msg.command === 'assignPlanRole'
+            || msg.command === 'linkPlanSession'
+            || msg.command === 'buildPlanHandoff'
+            || msg.command === 'previewPlanCliCommand'
+            || msg.command === 'openPlanFile'
+        ) {
+            const bridge = getIdePanelHostBridge();
+            const shared = bridge.getSharedAppSettings();
+            const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
+            if (!wsRoot) {
+                safePostMessage({ command: 'planActionResult', ok: false, error: 'Open a workspace folder to manage .agents/plans.' });
+                return;
+            }
+            const plansCfg = resolvePlansConfig(shared, vscode.workspace.getConfiguration('anticlaudex'));
+            const plansDir = resolvePlansDir(wsRoot, plansCfg.plansDir);
+            const defaults = plansCfg.defaults;
+            const rescan = () => {
+                lastRoadmapPlans = scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults });
+                postCurrentTabs();
+            };
+            const parseExpectedMtime = (raw: unknown): number | undefined => {
+                const n = Number(raw);
+                return Number.isFinite(n) && n > 0 ? n : undefined;
+            };
+            const resolveTargetFile = () => resolvePlanFilePath(plansDir, lastRoadmapPlans, {
+                planId: msg.planId,
+                relPath: msg.relPath,
+                filePath: msg.filePath,
+            });
+            if (msg.command === 'refreshPlans') {
+                rescan();
+                const probeFlight = panelPlanCliProbeScheduler.maybeProbe({
+                    plansDirExists: Boolean(lastRoadmapPlans?.exists),
+                    cliRunnerEnabled: plansCfg.cliRunnerEnabled,
+                    sectionVisible: true,
+                    explicitRefresh: true,
+                    overridePaths: shared.planCliPaths,
+                });
+                if (probeFlight) {
+                    void probeFlight.then((res) => {
+                        lastPlanCliStatuses = res;
+                        postCurrentTabs();
+                    }).catch(() => {});
+                }
+                safePostMessage({ command: 'planActionResult', ok: true, messageEn: 'Plans refreshed.' });
+            } else if (msg.command === 'createPlanScaffold') {
+                const existingCount = lastRoadmapPlans?.plans.length ?? 0;
+                const explicitId = typeof msg.planId === 'string' && msg.planId.trim() ? msg.planId.trim() : '';
+                const nextId = explicitId || nextFreePlanId(plansDir, 'task');
+                const out = createPlanScaffold(plansDir, {
+                    id: nextId,
+                    title: typeof msg.title === 'string' ? msg.title : undefined,
+                    parentId: typeof msg.parentId === 'string' ? msg.parentId : null,
+                    goal: typeof msg.goal === 'string' ? msg.goal : undefined,
+                    defaults,
+                    initRoadmap: Boolean(msg.initRoadmap ?? existingCount === 0),
+                });
+                const okCreated = out.ok && out.created;
+                if (okCreated) { rescan(); }
+                safePostMessage({
+                    command: 'planActionResult',
+                    ok: okCreated,
+                    error: out.error || (!out.created ? 'Plan already exists.' : undefined),
+                    messageEn: 'Plan created in .agents/plans/.',
+                });
+            } else if (msg.command === 'updatePlanStatus') {
+                const fp = resolveTargetFile();
+                if (!fp) {
+                    rescan();
+                    safePostMessage({ command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' });
+                    return;
+                }
+                const out = updatePlanStatus(fp, plansDir, normalizePlanStatus(msg.status), {
+                    workspaceRoot: wsRoot,
+                    defaults,
+                    expectedMtimeMs: parseExpectedMtime(msg.mtimeMs),
+                });
+                if (out.ok || out.stale) { rescan(); }
+                safePostMessage({ command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Status updated.' });
+            } else if (msg.command === 'assignPlanRole') {
+                const fp = resolveTargetFile();
+                if (!fp) {
+                    rescan();
+                    safePostMessage({ command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' });
+                    return;
+                }
+                const roleRaw = String(msg.role || '');
+                const role: PlanRole = roleRaw === 'planner' || roleRaw === 'reviewer' ? roleRaw : 'implementer';
+                const out = assignPlanRole(fp, plansDir, role, normalizeOrchestratorProvider(msg.provider), {
+                    workspaceRoot: wsRoot,
+                    defaults,
+                    expectedMtimeMs: parseExpectedMtime(msg.mtimeMs),
+                });
+                if (out.ok || out.stale) { rescan(); }
+                safePostMessage({ command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Role assigned.' });
+            } else if (msg.command === 'linkPlanSession') {
+                const fp = resolveTargetFile();
+                if (!fp) {
+                    rescan();
+                    safePostMessage({ command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' });
+                    return;
+                }
+                const roleRaw = String(msg.role || '');
+                const role: PlanRole = roleRaw === 'planner' || roleRaw === 'reviewer' ? roleRaw : 'implementer';
+                const out = linkPlanSession(fp, plansDir, role, String(msg.sessionId || ''), {
+                    workspaceRoot: wsRoot,
+                    defaults,
+                    expectedMtimeMs: parseExpectedMtime(msg.mtimeMs),
+                });
+                if (out.ok || out.stale) { rescan(); }
+                safePostMessage({ command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Session linked.' });
+            } else if (msg.command === 'togglePlanChecklistItem') {
+                const fp = resolveTargetFile();
+                if (!fp) {
+                    rescan();
+                    safePostMessage({ command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' });
+                    return;
+                }
+                const out = togglePlanCheckbox(fp, plansDir, Number(msg.line || 0), Boolean(msg.checked), {
+                    workspaceRoot: wsRoot,
+                    defaults,
+                    expectedMtimeMs: parseExpectedMtime(msg.mtimeMs),
+                    expectedText: typeof msg.text === 'string' ? msg.text : undefined,
+                });
+                if (out.ok || out.stale) { rescan(); }
+                safePostMessage({ command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Checklist updated.' });
+            } else if (msg.command === 'openPlanFile') {
+                const fp = resolveTargetFile();
+                if (!fp) {
+                    safePostMessage({ command: 'planActionResult', ok: false, error: 'Refused to open file outside plans directory.' });
+                } else {
+                    try {
+                        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(fp));
+                        await vscode.window.showTextDocument(doc, { preview: false });
+                    } catch (err) {
+                        safePostMessage({ command: 'planActionResult', ok: false, error: err instanceof Error ? err.message : String(err) });
+                    }
+                }
+            } else if (msg.command === 'buildPlanHandoff' || msg.command === 'previewPlanCliCommand') {
+                const snap = lastRoadmapPlans ?? scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults });
+                const planId = typeof msg.planId === 'string' ? msg.planId : '';
+                const plan = planId ? (snap.plans.find(p => p.id === planId) ?? null) : null;
+                const modeRaw = String(msg.mode || 'implement');
+                const mode: PlanHandoffMode = (modeRaw === 'plan' || modeRaw === 'review' || modeRaw === 'fix') ? modeRaw : 'implement';
+                const gitDiffStat = mode === 'review'
+                    ? await new Promise<string>((resolve) => {
+                        execFile('git', ['diff', '--stat'], { cwd: wsRoot, timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => {
+                            resolve(err ? '' : String(stdout ?? '').trim().slice(0, 4000));
+                        });
+                    })
+                    : '';
+                const handoff = buildPlanHandoffPrompt(plan, mode, {
+                    workspaceRoot: wsRoot,
+                    roadmapPath: snap.roadmapPath,
+                    gitDiffStat,
+                });
+                if (msg.command === 'previewPlanCliCommand') {
+                    const spec = buildCliInvocation(
+                        plan,
+                        mode,
+                        handoff.prompt,
+                        resolveCliProfile(handoff.targetProvider, shared.planCliPaths),
+                        wsRoot,
+                    );
+                    safePostMessage({
+                        command: 'planCliPreviewResult',
+                        ok: true,
+                        mode,
+                        displayCommand: spec.displayCommand,
+                        note: plansCfg.cliRunnerEnabled
+                            ? 'Phase 2 opt-in is enabled (dry-run preview).'
+                            : 'Phase 2 CLI runner is disabled by default — use 1-click handoff or enable in Settings.',
+                    });
+                } else {
+                    await vscode.env.clipboard.writeText(handoff.prompt);
+                    if (plan && mode === 'implement' && plan.status === 'todo') {
+                        updatePlanStatus(plan.filePath, plansDir, 'in_progress', { workspaceRoot: wsRoot, defaults, expectedMtimeMs: plan.mtimeMs });
+                        rescan();
+                    }
+                    safePostMessage({
+                        command: 'planHandoffResult',
+                        ok: true,
+                        mode,
+                        planId: handoff.planId,
+                        targetProvider: handoff.targetProvider,
+                        prompt: handoff.prompt,
+                        maxRoundsWarning: handoff.maxRoundsWarning,
+                    });
+                }
             }
         } else if (msg.command === 'setupClaudeBridge' || msg.command === 'removeClaudeBridge') {
             const bridge = getIdePanelHostBridge();
@@ -3068,7 +3233,6 @@ export function showMonitorPanel(p: PanelPayload): void {
                 ok: actionRes.ok,
                 conflict: Boolean(actionRes.conflict),
                 messageEn: privacyCtx ? scrubSensitiveText(actionRes.messageEn, privacyCtx) : actionRes.messageEn,
-                messageZh: privacyCtx ? scrubSensitiveText(actionRes.messageZh, privacyCtx) : actionRes.messageZh,
                 ...(actionRes.error ? { error: privacyCtx ? scrubSensitiveText(actionRes.error, privacyCtx) : actionRes.error } : {}),
                 bridgeStatus: safeStatus,
             });
@@ -3234,10 +3398,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                     ok: false,
                     requiresReload: false,
                     openVsxUrl: OPEN_VSX_EXTENSION_URL,
-                    message: tBi(
-                        'In Antigravity IDE, update the extension via Open VSX Marketplace (chifty.anticlaudex) or Extensions view.',
-                        '在 Antigravity IDE 中，请通过 Open VSX 商店（chifty.anticlaudex）或扩展面板更新扩展。',
-                    ),
+                    message: 'In Antigravity IDE, update the extension via Open VSX Marketplace (chifty.anticlaudex) or Extensions view.',
                 });
             }
         } else if (msg.command === 'reloadIdeWindow') {
@@ -3290,7 +3451,7 @@ export function showMonitorPanel(p: PanelPayload): void {
             const uri = vscode.Uri.file(lastStorageDiagnostics.stateFilePath);
             const stat = await vscode.workspace.fs.stat(uri).then(result => result, () => null);
             if (!stat) {
-                const warning = tBi('State file has not been created yet.', '状态文件尚未生成。');
+                const warning = 'State file has not been created yet.';
                 void vscode.window.showWarningMessage(warning);
                 safePostMessage({ command: 'stateFileActionResult', action: 'open', ok: false, message: warning });
                 return;
@@ -3301,7 +3462,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                     command: 'stateFileActionResult',
                     action: 'open',
                     ok: false,
-                    message: tBi('Open cancelled.', '已取消打开。'),
+                    message: 'Open cancelled.',
                 });
                 return;
             }
@@ -3596,7 +3757,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                     }
                     const displayDest = panelPrivacyMasked ? filename : (targetUri.fsPath || filename);
                     void vscode.window.showInformationMessage(
-                        tBi(`Exported usage history to ${displayDest}`, `已导出用量记录到 ${displayDest}`),
+                        `Exported usage history to ${displayDest}`,
                     );
                 }
             }
@@ -3661,14 +3822,8 @@ export function showMonitorPanel(p: PanelPayload): void {
             if (raw.error) {
                 const isSymlink = raw.error === 'SYMLINK_ESCAPE';
                 const errMsg = isSymlink
-                    ? tBi(
-                        'Refused to read global rules: symlink target rejected.',
-                        '已拒绝读取全局规则：不允许符号链接目标。',
-                    )
-                    : tBi(
-                        'Failed to read global rules file.',
-                        '读取全局规则文件失败。',
-                    );
+                    ? 'Refused to read global rules: symlink target rejected.'
+                    : 'Failed to read global rules file.';
                 safePostMessage({
                     command: 'globalRulesFileContent',
                     ok: false,
@@ -3695,16 +3850,13 @@ export function showMonitorPanel(p: PanelPayload): void {
             const safePath = panelPrivacyMasked ? maskedPath : rulesPath;
             const expectedPath = typeof msg.expectedRulesPath === 'string' ? msg.expectedRulesPath : undefined;
             if (typeof msg.content !== 'string') {
-                const errMsg = tBi('Global rules content must be a string.', '全局规则内容必须为字符串。');
+                const errMsg = 'Global rules content must be a string.';
                 safePostMessage({ command: 'globalRulesSaveResult', ok: false, error: errMsg, path: safePath, maskedPath });
             } else {
                 const byteLen = Buffer.byteLength(msg.content, 'utf8');
                 if (byteLen > GLOBAL_RULES_MAX_BYTES) {
                     const maxKiB = Math.round(GLOBAL_RULES_MAX_BYTES / 1024);
-                    const errMsg = tBi(
-                        `Global rules file exceeds the ${maxKiB} KiB limit.`,
-                        `全局规则内容超过 ${maxKiB} KiB 上限。`,
-                    );
+                    const errMsg = `Global rules file exceeds the ${maxKiB} KiB limit.`;
                     safePostMessage({
                         command: 'globalRulesSaveResult',
                         ok: false,
@@ -3732,12 +3884,12 @@ export function showMonitorPanel(p: PanelPayload): void {
                         const isChanged = code === 'ESTALE';
                         const isSymlink = /symlink|outside ~\/\.gemini/i.test(rawMsg);
                         const errMsg = isChanged
-                            ? tBi('Global rules file changed. Reload it before continuing.', '全局规则文件已变化，请重新加载后再继续。')
+                            ? 'Global rules file changed. Reload it before continuing.'
                             : isConflict
-                                ? tBi('Global rules file was created externally. Click Load & Edit before saving.', '全局规则文件已由外部创建，请先点击「加载并编辑」再保存。')
+                                ? 'Global rules file was created externally. Click Load & Edit before saving.'
                                 : isSymlink
-                                    ? tBi('Refused to save global rules: symlink target rejected.', '已拒绝保存全局规则：不允许符号链接目标。')
-                                    : tBi('Failed to save global rules file.', '保存全局规则文件失败。');
+                                    ? 'Refused to save global rules: symlink target rejected.'
+                                    : 'Failed to save global rules file.';
                         safePostMessage({
                             command: 'globalRulesSaveResult',
                             ok: false,
@@ -3762,10 +3914,10 @@ export function showMonitorPanel(p: PanelPayload): void {
             let check = validateGlobalRulesRevealTarget({ expectedPath });
             const reportError = (errorCode?: string, error?: string) => {
                 const errMsg = errorCode === 'TARGET_CHANGED'
-                    ? tBi('Global rules file changed. Reload it before continuing.', '全局规则文件已变化，请重新加载后再继续。')
+                    ? 'Global rules file changed. Reload it before continuing.'
                     : errorCode === 'SYMLINK_ESCAPE'
-                        ? tBi('Refused: global rules symlink rejected.', '已拒绝全局规则操作：不允许符号链接目标。')
-                        : (error || tBi('Global rules path is not accessible or is not a regular file.', '全局规则路径无法访问或并非常规文件。'));
+                        ? 'Refused: global rules symlink rejected.'
+                        : (error || 'Global rules path is not accessible or is not a regular file.');
                 safePostMessage({
                     command: 'globalRulesActionResult',
                     action,
@@ -3788,7 +3940,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                     check = validateGlobalRulesRevealTarget({ expectedPath: pinnedPath });
                 }
                 if (!check.ok || !check.resolvedPath || (isOpen && check.isDirectory)) {
-                    reportError(check.errorCode, check.statusCode === 404 ? tBi('Global rules directory does not exist yet.', '全局规则目录尚未创建。') : undefined);
+                    reportError(check.errorCode, check.statusCode === 404 ? 'Global rules directory does not exist yet.' : undefined);
                     return;
                 }
                 if (isOpen) {
@@ -3806,8 +3958,8 @@ export function showMonitorPanel(p: PanelPayload): void {
                 const errorCode = (err as NodeJS.ErrnoException)?.code === 'ESTALE' ? 'TARGET_CHANGED'
                     : /symlink/i.test(err instanceof Error ? err.message : String(err)) ? 'SYMLINK_ESCAPE' : undefined;
                 reportError(errorCode, isOpen
-                    ? tBi('Failed to open global rules file.', '打开全局规则文件失败。')
-                    : tBi('Failed to reveal global rules file in file manager.', '在文件管理器中定位全局规则文件失败。'));
+                    ? 'Failed to open global rules file.'
+                    : 'Failed to reveal global rules file in file manager.');
             }
         } else if (
             msg.command === 'inspectContextItem'
@@ -3822,7 +3974,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                     requestId,
                     ok: false,
                     errorCode: 'PRIVACY_MASK_ACTIVE',
-                    error: tBi('Privacy Mask is active; live file preview is redacted.', '隐私打码已开启，本地内容实时预览已隐藏。'),
+                    error: 'Privacy Mask is active; live file preview is redacted.',
                     headers: NO_STORE_HEADERS,
                 });
                 return;
@@ -3892,8 +4044,8 @@ export function showMonitorPanel(p: PanelPayload): void {
                     ok: false,
                     errorCode: code,
                     error: code === 'ERR_PATH_TRAVERSAL'
-                        ? tBi('Refused: file escapes allowed workspace/agent roots.', '已拒绝：目标路径超出允许的工作区/智能体目录范围。')
-                        : tBi('Failed to inspect local context file.', '读取本地上下文文件失败。'),
+                        ? 'Refused: file escapes allowed workspace/agent roots.'
+                        : 'Failed to inspect local context file.',
                     headers: NO_STORE_HEADERS,
                 });
             }
@@ -3906,7 +4058,6 @@ export function showMonitorPanel(p: PanelPayload): void {
             void vscode.commands.executeCommand?.('setContext', 'anticlaudex.panelFocused', Boolean(e.webviewPanel.active));
         } catch { /* test mock without executeCommand */ }
         if (e.webviewPanel.visible) {
-            if (e.webviewPanel.active === false) { cancelLanguageCheck(); }
             if (!panelAwaitingInitialReady) {
                 refreshRevealedPanel();
             }
@@ -3936,20 +4087,12 @@ export function showMonitorPanel(p: PanelPayload): void {
         };
     }
     panelAwaitingInitialReady = true;
-    const render = () => { if (panelHostNonce === ownerNonce) { renderDocument(p.initialTab); } };
-    if (savingLanguage) { void savingLanguage.then(render, render); }
-    else { render(); }
+    renderDocument(p.initialTab);
     scheduleIdeCdpProbeIfEnabled();
 }
 
 function sendPendingTab(): void {
     if (pendingTab) { safePostMessage({ command: 'switchToTab', ...pendingTab }); }
-}
-
-export function refreshMonitorPanelLanguage(initialTab?: PanelPayload['initialTab']): void {
-    if (!panel) { return; }
-    panel.title = tBi('Antigravity Monitor', 'Antigravity 监控面板');
-    renderDocument(initialTab);
 }
 
 /**
@@ -3959,16 +4102,33 @@ export function refreshMonitorPanelLanguage(initialTab?: PanelPayload['initialTa
  */
 function refreshPanelSelection(): void {
     awaitingSelectionUpdate = true;
+    queuedRender = undefined;
     getIdePanelHostBridge().refreshSelection?.();
 }
 
-export function updateMonitorPanel(p: PanelPayload): void {
-    cachePayload(p);
-    if (panel?.visible && (!isPaused || awaitingSelectionUpdate)) {
-        const id = lastWindowSelectionState?.inspectedMemberId;
-        if (id && lastUsage && lastUsage.cascadeId !== id) { return; }
-        panelAwaitingInitialReady = false;
-        awaitingSelectionUpdate = false;
+function panelSelectionMatches(): boolean {
+    const id = lastWindowSelectionState?.inspectedMemberId;
+    return !selectionReadingRejected && (!id || !lastUsage || lastUsage.cascadeId === id);
+}
+
+function panelSelectionReady(): boolean {
+    if (!panelSelectionMatches()) { return false; }
+    awaitingSelectionUpdate = false;
+    return true;
+}
+
+/** Defer only ordinary polls. Explicit payloads, including clears, always supersede pending work. */
+export function updateMonitorPanel(source: PanelPayload | (() => PanelPayload)): void {
+    if (typeof source === 'function') {
+        if (!panel) { return; }
+        if (!panel.visible || (isPaused && !awaitingSelectionUpdate)) {
+            pendingPoll = source;
+            return;
+        }
+        source = source();
+    }
+    cachePayload(source);
+    if (panel?.visible && (!isPaused || awaitingSelectionUpdate) && panelSelectionReady()) {
         postCurrentTabs();
         if (pendingTab) { sendPendingTab(); }
     }
@@ -4154,7 +4314,6 @@ function postSettingsControlSync(): void {
         calendarRetentionDays: docSettings.calendarRetentionDays,
         activityMaxRecentSteps: docSettings.activityMaxRecentSteps,
         activityMaxArchives: docSettings.activityMaxArchives,
-        languagePreference: shared.languagePreference,
         contextPctBasis: shared.contextPctBasis,
         speedMetricMode: shared.speedMetricMode,
         quotaWindowMode: shared.quotaWindowMode,
@@ -4279,7 +4438,7 @@ function makeDocumentParams(
     const display = buildDisplayMetadata({
         scope: { host: 'ide', windowId: panelHostNonce, explicitPrivacy: panelDisplayPolicy === 'strict',
             forceStrict: !!bridge.getHistorySource && !bridge.getHistorySource() },
-        secret: panelPrivacySecret, language: getLanguage(),
+        secret: panelPrivacySecret,
         protectedTerms: [...privacyCtx.names, ...privacyCtx.emails, userInfo?.name || '', userInfo?.email || ''],
     }, {
         trajectories: lastTrajectories,
@@ -4352,6 +4511,9 @@ function makeDocumentParams(
             providerCacheSizes: lastProviderCacheSizes,
             antigravityPoolContexts: lastAntigravityPoolContexts,
             agentActivityState: lastAgentActivityState,
+            roadmapPlans: lastRoadmapPlans,
+            planCliStatuses: lastPlanCliStatuses,
+            planCliRunnerEnabled: Boolean(effectiveAppSettings.planCliRunnerEnabled),
             providerFilter: effectiveAppSettings.dashboardProviderFilter,
             claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, false),
             contextBreakdown: lastContextBreakdown,
@@ -4401,8 +4563,6 @@ function makeDocumentParams(
                 quotaDirectionMode: effectiveAppSettings.quotaDirectionMode ?? 'remaining',
                 privacyMask: true,
                 privacyMasked: true,
-                language: effectiveAppSettings.languagePreference === 'both' ? 'both' : getLanguage(),
-                primaryCompactLang: getLanguage() === 'zh' ? 'zh' : 'en',
             });
             const map: Record<string, string> = {};
             for (const p of Object.values(capSum.pools)) {
@@ -4518,7 +4678,6 @@ function makeDocumentParams(
         ? formatCompactionRecoveryBriefForPrivacy(rawRecoveryBrief, {
             privacyMasked: panelDisplayPolicy !== 'local',
             redactText: (s) => scrubSensitiveText(s, privacyCtx),
-            lang: getLanguage(),
         })
         : null;
 
@@ -4580,6 +4739,9 @@ function makeDocumentParams(
         providerCacheSizes: lastProviderCacheSizes,
         antigravityPoolContexts: lastAntigravityPoolContexts,
         agentActivityState: lastAgentActivityState,
+        roadmapPlans: redactRoadmapPlansForPrivacy(lastRoadmapPlans),
+        planCliStatuses: lastPlanCliStatuses,
+        planCliRunnerEnabled: Boolean(effectiveAppSettings.planCliRunnerEnabled),
         providerFilter: effectiveAppSettings.dashboardProviderFilter,
         claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, panelPrivacyMasked),
         contextBreakdown: redactContextBreakdownForPrivacy(lastContextBreakdown, privacyCtx),
@@ -4683,14 +4845,21 @@ function waitForHistory(read: HistoryRead): Promise<boolean> | undefined {
 }
 
 type DocumentRequest = { initialTab?: PanelPayload['initialTab'] };
+let pendingDocument: DocumentRequest | undefined;
 let queuedRender: { read: HistoryRead; done: Promise<boolean> } | undefined;
 
-function renderDocument(initialTab?: PanelPayload['initialTab']): void {
+export function renderDocument(initialTab?: PanelPayload['initialTab']): void {
     postCurrentTabs({ initialTab });
 }
 
 function postCurrentTabs(document?: DocumentRequest, calendarChange = false): void {
     if (!panel) { return; }
+    // Remember only the request to build a document, never the previous
+    // view's values. A later matching poll can then complete a language switch.
+    if (document) { pendingDocument = document; }
+    if (!readPendingPoll() || !panelSelectionMatches()) { return; }
+    document = pendingDocument;
+    pendingDocument = undefined;
     const read = syncHistoryRead();
     const done = waitForHistory(read);
     if (done) {
@@ -4718,8 +4887,18 @@ function postCurrentTabs(document?: DocumentRequest, calendarChange = false): vo
     renderCurrentPanel(read.status === 'ready', document, read.status === 'blocked' ? 'unavailable' : undefined);
 }
 
+// Legacy documents expect duplicate slot names. Negotiate once per document
+// and leave both the shared renderer and the App snapshot protocol untouched.
+function panelWireTabs(tabs: ReturnType<typeof buildMonitorTabsPayload>) {
+    // The shared renderer marks aliases non-enumerable for App snapshots.
+    // Include them explicitly only for older IDE documents.
+    const { gm, gmdata, chats, usage, quotas, ...slots } = tabs;
+    return canonicalTabs ? slots : { ...slots, gm, gmdata, chats, usage, quotas };
+}
+
 function renderCurrentPanel(allowHistory: boolean, document?: DocumentRequest, historyState?: MonitorDocumentBuildParams['historyState']): void {
-    if (!panel) { return; }
+    // A queued history confirmation can finish after the selection changed.
+    if (!panel || !panelSelectionMatches()) { return; }
     const params = makeDocumentParams(allowHistory, document?.initialTab);
     params.historyState = historyState;
     if (params.calendarOptions && !allowHistory) {
@@ -4743,7 +4922,7 @@ function renderCurrentPanel(allowHistory: boolean, document?: DocumentRequest, h
         displayCurrency: params.appSettings?.displayCurrency,
         customFxRate: params.appSettings?.customFxRate,
         customFxCurrency: params.appSettings?.customFxCurrency,
-        tabs,
+        tabs: panelWireTabs(tabs),
         privacyMasked: panelPrivacyMasked,
         displayPolicy: params.displayPolicy,
         displayLocalAvailable: params.displayLocalAvailable,

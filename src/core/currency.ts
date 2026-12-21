@@ -85,7 +85,6 @@ export interface CurrencyPreset {
     /** Compact symbol for ultra-tight surfaces (`¥` for JPY when explicitly requested). */
     readonly compactSymbol: string;
     readonly nameEn: string;
-    readonly nameZh: string;
     /** Indicative reference units per 1 USD (override via `CurrencyConfig.customRatePerUsd`). */
     readonly defaultRatePerUsd: number;
     /** Fractional digits in standard display mode (0 for JPY/KRW, 2 for TWD & major decimal currencies). */
@@ -104,7 +103,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: '$',
         compactSymbol: '$',
         nameEn: 'US Dollar',
-        nameZh: '美元',
         defaultRatePerUsd: 1,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -116,7 +114,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: '¥',
         compactSymbol: '¥',
         nameEn: 'Chinese Yuan',
-        nameZh: '人民币',
         defaultRatePerUsd: 7.25,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -128,7 +125,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: '€',
         compactSymbol: '€',
         nameEn: 'Euro',
-        nameZh: '欧元',
         defaultRatePerUsd: 0.92,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -140,7 +136,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: 'JP¥',
         compactSymbol: '¥',
         nameEn: 'Japanese Yen',
-        nameZh: '日元',
         defaultRatePerUsd: 154,
         standardDecimals: 0,
         compactDecimals: 0,
@@ -152,7 +147,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: '£',
         compactSymbol: '£',
         nameEn: 'British Pound',
-        nameZh: '英镑',
         defaultRatePerUsd: 0.79,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -164,7 +158,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: '₩',
         compactSymbol: '₩',
         nameEn: 'South Korean Won',
-        nameZh: '韩元',
         defaultRatePerUsd: 1390,
         standardDecimals: 0,
         compactDecimals: 0,
@@ -176,7 +169,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: 'HK$',
         compactSymbol: 'HK$',
         nameEn: 'Hong Kong Dollar',
-        nameZh: '港元',
         defaultRatePerUsd: 7.78,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -188,7 +180,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: 'NT$',
         compactSymbol: 'NT$',
         nameEn: 'New Taiwan Dollar',
-        nameZh: '新台币',
         defaultRatePerUsd: 32.4,
         standardDecimals: 2,
         compactDecimals: 0,
@@ -200,7 +191,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: 'CA$',
         compactSymbol: 'CA$',
         nameEn: 'Canadian Dollar',
-        nameZh: '加元',
         defaultRatePerUsd: 1.38,
         standardDecimals: 2,
         compactDecimals: 2,
@@ -212,7 +202,6 @@ export const CURRENCY_PRESETS: Readonly<Record<CurrencyCode, CurrencyPreset>> = 
         symbol: 'A$',
         compactSymbol: 'A$',
         nameEn: 'Australian Dollar',
-        nameZh: '澳元',
         defaultRatePerUsd: 1.54,
         standardDecimals: 2,
         compactDecimals: 2,

@@ -19,7 +19,7 @@ it('isolates standalone identity, exports and cached HTML across two pairings wi
     const session = { ...makeTrajectory('active'), summary: 'Private discussion 903',
         gitRootUri: workspace, workspaceUris: [workspace], repositoryName: 'private-project-903' };
     const disabled: CdpStatus = { state: 'disabled', composerEnabled: false, topBarEnabled: false,
-        platformGuide: { platform: 'linux', command: '', en: '', zh: '' } };
+        platformGuide: { platform: 'linux', command: '', en: '' } };
     // Only external inputs are synthetic. Authentication, rendering, masking and exports are production code.
     const provider = createSidecarRuntimeProvider({
         dataDir: home, statePath, autoStart: false, disableCliScan: true,

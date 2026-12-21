@@ -2,7 +2,7 @@ import { chrome, renderOffline } from '../helpers/offline-chromium';
 import { join } from 'node:path';
 import { buildSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../../src/i18n-core';
+import { getLanguage } from '../../src/i18n-core';
 import { buildContextTabContent, getContextTabStyles } from '../../src/webview-context-tab';
 import { getEditorialStyles } from '../../src/webview-editorial-styles';
 import { buildSvgPatternDefsHtml } from '../../src/core/svg-print-patterns';
@@ -120,14 +120,12 @@ function fixture(lang: 'en' | 'zh') {
 }
 
 describe.skipIf(!chrome)('Offline Chromium context controls', () => {
-    it.each(['en', 'zh'] as const)('keeps accessible context controls and scoped state across polls (%s)', lang => {
+    it.each(['en'] as const)('keeps accessible context controls and scoped state across polls (%s)', lang => {
         const previous = getLanguage();
         try {
-            setLanguageInMemory(lang);
             const result = renderOffline(fixture(lang), 1210);
             expect(result.slice(-250)).toContain('<body>context-ok</body>');
         } finally {
-            setLanguageInMemory(previous);
         }
     });
 });

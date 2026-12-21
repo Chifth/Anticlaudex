@@ -67,7 +67,7 @@ const ide: DisplayScope = { host: 'ide', windowId: 'ide-window' };
 const subject = inPanelScope({ verifiedPrincipalId: 'principal', sessionId: 'login', boundWindowId: 'window' }, 'sdk');
 const sdk: DisplayScope = { host: 'sdk', subject, windowId: projectionWindowId(subject) };
 function display(requestHistory: RequestHistory, scope = ide, extra: Partial<Parameters<typeof buildDisplayMetadata>[1]> = {}) {
-    return buildDisplayMetadata({ scope, language: 'zh', secret: new Uint8Array(32).fill(2) }, {
+    return buildDisplayMetadata({ scope, secret: new Uint8Array(32).fill(2) }, {
         requestHistory, trajectories: [], fallbacks: [], active: [], settled: [], ...extra,
     });
 }
@@ -109,8 +109,8 @@ describe('calendar projects for local history only', () => {
             const project = metadata.workspaceDisplayIdentities.get('masked')!;
             const identity = metadata.displayIdentities.get(cascadeId)!;
             expect(identity).toMatchObject({ ...project, workspaceAttributed: true });
-            expect(identity.sessionLabel).toMatch(explicitPrivacy ? /^会话 #/ : /^历史/);
-            expect(project.workspaceLabel).toMatch(explicitPrivacy ? /^项目 #[0-9A-F]{6}$/ : /^CalendarProject$/);
+            expect(identity.sessionLabel).toMatch(explicitPrivacy ? /^Session #/ : /^History/);
+            expect(project.workspaceLabel).toMatch(explicitPrivacy ? /^Project #[0-9A-F]{6}$/ : /^CalendarProject$/);
             handles.add(project.workspaceHandle);
             const tabs = buildMonitorTabsPayload(withDisplayMetadata({ privacyMasked: true }, metadata));
             const rows = decodeRequestRows(JSON.parse(tabs.requests.match(/id="acmRequestsRowsJson"[^>]*>(.*?)<\/template>/s)![1]));
@@ -275,10 +275,10 @@ describe('read-only local request history', () => {
         const local = display(history, sdk, { fallbacks: [[{ cascadeId, title: 'private-fallback' }]] });
         const strict = display(history, { ...sdk, explicitPrivacy: true });
         const first = local.displayIdentities.get(cascadeId)!;
-        expect(first.sessionLabel).toMatch(/历史.*Gemini/);
+        expect(first.sessionLabel).toMatch(/History.*Gemini/);
         expect(first.workspaceAttributed).toBe(false);
         expect(strict.displayIdentities.get(cascadeId)).toMatchObject({
-            sessionLabel: expect.stringMatching(/^会话 #/), sessionHandle: first.sessionHandle,
+            sessionLabel: expect.stringMatching(/^Session #/), sessionHandle: first.sessionHandle,
         });
         expect(display(history).displayIdentities.get(cascadeId)?.sessionHandle).not.toBe(first.sessionHandle);
         for (const metadata of [local, strict]) {

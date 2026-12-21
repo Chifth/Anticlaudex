@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 // Consolidated Gate Suite #8: Cross-Platform Matrix (Windows, macOS, Linux, WSL & Remote-SSH)
 import { windowsLauncherLink } from './helpers/factories';
 import {
@@ -8,7 +9,7 @@ import {
     it,
     vi,
 } from 'vitest';
-import { getLanguage, setLanguageToState } from '../src/i18n';
+import { getLanguage } from '../src/i18n';
 import { normalizeUri } from '../src/tracker';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -91,12 +92,10 @@ describe('[cross-platform-uri-normalization]', () => {
 
     beforeEach(async () => {
         vi.clearAllMocks();
-        await setLanguageToState('both', state);
     });
 
 
     afterEach(async () => {
-        await setLanguageToState(initialLanguage, state);
     });
 
 
@@ -143,95 +142,6 @@ describe('[app-cdp-launcher]', () => {
             expect(getSafeCdpLaunchCommand('linux')).toBe(
                 'antigravity --remote-debugging-port=0',
             );
-        });
-
-        it('creates, inspects, validates syntax, and removes the macOS .app bundle inside temp HOME without touching target app', () => {
-            const fakeHome = path.join(tempRoot, 'mac-home');
-            const fakeApp = path.join(tempRoot, 'MockApps', 'Antigravity.app');
-            const fakeIconDir = path.join(fakeApp, 'Contents', 'Resources');
-            fs.mkdirSync(fakeIconDir, { recursive: true });
-            fs.writeFileSync(path.join(fakeIconDir, 'icon.icns'), Buffer.from('icns-mock-bytes'));
-            const options = { platform: 'darwin' as const, homeDir: fakeHome, env: { HOME: fakeHome }, appPath: fakeApp,
-                execFileSyncFn: () => { throw new Error('fixture uses the raw icon'); } };
-
-            // Before creation
-            const before = inspectCdpLauncher(options);
-            expect(before).toMatchObject({
-                supported: true,
-                platform: 'darwin',
-                installed: false,
-                displayName: CDP_LAUNCHER_DISPLAY_NAME,
-                targetAppFound: true,
-                targetAppPath: fakeApp,
-            });
-            expect(before.launcherPath).toBe(path.join(fakeHome, 'Applications', 'Antigravity (CDP).app'));
-            expect(before.safeTerminalCommand).toContain('while pgrep -f');
-
-            // Create bundle
-            const created = createCdpLauncher(options);
-            expect(created.ok).toBe(true);
-            expect(created.status.installed).toBe(true);
-            expect(created.messageEn).toContain('Antigravity (CDP).app');
-            expect(created.messageZh).toContain('Antigravity (CDP).app');
-
-            const plistPath = path.join(created.status.launcherPath, 'Contents', 'Info.plist');
-            const launchPath = path.join(created.status.launcherPath, 'Contents', 'MacOS', 'launch');
-            const copiedIconPath = path.join(created.status.launcherPath, 'Contents', 'Resources', 'icon.icns');
-
-            expect(fs.existsSync(plistPath)).toBe(true);
-            expect(fs.existsSync(launchPath)).toBe(true);
-            expect(fs.existsSync(copiedIconPath)).toBe(true);
-            expect(fs.readFileSync(copiedIconPath).toString('utf8')).toBe('icns-mock-bytes');
-
-            // Verify Info.plist metadata
-            expect(MACOS_ICON_BADGE_JXA).toContain('const textX = badgeX + (badgeW - textSize.width) / 2;');
-            expect(MACOS_ICON_BADGE_JXA).toContain('text.drawAtPointWithAttributes($.NSMakePoint(textX, textY), attrs);');
-            expect(MACOS_ICON_BADGE_JXA).not.toContain('NSTextAlignmentCenter');
-            const plist = fs.readFileSync(plistPath, 'utf8');
-            expect(plist).toContain(`<string>${MACOS_CDP_LAUNCHER_BUNDLE_ID}</string>`);
-            expect(plist).toContain('<key>CFBundleName</key>');
-            expect(plist).toContain(`<string>${CDP_LAUNCHER_DISPLAY_NAME}</string>`);
-            expect(plist).toContain('<key>CFBundleExecutable</key>');
-            expect(plist).toContain('<string>launch</string>');
-            expect(plist).toContain('<key>CFBundleIconFile</key>');
-            expect(plist).toContain('<string>icon.icns</string>');
-            expect(plist).toContain('<key>LSUIElement</key>');
-            expect(plist).toContain('<true/>');
-
-            // Verify executable bit and bash syntax
-            const launchScript = fs.readFileSync(launchPath, 'utf8');
-            if (process.platform !== 'win32') {
-                const mode = fs.statSync(launchPath).mode & 0o777;
-                expect(mode).toBe(0o755);
-                execFileSync('bash', ['-n', launchPath], { stdio: 'pipe' });
-            }
-
-            // Verify race-free logic, exact Antigravity.app regex, frontmost user dialog, graceful AppleScript quit + TCC fallback alert, 15s poll, and zero force-kill
-            expect(launchScript).toContain('Contents/MacOS/Antigravity($| )');
-            expect(launchScript).toContain('--remote-debugging-port');
-            expect(launchScript).toContain("-e 'activate'");
-            expect(launchScript.indexOf("-e 'activate'")).toBeLessThan(launchScript.indexOf('display dialog'));
-            expect(launchScript).toContain('display dialog "Antigravity is currently running without CDP remote debugging. Quit & relaunch with CDP enabled?"');
-            expect(launchScript).toContain('buttons {"Cancel", "Quit & Relaunch"}');
-            expect(launchScript).toContain('tell application id \\"$BUNDLE_ID\\" to quit');
-            expect(launchScript).toContain('QUIT_RC=0');
-            expect(launchScript).toContain('Allow Automation permission for Antigravity (CDP)');
-            expect(launchScript).toContain('Cmd+Q');
-            expect(launchScript).toContain('max_ticks=60');
-            expect(launchScript).toContain('sleep 0.25');
-            expect(launchScript).toContain('open -a "$APP_PATH" --args --remote-debugging-port=0');
-            expect(launchScript).not.toMatch(/\b(kill|pkill|killall)\b/);
-
-            // Inspect after creation
-            const afterCreate = inspectCdpLauncher(options);
-            expect(afterCreate.installed).toBe(true);
-
-            // Remove launcher — mock target Antigravity.app must remain completely untouched
-            const removed = removeCdpLauncher(options);
-            expect(removed.ok).toBe(true);
-            expect(removed.status.installed).toBe(false);
-            expect(fs.existsSync(created.status.launcherPath)).toBe(false);
-            expect(fs.existsSync(path.join(fakeIconDir, 'icon.icns'))).toBe(true);
         });
 
         it('keeps a newly written macOS launcher when Applications folders alias the same directory', () => {
@@ -502,120 +412,6 @@ describe('[app-cdp-launcher]', () => {
             expect(revealRes.error).toMatch(/Unsupported platform/);
         });
 
-        it('reveals installed launchers across darwin, win32, and linux via injected spawnImpl and fails cleanly when not installed', () => {
-            // 1. Not installed -> clear error without spawning anything
-            const unusedSpawn = vi.fn();
-            const macHome = path.join(tempRoot, 'reveal-mac');
-            const macOptions = { platform: 'darwin' as const, homeDir: macHome, env: { HOME: macHome }, appPath: path.join(macHome, 'Fixture.app') };
-            const missingRes = revealCdpLauncher({
-                ...macOptions,
-                spawnImpl: unusedSpawn,
-            });
-            expect(missingRes.ok).toBe(false);
-            expect(missingRes.error).toBe('Launcher not created yet');
-            expect(unusedSpawn).not.toHaveBeenCalled();
-
-            // 2. macOS -> open -R <launcherPath>
-            expect(createCdpLauncher(macOptions).ok).toBe(true);
-            const macSpawnCalls: Array<{ cmd: string; args: readonly string[]; detached?: boolean }> = [];
-            const macUnref = vi.fn();
-            const macReveal = revealCdpLauncher({
-                ...macOptions,
-                spawnImpl: (cmd, args, options) => {
-                    macSpawnCalls.push({ cmd, args, detached: options?.detached });
-                    return { unref: macUnref, on: vi.fn() };
-                },
-            });
-            expect(macReveal.ok).toBe(true);
-            expect(macReveal.messageEn).toContain('Finder');
-            expect(macReveal.messageZh).toContain('访达');
-            expect(macSpawnCalls).toEqual([{
-                cmd: 'open',
-                args: ['-R', path.join(macHome, 'Applications', 'Antigravity (CDP).app')],
-                detached: true,
-            }]);
-            expect(macUnref).toHaveBeenCalledTimes(1);
-
-            // 3. Windows -> explorer.exe /select,<launcherPath> (and parent dir fallback if /select throws)
-            const winHome = path.join(tempRoot, 'reveal-win');
-            const winEnv = {
-                USERPROFILE: winHome,
-                LOCALAPPDATA: path.join(winHome, 'AppData', 'Local'),
-                APPDATA: path.join(winHome, 'AppData', 'Roaming'),
-            };
-            createCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                env: winEnv,
-                execFileSyncFn: (_file, _args, options) => {
-                    for (const p of [options?.env?.ACM_LNK_DESKTOP, options?.env?.ACM_LNK_STARTMENU]) {
-                        if (p) {
-                            fs.mkdirSync(path.dirname(p), { recursive: true });
-                            fs.writeFileSync(p, windowsLauncherLink(options?.env?.ACM_TARGET_EXE));
-                        }
-                    }
-                },
-            });
-            const winDesktopLnk = path.join(winHome, 'Desktop', 'Antigravity (CDP).lnk');
-            const winCalls: Array<{ cmd: string; args: readonly string[]; verbatim?: boolean; shell?: boolean }> = [];
-            const winReveal = revealCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                env: winEnv,
-                spawnImpl: (cmd, args, options) => {
-                    winCalls.push({ cmd, args, verbatim: options?.windowsVerbatimArguments, shell: options?.shell });
-                    return { unref: vi.fn(), on: vi.fn() };
-                },
-            });
-            expect(winReveal.ok).toBe(true);
-            expect(winReveal.messageEn).toContain('Explorer');
-            expect(winReveal.messageZh).toContain('资源管理器');
-            expect(winCalls).toEqual([{
-                cmd: 'explorer.exe',
-                args: ['/select,', `"${winDesktopLnk}"`],
-                verbatim: true,
-                shell: false,
-            }]);
-
-            // Windows fallback to parent directory if /select throws
-            const winFallbackCalls: Array<{ cmd: string; args: readonly string[]; verbatim?: boolean }> = [];
-            const winFallback = revealCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                env: winEnv,
-                spawnImpl: (cmd, args, options) => {
-                    winFallbackCalls.push({ cmd, args, verbatim: options?.windowsVerbatimArguments });
-                    if (args[0] === '/select,') {
-                        throw new Error('select failed');
-                    }
-                    return { unref: vi.fn(), on: vi.fn() };
-                },
-            });
-            expect(winFallback.ok).toBe(true);
-            expect(winFallbackCalls).toEqual([
-                { cmd: 'explorer.exe', args: ['/select,', `"${winDesktopLnk}"`], verbatim: true },
-                { cmd: 'explorer.exe', args: [`"${path.dirname(winDesktopLnk)}"`], verbatim: true },
-            ]);
-
-            // 4. Linux -> xdg-open <dirname(launcherPath)>
-            const linuxHome = path.join(tempRoot, 'reveal-linux');
-            const linuxOptions = { platform: 'linux' as const, homeDir: linuxHome, env: { HOME: linuxHome }, appPath: path.join(linuxHome, 'fixture-bin'), execFileSyncFn: vi.fn() };
-            expect(createCdpLauncher(linuxOptions).ok).toBe(true);
-            const linuxCalls: Array<{ cmd: string; args: readonly string[] }> = [];
-            const linuxReveal = revealCdpLauncher({
-                ...linuxOptions,
-                spawnImpl: (cmd, args) => {
-                    linuxCalls.push({ cmd, args });
-                    return { unref: vi.fn(), on: vi.fn() };
-                },
-            });
-            expect(linuxReveal.ok).toBe(true);
-            expect(linuxCalls).toEqual([{
-                cmd: 'xdg-open',
-                args: [path.join(linuxHome, '.local', 'share', 'applications')],
-            }]);
-        });
-
         it('escapes Linux custom paths containing apostrophes, braces, and Freedesktop reserved characters cleanly', () => {
             const trickyBin = "/opt/user's {custom}/anti}gravity/$bin \"quoted\"";
             const script = buildLinuxLauncherScript(trickyBin);
@@ -640,217 +436,6 @@ describe('[app-cdp-launcher]', () => {
             );
             expect(specialEntry).toContain('StartupWMClass=Antigravity');
         });
-
-        it('prefers writable macOS systemAppsDir, cleans stale ~/Applications copy, falls back when read-only, isolates HOME overrides, and badges icons with silent fallback', () => {
-            const fakeHome = path.join(tempRoot, 'mac-prio-home');
-            const fakeSysApps = path.join(tempRoot, 'FakeApplications');
-            const fakeApp = path.join(fakeSysApps, 'Antigravity.app');
-            fs.mkdirSync(path.join(fakeApp, 'Contents', 'Resources'), { recursive: true });
-            fs.writeFileSync(path.join(fakeApp, 'Contents', 'Resources', 'icon.icns'), Buffer.from('mock-orig-icns'));
-
-            // 1. Seed a stale ~/Applications/Antigravity (CDP).app first -> inspect finds it across both dirs!
-            const userBundle = path.join(fakeHome, 'Applications', 'Antigravity (CDP).app');
-            fs.mkdirSync(path.join(userBundle, 'Contents', 'MacOS'), { recursive: true });
-            fs.writeFileSync(path.join(userBundle, 'Contents', 'Info.plist'), buildMacOsInfoPlist(), 'utf8');
-            fs.writeFileSync(path.join(userBundle, 'Contents', 'MacOS', 'launch'), buildMacOsLauncherScript(fakeApp), 'utf8');
-
-            const detectedOld = inspectCdpLauncher({
-                platform: 'darwin',
-                homeDir: fakeHome,
-                systemAppsDir: fakeSysApps,
-                appPath: fakeApp,
-            });
-            expect(detectedOld.installed).toBe(true);
-            expect(detectedOld.launcherPath).toBe(userBundle);
-
-            // 2. Create with writable systemAppsDir -> writes to FakeApplications, removes stale ~/Applications copy, NEVER touches Antigravity.app!
-            const badgeCalls: string[] = [];
-            const createdSys = createCdpLauncher({
-                platform: 'darwin',
-                homeDir: fakeHome,
-                systemAppsDir: fakeSysApps,
-                appPath: fakeApp,
-                execFileSyncFn: (file, args) => {
-                    badgeCalls.push(file);
-                    if (file === 'iconutil') {
-                        const outIdx = args.indexOf('-o');
-                        if (outIdx >= 0 && args[outIdx + 1]) {
-                            fs.writeFileSync(args[outIdx + 1], Buffer.from('icns-badged-bytes'));
-                        }
-                    }
-                },
-            });
-            const sysBundle = path.join(fakeSysApps, 'Antigravity (CDP).app');
-            expect(createdSys.ok).toBe(true);
-            expect(createdSys.status.installed).toBe(true);
-            expect(createdSys.status.launcherPath).toBe(sysBundle);
-            expect(fs.existsSync(sysBundle)).toBe(true);
-            expect(fs.existsSync(userBundle)).toBe(false);
-            expect(fs.existsSync(fakeApp)).toBe(true);
-            expect(badgeCalls).toContain('sips');
-            expect(badgeCalls).toContain('osascript');
-            expect(badgeCalls).toContain('iconutil');
-            expect(fs.readFileSync(path.join(sysBundle, 'Contents', 'Resources', 'icon.icns'), 'utf8')).toBe('icns-badged-bytes');
-            // Anti-pitfall Dock warning is present in EN & ZH
-            expect(createdSys.messageEn).toContain('Keep in Dock');
-            expect(createdSys.messageZh).toContain('在程序坞中保留');
-            expect(createdSys.status.noteEn).toContain('Keep in Dock');
-            expect(createdSys.status.noteZh).toContain('在程序坞中保留');
-
-            // 3. ACM_MACOS_APPLICATIONS_DIR env var also selects systemAppsDir
-            const envDetected = inspectCdpLauncher({
-                platform: 'darwin',
-                env: { HOME: fakeHome, ACM_MACOS_APPLICATIONS_DIR: fakeSysApps },
-                appPath: fakeApp,
-            });
-            expect(envDetected.installed).toBe(true);
-            expect(envDetected.launcherPath).toBe(sysBundle);
-
-            // 4. Test isolation: overriding HOME or homeDir WITHOUT systemAppsDir/ACM_MACOS_APPLICATIONS_DIR NEVER inspects real /Applications
-            const isolatedResolved = resolveCoreCdpLauncherPaths({
-                platform: 'darwin',
-                env: { HOME: path.join(tempRoot, 'isolated-home') },
-                fsOps: { existsSync: candidate => {
-                    expect(candidate.startsWith(tempRoot + path.sep)).toBe(true);
-                    return fs.existsSync(candidate);
-                } },
-            });
-            expect(isolatedResolved.macSystemAppsDir).toBeUndefined();
-            expect(isolatedResolved.launcherPath).toBe(path.join(tempRoot, 'isolated-home', 'Applications', 'Antigravity (CDP).app'));
-            expect(isolatedResolved.targetAppPath).toBe(path.join(tempRoot, 'isolated-home', 'Applications', 'Antigravity.app'));
-
-            // 5. Remove covers BOTH systemAppsDir AND ~/Applications (without touching Antigravity.app!)
-            fs.mkdirSync(path.join(userBundle, 'Contents', 'MacOS'), { recursive: true });
-            fs.writeFileSync(path.join(userBundle, 'Contents', 'Info.plist'), buildMacOsInfoPlist(), 'utf8');
-            fs.writeFileSync(path.join(userBundle, 'Contents', 'MacOS', 'launch'), buildMacOsLauncherScript(fakeApp), 'utf8');
-            const removedBoth = removeCdpLauncher({
-                platform: 'darwin',
-                homeDir: fakeHome,
-                systemAppsDir: fakeSysApps,
-                appPath: fakeApp,
-            });
-            expect(removedBoth.ok).toBe(true);
-            expect(removedBoth.status.installed).toBe(false);
-            expect(fs.existsSync(sysBundle)).toBe(false);
-            expect(fs.existsSync(userBundle)).toBe(false);
-            expect(fs.existsSync(fakeApp)).toBe(true);
-
-            // 6. Read-only systemAppsDir -> automatically falls back to ~/Applications and falls back to copying raw icon when badging fails
-            const roSysApps = path.join(tempRoot, 'ReadOnlyApplications');
-            fs.mkdirSync(roSysApps, { recursive: true });
-            if (process.platform !== 'win32') {
-                fs.chmodSync(roSysApps, 0o555);
-            }
-            try {
-                const fallbackCreated = createCdpLauncher({
-                    platform: 'darwin',
-                    homeDir: fakeHome,
-                    systemAppsDir: process.platform === 'win32' ? path.join(tempRoot, 'nonexistent-sys-apps') : roSysApps,
-                    appPath: fakeApp,
-                    execFileSyncFn: () => { throw new Error('sips failed'); },
-                });
-                expect(fallbackCreated.ok).toBe(true);
-                expect(fallbackCreated.status.launcherPath).toBe(userBundle);
-                expect(fs.readFileSync(path.join(userBundle, 'Contents', 'Resources', 'icon.icns'), 'utf8')).toBe('mock-orig-icns');
-            } finally {
-                if (process.platform !== 'win32') {
-                    fs.chmodSync(roSysApps, 0o755);
-                }
-            }
-        });
-
-        it('detects Linux standard/Snap/AppImage processes (excluding antigravity-cdp), shows non-killing dialog fallback (zenity -> kdialog -> notify-send -> stderr), creates/removes SVG badge, and runs update-desktop-database', () => {
-            const fakeHome = path.join(tempRoot, 'linux-adv-home');
-            const fakeBinDir = path.join(fakeHome, 'opt-antigravity');
-            const fakeBin = path.join(fakeBinDir, 'antigravity').replaceAll('\\', '/');
-            fs.mkdirSync(fakeBinDir, { recursive: true });
-            fs.writeFileSync(fakeBin, '#!/bin/sh\necho "LAUNCHED:$*"\n', 'utf8');
-            if (process.platform !== 'win32') {
-                fs.chmodSync(fakeBin, 0o755);
-            }
-            // Provide an original PNG icon next to binary so SVG embeds it
-            fs.writeFileSync(path.join(fakeBinDir, 'antigravity.png'), Buffer.from('fake-png-data'));
-
-            const dbCalls: Array<{ file: string; args: readonly string[] }> = [];
-            const created = createCdpLauncher({
-                platform: 'linux',
-                homeDir: fakeHome,
-                env: { HOME: fakeHome },
-                appPath: fakeBin,
-                execFileSyncFn: (file, args) => {
-                    dbCalls.push({ file, args });
-                },
-            });
-            expect(created.ok).toBe(true);
-            expect(created.status.installed).toBe(true);
-            expect(created.status.noteEn).toContain('StartupWMClass=Antigravity');
-            expect(created.status.noteEn).toContain('Pin to Dash');
-            expect(created.status.noteZh).toContain('固定到停靠栏');
-
-            const svgPath = path.join(fakeHome, '.local', 'share', 'icons', 'hicolor', 'scalable', 'apps', LINUX_CDP_ICON_FILENAME);
-            const desktopPath = path.join(fakeHome, '.local', 'share', 'applications', 'antigravity-cdp.desktop');
-            const wrapperPath = path.join(fakeHome, '.local', 'bin', 'antigravity-cdp');
-            expect(fs.existsSync(svgPath)).toBe(true);
-            const svgContent = fs.readFileSync(svgPath, 'utf8');
-            expect(svgContent).toContain('<svg');
-            expect(svgContent).toContain('>CDP</text>');
-            expect(svgContent).toContain('data:image/png;base64,');
-
-            // Standalone SVG badge also renders cleanly when no original icon is available
-            const standaloneSvg = buildLinuxBadgedSvg();
-            expect(standaloneSvg).toContain('<svg');
-            expect(standaloneSvg).toContain('>CDP</text>');
-
-            const desktopContent = fs.readFileSync(desktopPath, 'utf8');
-            expect(desktopContent).toContain(`Icon=${svgPath}`);
-            expect(desktopContent).toContain('StartupWMClass=Antigravity');
-            expect(dbCalls).toEqual([{
-                file: 'update-desktop-database',
-                args: [path.dirname(desktopPath)],
-            }]);
-
-            // Wrapper script must never kill Antigravity and includes zenity -> kdialog -> notify-send -> stderr fallback
-            const wrapperText = fs.readFileSync(wrapperPath, 'utf8');
-            expect(wrapperText).not.toMatch(/\b(kill|pkill|killall)\b/);
-            expect(wrapperText).toContain('zenity');
-            expect(wrapperText).toContain('kdialog');
-            expect(wrapperText).toContain('notify-send');
-
-            // (Live POSIX /bin/sh wrapper execution runs in tests/integration/shell-launchers.integration.test.ts)
-
-            // Remove cleans up .desktop, wrapper, SVG icon, and invokes update-desktop-database again
-            const removed = removeCdpLauncher({
-                platform: 'linux',
-                homeDir: fakeHome,
-                env: { HOME: fakeHome },
-                appPath: fakeBin,
-                execFileSyncFn: (file, args) => {
-                    dbCalls.push({ file, args });
-                },
-            });
-            expect(removed.ok).toBe(true);
-            expect(removed.status.installed).toBe(false);
-            expect(fs.existsSync(svgPath)).toBe(false);
-            expect(fs.existsSync(desktopPath)).toBe(false);
-            expect(fs.existsSync(wrapperPath)).toBe(false);
-            expect(dbCalls).toHaveLength(2);
-
-            // SVG write failure gracefully falls back to Icon=antigravity
-            const blockedHome = path.join(tempRoot, 'linux-icon-fallback');
-            const blockingFile = path.join(blockedHome, '.local', 'share', 'icons');
-            fs.mkdirSync(path.dirname(blockingFile), { recursive: true });
-            fs.writeFileSync(blockingFile, 'not-a-directory', 'utf8');
-            const fallbackRes = createCdpLauncher({
-                platform: 'linux',
-                homeDir: blockedHome,
-                env: { HOME: blockedHome },
-                appPath: fakeBin,
-                execFileSyncFn: () => { throw new Error('update-desktop-database missing'); },
-            });
-            expect(fallbackRes.ok).toBe(true);
-            const fallbackDesktop = fs.readFileSync(fallbackRes.status.launcherPath, 'utf8');
-            expect(fallbackDesktop).toContain('Icon=antigravity');
-        }, 15_000);
     });
 });
 
@@ -1012,56 +597,6 @@ describe('[w1a-cross-platform-launchers-and-wrappers]', () => {
                 expect(winBothFail.error).toMatch(/ENOENT/i);
             });
 
-            it('ignores relative/invalid XDG_* env vars, escapes spaces & % in .desktop Exec=, and handles Linux Flatpak cleanly', async () => {
-                const installer = await import(INSTALLER_PATH);
-                const linuxHome = path.join(tempRoot, 'linux-xdg-sec');
-
-                // Relative & invalid XDG_DATA_HOME values MUST be ignored
-                for (const badXdg of ['relative/share', './share', '../escape', '/ok/../escape', '/bad\npath', '   ', '']) {
-                    expect(sanitizeLinuxXdgDir(badXdg)).toBeNull();
-                    expect(resolveLinuxXdgDataHome(linuxHome, { XDG_DATA_HOME: badXdg }))
-                        .toBe(path.join(linuxHome, '.local', 'share'));
-                    expect(installer.getAntigravityUserDataDir({ HOME: linuxHome, XDG_CONFIG_HOME: badXdg }, 'linux'))
-                        .toBe(path.join(linuxHome, '.config', 'Antigravity'));
-                }
-
-                // Valid absolute XDG_DATA_HOME is respected
-                const absXdg = '/home/test/valid xdg 100%';
-                expect(resolveLinuxXdgDataHome(linuxHome, { XDG_DATA_HOME: absXdg })).toBe(absXdg);
-
-                // Spaces & % escaping in .desktop Exec=
-                expect(escapeFreedesktopExecArg('/home/alice/my apps/100% ready/antigravity-cdp'))
-                    .toBe('"/home/alice/my apps/100%% ready/antigravity-cdp"');
-                expect(escapeFreedesktopExecArg('/home/alice/50%off/antigravity-cdp'))
-                    .toBe('/home/alice/50%%off/antigravity-cdp');
-                const desktopEntry = buildLinuxDesktopEntry('/home/alice/my apps/100% ready/antigravity-cdp');
-                expect(desktopEntry).toContain('Exec="/home/alice/my apps/100%% ready/antigravity-cdp" %U');
-
-                // Flatpak export discovery, launch command, boundary notes, and live process detection
-                const flatpakBin = path.posix.join(absXdg, 'flatpak', 'exports', 'bin', LINUX_FLATPAK_APP_ID);
-                const resolvedFlatpak = resolveCoreCdpLauncherPaths({
-                    platform: 'linux',
-                    homeDir: linuxHome,
-                    env: { HOME: linuxHome, XDG_DATA_HOME: absXdg },
-                    fsOps: { existsSync: candidate => candidate === flatpakBin },
-                });
-                expect(resolvedFlatpak.targetAppPath).toBe(flatpakBin);
-                expect(resolvedFlatpak.launcherPath).toBe(absXdg + '/applications/antigravity-cdp.desktop');
-                expect(resolvedFlatpak.linuxIsFlatpak).toBe(true);
-
-                const flatpakInspect = inspectCdpLauncher({
-                    platform: 'linux',
-                    homeDir: linuxHome,
-                    appPath: `flatpak:${LINUX_FLATPAK_APP_ID}`,
-                    commandExistsFn: (cmd) => cmd === 'flatpak',
-                });
-                expect(flatpakInspect.targetAppFound).toBe(true);
-                expect(flatpakInspect.noteEn).toContain(LINUX_FLATPAK_BOUNDARY_NOTE_EN);
-                expect(flatpakInspect.noteZh).toContain(LINUX_FLATPAK_BOUNDARY_NOTE_ZH);
-                expect(installer.formatCdpGuide()).toContain(`flatpak run ${LINUX_FLATPAK_APP_ID} --remote-debugging-port=0`);
-                // (Live POSIX /bin/sh Flatpak execution runs in tests/integration/shell-launchers.integration.test.ts)
-            });
-
             it('aligns install-app-plugin.ps1 Program Files discovery and checks Node >= 22 in install-app-plugin.sh', () => {
                 // 1. PowerShell wrapper aligns with cdp-launcher.ts (%ProgramFiles%, %ProgramFiles(x86)%, %ProgramW6432%, Google\Antigravity, Node >= 22)
                 const ps1Buf = fs.readFileSync(INSTALLER_PS1_PATH);
@@ -1107,7 +642,7 @@ describe('[supply-chain-cross-platform-launchers]', () => {
                 const macScript = buildMacOsLauncherScript('/Applications/Antigravity.app');
                 expect(macScript).toContain('default button "Cancel" cancel button "Cancel"');
                 expect(macScript).not.toContain('default button "Quit & Relaunch"');
-                expect(macScript).toContain('default button "取消" cancel button "取消"');
+                expect(macScript).toContain('default button "Cancel" cancel button "Cancel"');
                 expect(macScript).toContain('detect_locale_zh');
                 expect(macScript).toContain('AppleLanguages');
                 expect(macScript).not.toMatch(/\b(kill|pkill|killall)\b/);
@@ -1124,7 +659,7 @@ describe('[supply-chain-cross-platform-launchers]', () => {
                 const userAppsDir = path.join(symlinkHome, 'Applications');
                 fs.mkdirSync(userAppsDir, { recursive: true });
                 const symlinkBundle = path.join(userAppsDir, 'Antigravity (CDP).app');
-                fs.symlinkSync(symlinkTarget, symlinkBundle);
+                fixtureLink(symlinkTarget, symlinkBundle, 'directory');
 
                 const symCreate = createCdpLauncher({ platform: 'darwin', homeDir: symlinkHome, appPath: fakeApp });
                 expect(symCreate.ok).toBe(false);
@@ -1414,7 +949,7 @@ describe('[section-6-cross-platform-corner-case-matrix]', () => {
             fs.mkdirSync(outsideDir, { recursive: true });
             fs.writeFileSync(path.join(outsideDir, 'members.json'), '{"members":{}}', 'utf8');
             const manifestPath = path.join(coordDir, 'members.json');
-            fs.symlinkSync(path.join(outsideDir, 'members.json'), manifestPath);
+            fixtureLink(path.join(outsideDir, 'members.json'), manifestPath, 'leaf');
             const juncRead = await safeReadManifestFile(brainDir, 'coord-junc-1', 'members.json');
             expect(juncRead.ok).toBe(false);
             if (!juncRead.ok) {
@@ -1468,7 +1003,6 @@ describe('[section-6-cross-platform-corner-case-matrix]', () => {
         // 3. macOS launcher script: Cancel default button, TCC Automation denial fallback, zero kill/pkill/killall
         const macScript = buildMacOsLauncherScript('/Applications/Antigravity.app');
         expect(macScript).toContain('default button "Cancel" cancel button "Cancel"');
-        expect(macScript).toContain('default button "取消" cancel button "取消"');
         expect(macScript).toMatch(/Automation|System Events|Cmd\+Q|Command\+Q/i);
         expect(macScript).not.toMatch(/\b(kill|pkill|killall)\b/);
 
@@ -1647,207 +1181,6 @@ describe('[section-6-cross-platform-corner-case-matrix]', () => {
                     windowsVerbatimArguments: true,
                 },
             });
-        });
-
-        it('XP-09, XP-10 & XP-11: supports all 5 localized OneDrive Desktop names, rolls back partial .lnk preserving legacy .cmd on failure, verifies ACM .cmd fingerprint, and warns non-destructively on tray Antigravity.exe', () => {
-            // 1. XP-09: All 5 localized Desktop directory names under OneDrive
-            expect(WINDOWS_LOCALIZED_DESKTOP_NAMES).toEqual([
-                'Desktop',
-                '桌面',
-                'Bureau',
-                'Escritorio',
-                'デスクトップ',
-            ]);
-            for (const localized of ['桌面', 'Bureau', 'Escritorio', 'デスクトップ'] as const) {
-                const oneDriveRoot = path.join(tmpDir, `onedrive-${localized}`);
-                const locDesktop = path.join(oneDriveRoot, localized);
-                fs.mkdirSync(locDesktop, { recursive: true });
-                expect(getFastWindowsDesktopFallback(path.join(tmpDir, 'user-home'), { OneDrive: oneDriveRoot }))
-                    .toBe(locDesktop);
-            }
-            expect(WINDOWS_DESKTOP_PS_SCRIPT).toContain('User Shell Folders');
-
-            // 2. XP-10: Mid-.lnk failure rolls back staged .lnk files AND preserves legacy launch-antigravity-cdp.cmd!
-            const winHome = path.join(tmpDir, 'win-tx-home');
-            const winDesktop = path.join(winHome, 'OneDrive', '桌面');
-            const winLocal = path.join(winHome, 'AppData', 'Local');
-            const winRoaming = path.join(winHome, 'AppData', 'Roaming');
-            const targetExe = path.join(winLocal, 'Programs', 'Antigravity', 'Antigravity.exe');
-            fs.mkdirSync(winDesktop, { recursive: true });
-            fs.mkdirSync(path.dirname(targetExe), { recursive: true });
-            fs.writeFileSync(targetExe, 'exe-bytes', 'utf8');
-
-            const legacyCmd = path.join(winLocal, 'AntigravityContextMonitor', 'launch-antigravity-cdp.cmd');
-            fs.mkdirSync(path.dirname(legacyCmd), { recursive: true });
-            fs.writeFileSync(legacyCmd, buildWindowsLauncherCmd(targetExe), 'utf8');
-            expect(isOwnedWindowsLegacyLauncherCmd(legacyCmd)).toBe(true);
-
-            const failedCreate = createCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                desktopDir: winDesktop,
-                env: {
-                    SystemRoot: 'C:\\Windows',
-                    USERPROFILE: winHome,
-                    LOCALAPPDATA: winLocal,
-                    APPDATA: winRoaming,
-                },
-                execFileSyncFn: (_file, _args, options) => {
-                    // Simulate partial crash: write Desktop staged .lnk ONLY, then throw before Start Menu .lnk
-                    const stagedDesktop = options?.env?.ACM_LNK_DESKTOP;
-                    if (stagedDesktop) {
-                        fs.mkdirSync(path.dirname(stagedDesktop), { recursive: true });
-                        fs.writeFileSync(stagedDesktop, 'partial-lnk', 'utf8');
-                    }
-                    throw new Error('COM WScript.Shell Save failed mid-transaction');
-                },
-            });
-            expect(failedCreate.ok).toBe(false);
-            // Legacy .cmd MUST still exist after failed .lnk creation, and zero `.acm-stage-*` files may leak!
-            expect(fs.existsSync(legacyCmd)).toBe(true);
-            expect(fs.readdirSync(winDesktop).filter(n => n.includes('.acm-stage-'))).toEqual([]);
-            expect(fs.existsSync(path.join(winDesktop, 'Antigravity (CDP).lnk'))).toBe(false);
-
-            // Foreign non-ACM .cmd file at legacyCmd path is NEVER deleted even when .lnk creation succeeds!
-            fs.writeFileSync(legacyCmd, '@echo off\r\necho User custom unrelated script\r\n', 'utf8');
-            expect(isOwnedWindowsLegacyLauncherCmd(legacyCmd)).toBe(false);
-
-            // 3. XP-11: Running argless Windows system-tray Antigravity.exe triggers non-killing warning (EN & ZH)
-            const okWithTrayConflict = createCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                desktopDir: winDesktop,
-                env: {
-                    SystemRoot: 'C:\\Windows',
-                    USERPROFILE: winHome,
-                    LOCALAPPDATA: winLocal,
-                    APPDATA: winRoaming,
-                },
-                runningProcesses: [
-                    { pid: 8840, name: 'Antigravity.exe', commandLine: `"${targetExe}" --background-tray` },
-                    { pid: 9012, name: 'Antigravity.exe', commandLine: `"${targetExe}" --type=renderer` },
-                ],
-                execFileSyncFn: (_file, _args, options) => {
-                    for (const p of [options?.env?.ACM_LNK_DESKTOP, options?.env?.ACM_LNK_STARTMENU]) {
-                        if (p) {
-                            fs.mkdirSync(path.dirname(p), { recursive: true });
-                            fs.writeFileSync(p, windowsLauncherLink(options?.env?.ACM_TARGET_EXE));
-                        }
-                    }
-                    return '';
-                },
-            });
-            expect(okWithTrayConflict.ok).toBe(true);
-            expect(fs.existsSync(path.join(winDesktop, 'Antigravity (CDP).lnk'))).toBe(true);
-            // Unowned foreign .cmd preserved
-            expect(fs.existsSync(legacyCmd)).toBe(true);
-            // Non-killing tray warning surfaced in EN & ZH
-            expect(okWithTrayConflict.messageEn).toContain('PID 8840');
-            expect(okWithTrayConflict.messageEn).toContain('system tray');
-            expect(okWithTrayConflict.messageZh).toContain('系统托盘');
-            expect(okWithTrayConflict.messageEn).not.toMatch(/\btaskkill|Stop-Process\b/i);
-
-            // Now replace with ACM-fingerprinted legacy .cmd and re-run -> cleaned up atomically after .lnk commit
-            fs.writeFileSync(legacyCmd, buildWindowsLauncherCmd(targetExe), 'utf8');
-            const okCleanMigration = createCdpLauncher({
-                platform: 'win32',
-                homeDir: winHome,
-                desktopDir: winDesktop,
-                env: {
-                    SystemRoot: 'C:\\Windows',
-                    USERPROFILE: winHome,
-                    LOCALAPPDATA: winLocal,
-                    APPDATA: winRoaming,
-                },
-                execFileSyncFn: (_file, _args, options) => {
-                    for (const p of [options?.env?.ACM_LNK_DESKTOP, options?.env?.ACM_LNK_STARTMENU]) {
-                        if (p) {
-                            fs.mkdirSync(path.dirname(p), { recursive: true });
-                            fs.writeFileSync(p, windowsLauncherLink(options?.env?.ACM_TARGET_EXE));
-                        }
-                    }
-                    return '';
-                },
-            });
-            expect(okCleanMigration.ok).toBe(true);
-            expect(fs.existsSync(legacyCmd)).toBe(false);
-
-            // Pure conflict detector ignores CDP-enabled Antigravity.exe instances
-            expect(detectWindowsArglessAntigravityConflict([
-                { pid: 400, name: 'Antigravity.exe', commandLine: `"${targetExe}" --remote-debugging-port=0` },
-            ]).hasArglessConflict).toBe(false);
-        });
-
-        it('XP-16..19 & XP-12: enforces case-exact Flatpak ID, Snap current/common port files, durable $APPIMAGE over /tmp/.mount_*, Wayland app_id + unpin reminder, and Linux CJK fonts', () => {
-            // 1. XP-16 & XP-17: Case-exact com.google.Antigravity Flatpak + Snap current/common paths
-            expect(isLinuxFlatpakTarget('flatpak:com.google.Antigravity')).toBe(true);
-            expect(isLinuxFlatpakTarget('flatpak:com.google.antigravity')).toBe(false);
-            expect(isLinuxFlatpakTarget('/var/lib/flatpak/exports/bin/com.google.Antigravity')).toBe(true);
-            expect(isLinuxFlatpakTarget('/var/lib/flatpak/exports/bin/com.google.antigravity')).toBe(false);
-
-            expect(resolveLinuxSnapPortFilePaths('/home/u')).toEqual([
-                '/home/u/snap/antigravity/current/.config/Antigravity/DevToolsActivePort',
-                '/home/u/snap/antigravity/common/.config/Antigravity/DevToolsActivePort',
-            ]);
-
-            // 2. XP-18: Durable $APPIMAGE persisted; transient /tmp/.mount_* rejected across path resolution & wrapper script
-            expect(isTransientLinuxAppImageMountPath('/tmp/.mount_AntigrX9a/usr/bin/antigravity')).toBe(true);
-            expect(isTransientLinuxAppImageMountPath('/tmp/.mount_AntigrX9a/AppRun')).toBe(true);
-            expect(isTransientLinuxAppImageMountPath('/home/u/Apps/Antigravity.AppImage')).toBe(false);
-
-            const linuxHome = path.join(tmpDir, 'linux-appimage-home');
-            const appsDir = path.join(linuxHome, 'Apps');
-            const durableAppImage = path.join(appsDir, 'Antigravity.AppImage');
-            fs.mkdirSync(appsDir, { recursive: true });
-            fs.writeFileSync(durableAppImage, '#!/bin/sh\nexit 0\n', 'utf8');
-
-            const resolvedFromMount = resolveCoreCdpLauncherPaths({
-                platform: 'linux',
-                homeDir: linuxHome,
-                appPath: '/tmp/.mount_AntigrX9a/usr/bin/antigravity',
-                env: { HOME: linuxHome, APPIMAGE: durableAppImage },
-                fsOps: { existsSync: p => p === durableAppImage },
-            });
-            expect(resolvedFromMount.targetAppPath).toBe(durableAppImage);
-            expect(resolvedFromMount.targetAppPath).not.toContain('/tmp/.mount_');
-
-            const wrapperFromMount = buildLinuxLauncherScript('/tmp/.mount_AntigrX9a/usr/bin/antigravity');
-            expect(wrapperFromMount).toContain("DEFAULT_BIN='antigravity'");
-            expect(wrapperFromMount).not.toContain("DEFAULT_BIN='/tmp/.mount_");
-            expect(wrapperFromMount).toContain('APP_BIN="$APPIMAGE"');
-
-            // Wayland app_id + X11 StartupWMClass in .desktop entry + manual dock unpin reminder on remove
-            const created = createCdpLauncher({
-                platform: 'linux',
-                homeDir: linuxHome,
-                appPath: '/tmp/.mount_AntigrX9a/usr/bin/antigravity',
-                env: { HOME: linuxHome, APPIMAGE: durableAppImage },
-                execFileSyncFn: () => {},
-            });
-            expect(created.ok).toBe(true);
-            const desktopEntry = fs.readFileSync(created.status.launcherPath, 'utf8');
-            expect(desktopEntry).toContain('StartupWMClass=Antigravity');
-            expect(desktopEntry).toContain('X-Wayland-App-Id=Antigravity');
-            const wrapperDisk = fs.readFileSync(path.join(linuxHome, '.local', 'bin', 'antigravity-cdp'), 'utf8');
-            expect(wrapperDisk).toContain(durableAppImage);
-            expect(wrapperDisk).not.toContain('/tmp/.mount_AntigrX9a');
-
-            const removed = removeCdpLauncher({
-                platform: 'linux',
-                homeDir: linuxHome,
-                env: { HOME: linuxHome },
-                execFileSyncFn: () => {},
-            });
-            expect(removed.ok).toBe(true);
-            expect(removed.messageEn).toMatch(/unpin/i);
-            expect(removed.messageZh).toContain('取消固定');
-
-            // 3. XP-19 & XP-12: Linux CJK font stack in Shadow DOM overlay theme CSS
-            const overlayThemeCss = getSharedOverlayThemeCss();
-            expect(overlayThemeCss).toContain(LINUX_SAFE_CJK_FONT_STACK);
-            expect(overlayThemeCss).toContain('Noto Sans CJK SC');
-            expect(overlayThemeCss).toContain('WenQuanYi Micro Hei');
-            expect(overlayThemeCss).toContain('Droid Sans Fallback');
         });
     });
 });

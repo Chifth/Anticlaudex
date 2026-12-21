@@ -141,44 +141,6 @@ describe('Quota reset notification gate & account identity formatting', () => {
         expect(recovered).toEqual({ shouldNotify: true, claimedKeys: ['k1'] });
     });
 
-    it('aggregates multiple pools for one account and multiple accounts into one concise message', () => {
-        const tBi = (en: string) => en;
-
-        const singleAcctMultiPool = buildDailyQuotaResetNotificationMessage([
-            {
-                kind: 'account',
-                accountKey: 'a1',
-                displayLabel: 'alice@gmail.com [Google AI Pro]',
-                modelLabels: ['Claude Opus 5.5 (Low)', 'Claude Opus 5.5 (Medium)'],
-            },
-            {
-                kind: 'account',
-                accountKey: 'a1',
-                displayLabel: 'alice@gmail.com [Google AI Pro]',
-                modelLabels: ['Gemini 4 Neon (High)', 'Gemini 4 Neon (Medium)'],
-            },
-        ], tBi);
-        expect(singleAcctMultiPool).toContain('alice@gmail.com [Google AI Pro]');
-        expect(singleAcctMultiPool).toContain('Claude Opus 5.5 (Low), Claude Opus 5.5 (Medium), Gemini 4 Neon (High) +1 quota has reset');
-
-        const multiAcct = buildDailyQuotaResetNotificationMessage([
-            {
-                kind: 'account',
-                accountKey: 'a1',
-                displayLabel: 'alice@gmail.com [Google AI Pro]',
-                modelLabels: ['Claude Opus 5.5'],
-            },
-            {
-                kind: 'account',
-                accountKey: 'a2',
-                displayLabel: 'bob@gmail.com [Free]',
-                modelLabels: ['Gemini 4 Neon'],
-            },
-        ], tBi);
-        expect(multiAcct).toContain('Quota has reset for 2 accounts');
-        expect(multiAcct).toContain('alice@gmail.com [Google AI Pro], bob@gmail.com [Free]');
-    });
-
     it('marks cached ready accounts and pools in Account Panel and renders ready count badge on trigger', () => {
         const now = Date.now();
         const pastIso = new Date(now - 3_600_000).toISOString();

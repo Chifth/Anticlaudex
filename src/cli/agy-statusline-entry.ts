@@ -73,7 +73,7 @@ export interface AgyStatusLineCurrentUsage {
 
 export type CliQuotaMode = 'left' | 'used';
 export type CliQuotaModeInput = 'left' | 'used' | 'remaining';
-export type CliStatusLineLang = 'en' | 'zh';
+export type CliStatusLineLang = 'en';
 
 export interface AgyStatusLineContextWindow {
     total_input_tokens?: number | null;
@@ -118,7 +118,7 @@ export interface AgyStatusLinePayload {
     privacy_masked?: boolean;
     show_cache?: boolean;
     quota_mode?: CliQuotaModeInput | string | null;
-    lang?: CliStatusLineLang | 'zh-CN' | string | null;
+    lang?: CliStatusLineLang | string | null;
     currency?: CurrencyCode | string | null;
     basis?: ContextDisplayBasis | string | null;
     show_quota_value?: boolean;
@@ -199,7 +199,7 @@ export interface StatusLineFormatOptions {
     showQuotaValue?: boolean;
     showCache?: boolean;
     quotaMode?: CliQuotaModeInput;
-    lang?: CliStatusLineLang | 'zh-CN' | string;
+    lang?: CliStatusLineLang | string;
     truncatedInput?: boolean;
 }
 
@@ -442,9 +442,6 @@ function parseQuotaModeInput(raw: unknown): CliQuotaMode | null {
 function parseCliLangInput(raw: unknown): CliStatusLineLang | null {
     if (typeof raw !== 'string') { return null; }
     const norm = raw.trim().toLowerCase();
-    if (norm === 'zh' || norm === 'zh-cn' || norm === 'zh_cn' || /^zh[-_]/.test(norm)) {
-        return 'zh';
-    }
     if (norm === 'en' || norm === 'en-us' || norm === 'en_us' || /^en[-_]/.test(norm)) {
         return 'en';
     }
@@ -1160,11 +1157,7 @@ export function formatStatusLine(
     const effectiveBasis: ContextDisplayBasis = options.basis ?? stdinBasis ?? 'compaction';
     const obs = buildStatusLineObservation(payload, { basis: effectiveBasis });
 
-    const explicitLang = parseCliLangInput(options.lang);
-    const stdinLang = parseCliLangInput(payload?.lang);
-    const lang: CliStatusLineLang = explicitLang ?? stdinLang ?? 'en';
-    const isZh = lang === 'zh';
-    const maskedToken = isZh ? '[已打码]' : '[Masked]';
+    const maskedToken = '[Masked]';
 
     const explicitQuotaMode = parseQuotaModeInput(options.quotaMode);
     const stdinQuotaMode = parseQuotaModeInput(payload?.quota_mode);
@@ -1252,11 +1245,9 @@ export function formatStatusLine(
         const displayPct = quotaMode === 'used'
             ? (quotaSnap.fraction !== null ? Math.round((1 - quotaSnap.fraction) * 100) : Math.max(0, 100 - remPct))
             : remPct;
-        const pctCore = isZh
-            ? (quotaMode === 'used' ? `已用 ${displayPct}%` : `剩 ${displayPct}%`)
-            : (quotaMode === 'used'
-                ? `${displayPct}% used`
-                : (hasExplicitQuotaMode ? `${displayPct}% left` : `${displayPct}%`));
+        const pctCore = quotaMode === 'used'
+            ? `${displayPct}% used`
+            : (hasExplicitQuotaMode ? `${displayPct}% left` : `${displayPct}%`);
         if (quotaValStr && quotaCapStr) {
             quotaVariants.push(`Q ${pctCore} (${quotaValStr}/${quotaCapStr})`);
             quotaVariants.push(`Q ${pctCore} · ${quotaValStr}`);
@@ -1272,9 +1263,7 @@ export function formatStatusLine(
         quotaSegmentIdx = segments.length;
         segments.push(paint(quotaVariants[0], quotaColor, color));
     } else if (quotaValStr || quotaCapStr) {
-        const dirWord = isZh
-            ? (quotaMode === 'used' ? '已用 ' : '剩 ')
-            : (quotaMode === 'used' ? 'used ' : (hasExplicitQuotaMode ? 'left ' : ''));
+        const dirWord = quotaMode === 'used' ? 'used ' : (hasExplicitQuotaMode ? 'left ' : '');
         if (quotaValStr && quotaCapStr) {
             quotaVariants.push(`Q ${dirWord}${quotaValStr}/${quotaCapStr}`);
             quotaVariants.push(`Q ${dirWord}${quotaValStr}`);
@@ -1290,9 +1279,7 @@ export function formatStatusLine(
     if (showCache) {
         const cachePct = extractCliCacheHitPct(payload);
         const cacheText = cachePct !== null ? formatCliCachePctText(cachePct) : UNAVAILABLE_MARKER;
-        const cacheLabel = isZh
-            ? `缓存 ${cacheText}`
-            : (cachePct !== null ? `${cacheText} cache` : `cache ${UNAVAILABLE_MARKER}`);
+        const cacheLabel = cachePct !== null ? `${cacheText} cache` : `cache ${UNAVAILABLE_MARKER}`;
         const cacheColor = cachePct === null
             ? ANSI_DIM
             : (cachePct >= 70 ? ANSI_GREEN : (cachePct >= 10 ? ANSI_CYAN : ANSI_YELLOW));
@@ -1370,7 +1357,7 @@ function formatHelpText(): string {
         'Usage:',
         '  agy-statusline.mjs [--currency <USD|CNY|EUR|JPY|GBP|KRW|HKD|TWD|CAD|AUD>] [--fx-rate <n>]',
         '                     [--basis <compaction|native>] [--quota-mode <left|used>] [--show-cache | --no-show-cache]',
-        '                     [--lang <en|zh>] [--show-quota-value | --no-show-quota-value] [--no-color | --color]',
+        '                     [--lang en] [--show-quota-value | --no-show-quota-value] [--no-color | --color]',
         '                     [--show-title] [--privacy-mask] [--max-width <cols>] [--timeout-ms <ms>] [--version] [--help]',
         '',
         'Reads official `agy` CLI statusLine JSON from stdin (64 KB cap, 1500 ms timeout) and',

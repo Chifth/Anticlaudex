@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory, t } from '../src/i18n-core';
+import { getLanguage, t } from '../src/i18n-core';
 import { buildQuotaCapUiSummary } from '../src/monitor-overview';
 import type { QuotaWindowSummary, UserQuotaSummary } from '../src/models';
 import { buildAccountStatusPanel, type AccountSnapshot } from '../src/webview-account-popover';
@@ -8,7 +8,6 @@ import type { WeeklyQuotaRunwayEstimate } from '../src/quota-runway';
 import { buildModelQuotaGrid, resolveQuotaUsedBarVisual } from '../src/webview-profile-tab';
 
 const originalLanguage = getLanguage();
-afterEach(() => setLanguageInMemory(originalLanguage));
 const nowMs = Date.UTC(2030, 1, 10);
 function windows(short: number | null, week: number | null): UserQuotaSummary {
     const win = (window: string, remainingFraction: number | null, hours: number): QuotaWindowSummary => {
@@ -21,7 +20,6 @@ function windows(short: number | null, week: number | null): UserQuotaSummary {
 
 describe('Quota reading and estimate disclosure', () => {
     it.each(['remaining', 'used'] as const)('keeps both windows, labels, scale and clock in sync in %s mode', mode => {
-        setLanguageInMemory('en');
         const html = buildModelQuotaGrid([], { nowMs, quotaDirectionMode: mode, quotaSummary: windows(1, 0.37) });
         const left = mode === 'remaining';
         expect(html).toContain('data-quota-effective-window="7d"');
@@ -36,7 +34,6 @@ describe('Quota reading and estimate disclosure', () => {
     });
 
     it('distinguishes missing, invalid, exhausted and tiny positive values', () => {
-        setLanguageInMemory('en');
         const summary = windows(0, null);
         delete summary.groups[0].weekly;
         const html = buildModelQuotaGrid([], { quotaSummary: summary, nowMs });
@@ -80,7 +77,6 @@ describe('Quota reading and estimate disclosure', () => {
     });
 
     it('offers independent disclosures and keeps weekly history even with twelve later short periods', () => {
-        setLanguageInMemory('zh');
         const quotaSummary = windows(0.62, 0.53);
         const cap = buildQuotaCapUiSummary(null, { quotaSummary });
         const pool = cap.pools.gemini;
@@ -95,17 +91,15 @@ describe('Quota reading and estimate disclosure', () => {
             ...cycle, settledAtMs: i + 2, dominantModelLabel: 'short',
         }));
         const html = buildModelQuotaGrid([], { quotaSummary, quotaCapSummary: cap });
-        expect(html).toContain('查看 Gemini 历史');
+        expect(html).toContain('View Gemini history');
         expect(html).toContain('Gemini · ' + t('quota.cycleHistoryTitle'));
-        expect(html).toContain('实测的是配额变动');
-        expect(html).toContain('保存为参考值');
+        expect(html).toContain('Save as reference');
         expect(html).toMatch(/<details id="quota-models-gemini">[\s\S]*?<\/details>\s*<details class="model-quota-details quota-cycle-history-details"/);
         expect(html.match(/data-cycle-window=/g)).toHaveLength(13);
-        expect(html).toContain('data-label="主力模型">&lt;weekly&gt;');
+        expect(html).toContain('&lt;weekly&gt;');
     });
 
     it('does not report exhaustion when a weekly forecast lacks a reset time', () => {
-        setLanguageInMemory('en');
         const forecast: WeeklyQuotaRunwayEstimate = {
             account: 'acct', pool: 'gemini', window: '7d', resetEpoch: 0, status: 'reset_time_unknown',
             burnRatePctPerActiveHour: 2, avgActiveHoursPerDay: 2, projectedDailyBurnPct: 4,
@@ -120,16 +114,15 @@ describe('Quota reading and estimate disclosure', () => {
     });
 
     it('keeps the local command in help and technical copy, and preserves unverified status', () => {
-        setLanguageInMemory('zh');
         const agyUsageCliStatus = { lastStatus: 'ok', accountVerified: true };
         const plain = buildModelQuotaGrid([], { agyUsageCliStatus, copyRegister: 'plain' });
-        expect(plain).toContain('>核对最新配额</span>');
-        expect(plain).toContain('>已核对</span>');
-        expect(plain).toMatch(/id="q-check-help"[\s\S]*?agy usage --json[\s\S]*?不重置配额/);
+        expect(plain).toContain('>Check latest quota</span>');
+        expect(plain).toContain('>Quota checked</span>');
+        expect(plain).toMatch(/id="q-check-help"[\s\S]*?agy usage --json/);
         const technical = buildModelQuotaGrid([], { agyUsageCliStatus, copyRegister: 'technical' });
         expect(technical).toMatch(/<span>[^<]*agy usage[^<]*<\/span>/);
         const unverified = buildModelQuotaGrid([], { agyUsageCliStatus: { ...agyUsageCliStatus, accountVerified: false } });
         expect(unverified).toContain(t('quota.agyUsage.unverifiedAccount'));
-        expect(unverified).not.toContain('>已核对</span>');
+        expect(unverified).not.toContain('>Quota checked</span>');
     });
 });

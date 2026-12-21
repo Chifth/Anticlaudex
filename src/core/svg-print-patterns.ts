@@ -235,14 +235,11 @@ export interface PartitionVisualMeta {
     readonly colorVar: string;
     readonly colorSlot: PatternTokenSlot;
     readonly mineralNameEn: string;
-    readonly mineralNameZh: string;
     readonly patternId: AcmPatternId;
     readonly dashArray: string;
     readonly markerGlyph: string;
     readonly defaultProvenance: 'reconciled_estimate' | 'exact';
-    readonly plainZh: string;
     readonly plainEn: string;
-    readonly techZh: string;
     readonly techEn: string;
 }
 
@@ -264,14 +261,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c1)',
         colorSlot: 'c1',
         mineralNameEn: 'Fog Steel',
-        mineralNameZh: '雾钢蓝',
         patternId: 'acm-pat-solid',
         dashArray: 'none',
         markerGlyph: '●',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '对话历史',
         plainEn: 'Conversation',
-        techZh: '对话轮次 (Chat Turns)',
         techEn: 'Chat Turns',
     },
     skills: {
@@ -280,14 +274,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c2)',
         colorSlot: 'c2',
         mineralNameEn: 'Pine Sage',
-        mineralNameZh: '松针绿',
         patternId: 'acm-pat-sage',
         dashArray: '6 3',
         markerGlyph: '■',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '技能摘要目录',
         plainEn: 'Skill Catalog',
-        techZh: '技能摘要目录 (SKILL.md Frontmatter)',
         techEn: 'Skill Catalog (Frontmatter)',
     },
     rules: {
@@ -296,14 +287,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c3)',
         colorSlot: 'c3',
         mineralNameEn: 'Warm Sand',
-        mineralNameZh: '暖沙赭',
         patternId: 'acm-pat-hatch45',
         dashArray: '2 2',
         markerGlyph: '▲',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '项目与全局规则',
         plainEn: 'Rules (GEMINI/AGENTS)',
-        techZh: '规则指令 (GEMINI.md / AGENTS.md)',
         techEn: 'Rules (GEMINI.md / AGENTS.md)',
     },
     tool_results: {
@@ -312,14 +300,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c4)',
         colorSlot: 'c4',
         mineralNameEn: 'Dusty Terracotta',
-        mineralNameZh: '尘陶红',
         patternId: 'acm-pat-bayer',
         dashArray: '8 3 2 3',
         markerGlyph: '◆',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '工具返回结果',
         plainEn: 'Tool Outputs',
-        techZh: '工具返回载荷 (Tool Results)',
         techEn: 'Tool Result Payloads',
     },
     tool_calls: {
@@ -328,14 +313,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c5)',
         colorSlot: 'c5',
         mineralNameEn: 'Slate Teal',
-        mineralNameZh: '岩青蓝',
         patternId: 'acm-pat-cross',
         dashArray: '12 3',
         markerGlyph: '▼',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '工具调用与参数',
         plainEn: 'Tool Calls & Args',
-        techZh: '工具调用请求 (Tool Calls & Args)',
         techEn: 'Tool Calls & Arguments',
     },
     system: {
@@ -344,14 +326,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c6)',
         colorSlot: 'c6',
         mineralNameEn: 'Stone Gray',
-        mineralNameZh: '砾石灰',
         patternId: 'acm-pat-wash',
         dashArray: '4 4',
         markerGlyph: '✚',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '系统与工具底座',
         plainEn: 'System & Tool Schemas',
-        techZh: '系统底座与 MCP 工具定义 (System + MCP Schemas)',
         techEn: 'System Base & MCP Tool Schemas',
     },
     thinking: {
@@ -360,14 +339,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--c7)',
         colorSlot: 'c7',
         mineralNameEn: 'Cool Ash',
-        mineralNameZh: '浅雾灰',
         patternId: 'acm-pat-dots',
         dashArray: '1 3',
         markerGlyph: '★',
         defaultProvenance: 'reconciled_estimate',
-        plainZh: '思考推理留存',
         plainEn: 'Retained Thinking',
-        techZh: '留存思考块 (Retained Thinking)',
         techEn: 'Retained Thinking Blocks',
     },
     free: {
@@ -376,14 +352,11 @@ export const PARTITION_VISUAL_META: Readonly<Record<ContextPartitionVisualKey, P
         colorVar: 'var(--ed-control-border)',
         colorSlot: 'controlBorder',
         mineralNameEn: 'Free Hatch',
-        mineralNameZh: '空闲斜纹',
         patternId: 'acm-pat-free',
         dashArray: '3 3',
         markerGlyph: '◌',
         defaultProvenance: 'exact',
-        plainZh: '剩余可用空间',
         plainEn: 'Free Space',
-        techZh: '剩余窗口余量 (Free Headroom)',
         techEn: 'Free Window Headroom',
     },
 };

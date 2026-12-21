@@ -1,8 +1,8 @@
 {
   "name": "anticlaudex",
   "displayName": "Anticlaudex",
-  "description": "Antigravity, Claude Code and Codex usage monitor.",
-  "version": "2.0.0",
+  "description": "Antigravity, Claude Code and Codex usage monitor with a cross-AI plans orchestrator.",
+  "version": "2.0.1",
   "publisher": "chifty",
   "license": "MIT",
   "icon": "assets/icon.png",
@@ -28,7 +28,10 @@
     "claude",
     "ai",
     "swarm",
-    "sidecar"
+    "sidecar",
+    "claude-code",
+    "codex",
+    "orchestrator"
   ],
   "engines": {
     "vscode": "^1.85.0",
@@ -50,19 +53,15 @@
     "commands": [
       {
         "command": "anticlaudex.showDetails",
-        "title": "Show Context Window Details / 显示上下文窗口详情"
+        "title": "Show Context Window Details"
       },
       {
         "command": "anticlaudex.refresh",
-        "title": "Refresh Context Window Monitor / 刷新上下文窗口监控"
-      },
-      {
-        "command": "anticlaudex.switchLanguage",
-        "title": "Switch Display Language / 切换显示语言"
+        "title": "Refresh Context Window Monitor"
       },
       {
         "command": "anticlaudex.showActivityPanel",
-        "title": "Show Model Activity / 显示模型活动"
+        "title": "Show Model Activity"
       },
       {
         "command": "anticlaudex.configureProviders",
@@ -87,6 +86,10 @@
       {
         "command": "anticlaudex.transferContext",
         "title": "Anticlaudex: Transfer Chat Context to Another AI"
+      },
+      {
+        "command": "anticlaudex.openPlans",
+        "title": "Anticlaudex: Open Cross-AI Plans & Sessions Orchestrator"
       }
     ],
     "keybindings": [
@@ -109,74 +112,74 @@
         "anticlaudex.pollingInterval": {
           "type": "number",
           "default": 5,
-          "description": "Polling interval in seconds / 轮询间隔（秒）"
+          "description": "Polling interval in seconds"
         },
         "anticlaudex.statusBar.showContext": {
           "type": "boolean",
           "default": true,
-          "description": "Show used and total context tokens in the status bar / 在状态栏显示上下文用量与上限"
+          "description": "Show used and total context tokens in the status bar"
         },
         "anticlaudex.statusBar.showQuota": {
           "type": "boolean",
           "default": true,
-          "description": "Show the current model's remaining quota percentage in the status bar / 在状态栏显示当前模型的剩余配额百分比"
+          "description": "Show the current model's remaining quota percentage in the status bar"
         },
         "anticlaudex.statusBar.showQuotaValue": {
           "type": "boolean",
           "scope": "resource",
           "default": false,
-          "description": "Show compact estimated remaining or used quota value alongside quota percentage in the IDE status bar / 在 IDE 状态栏的配额百分比旁显示精简估算剩余或已用等效配额金额"
+          "description": "Show compact estimated remaining or used quota value alongside quota percentage in the IDE status bar"
         },
         "anticlaudex.showQuotaValue": {
           "type": "boolean",
           "default": false,
-          "description": "Show compact estimated quota value on ambient HUD chips and CDP top-bar quota pill / 在原生精简 HUD 状态条与桌面悬浮层顶栏配额胶囊上显示精简估算等效配额金额"
+          "description": "Show compact estimated quota value on ambient HUD chips and CDP top-bar quota pill"
         },
         "anticlaudex.statusBar.showResetCountdown": {
           "type": "boolean",
           "default": true,
-          "description": "Show the current model's quota reset countdown in the status bar / 在状态栏显示当前模型的配额重置倒计时"
+          "description": "Show the current model's quota reset countdown in the status bar"
         },
         "anticlaudex.quotaNotificationThreshold": {
           "type": "number",
           "default": 20,
           "minimum": 0,
           "maximum": 99,
-          "description": "Show a warning notification when any model's remaining quota drops below this percentage (0 to disable) / 当模型剩余额度低于此百分比时弹出警告通知（设为 0 可禁用）"
+          "description": "Show a warning notification when any model's remaining quota drops below this percentage (0 to disable)"
         },
         "anticlaudex.activity.maxRecentSteps": {
           "type": "number",
           "default": 100,
           "minimum": 10,
           "maximum": 500,
-          "description": "Maximum number of recent activity steps to keep in the timeline / 活动时间线最多保留的操作条数"
+          "description": "Maximum number of recent activity steps to keep in the timeline"
         },
         "anticlaudex.activity.maxArchives": {
           "type": "number",
           "default": 20,
           "minimum": 1,
           "maximum": 100,
-          "description": "Maximum number of activity archives to keep / 活动归档最多保留份数"
+          "description": "Maximum number of activity archives to keep"
         },
         "anticlaudex.statusBar.showAiCredits": {
           "type": "boolean",
           "default": true,
-          "description": "Show the AI credits balance in the status bar / 在状态栏显示 AI 积分余额"
+          "description": "Show the AI credits balance in the status bar"
         },
         "anticlaudex.statusBar.showSpeed": {
           "type": "boolean",
           "default": false,
-          "description": "Show latest or average model generation speed (tok/s) in the status bar / 在状态栏显示模型生成速度（tok/s）"
+          "description": "Show latest or average model generation speed (tok/s) in the status bar"
         },
         "anticlaudex.statusBar.showCacheHit": {
           "type": "boolean",
           "default": false,
-          "description": "Show token-weighted prompt cache hit rate (%) in the status bar / 在状态栏显示按 token 加权的提示词缓存命中率（%）"
+          "description": "Show token-weighted prompt cache hit rate (%) in the status bar"
         },
         "anticlaudex.statusBar.showSessionCost": {
           "type": "boolean",
           "default": false,
-          "description": "Show estimated session cost in the status bar / 在状态栏显示当前会话估算费用"
+          "description": "Show estimated session cost in the status bar"
         },
         "anticlaudex.statusBar.showCacheSize": {
           "type": "boolean",
@@ -196,12 +199,12 @@
             "full"
           ],
           "default": "auto",
-          "description": "Set the amount of detail in the status bar hover. Auto adapts to zoom, quota pool count, and language. Compact condenses the summary. Full shows all quota pools and available reset timestamps. / 设置状态栏悬停摘要的详细程度。自动根据缩放、配额池数量和语言调整，精简缩短摘要，完整显示所有配额池和可用的重置时间。"
+          "description": "Set the amount of detail in the status bar hover. Auto adapts to zoom, quota pool count, and language. Compact condenses the summary. Full shows all quota pools and available reset timestamps."
         },
         "anticlaudex.showModelInternalId": {
           "type": "boolean",
           "default": false,
-          "description": "Show internal model ID suffix (e.g. M16, M26) next to model display names. Useful for diagnosing platform-level model changes. / 在模型名后显示内部 ID 后缀（如 M16、M26），用于诊断平台级模型变更。"
+          "description": "Show internal model ID suffix (e.g. M16, M26) next to model display names. Useful for diagnosing platform-level model changes."
         },
         "anticlaudex.orchestratorPricingMode": {
           "type": "string",
@@ -210,7 +213,7 @@
             "strict"
           ],
           "default": "mapped",
-          "description": "Pricing strategy for Antigravity Orchestrator models: 'mapped' uses the verified Gemini 4 base model API rate; 'strict' leaves unpriced unless a custom override is set. / 编排模型计费模式：mapped 按已验证的基础 Gemini 4 官方费率映射，strict 仅在配置自定义价格时计费。"
+          "description": "Pricing strategy for Antigravity Orchestrator models: 'mapped' uses the verified Gemini 4 base model API rate; 'strict' leaves unpriced unless a custom override is set."
         },
         "anticlaudex.displayCurrency": {
           "type": "string",
@@ -227,7 +230,7 @@
             "AUD"
           ],
           "default": "USD",
-          "description": "Display currency for cost estimates and calendar summaries / 费用估算与日历统计的显示币种"
+          "description": "Display currency for cost estimates and calendar summaries"
         },
         "anticlaudex.customFxRate": {
           "type": [
@@ -236,7 +239,7 @@
           ],
           "default": null,
           "minimum": 0.0001,
-          "description": "Optional custom exchange rate per 1 USD (null uses built-in reference rate) / 可选自定义汇率（1 USD 对应目标币种，留空使用内置参考汇率）"
+          "description": "Optional custom exchange rate per 1 USD (null uses built-in reference rate)"
         },
         "anticlaudex.subscriptionPlan": {
           "type": "string",
@@ -248,7 +251,7 @@
             "custom"
           ],
           "default": "none",
-          "description": "Subscription plan preset for Calendar Plan ROI comparison / 用于日历套餐回本对比的订阅方案预设"
+          "description": "Subscription plan preset for Calendar Plan ROI comparison"
         },
         "anticlaudex.subscriptionMonthlyFee": {
           "type": [
@@ -257,7 +260,7 @@
           ],
           "default": null,
           "minimum": 0,
-          "description": "Monthly subscription fee amount for Plan ROI calculation / 用于回本计算的月订阅费用金额"
+          "description": "Monthly subscription fee amount for Plan ROI calculation"
         },
         "anticlaudex.subscriptionCurrency": {
           "type": "string",
@@ -274,34 +277,34 @@
             "AUD"
           ],
           "default": "USD",
-          "description": "Currency of the monthly subscription fee / 月订阅费用所使用的币种"
+          "description": "Currency of the monthly subscription fee"
         },
         "anticlaudex.calendarRetentionDays": {
           "type": "number",
           "default": 400,
           "minimum": 30,
           "maximum": 3650,
-          "description": "Maximum number of days retained in Calendar usage history (30–3650) / 日历用量历史最长保留天数（30–3650）"
+          "description": "Maximum number of days retained in Calendar usage history (30–3650)"
         },
         "anticlaudex.autoCheckUpdates": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically check GitHub Releases for updates in the background (throttled every 6 hours) / 后台自动检查 GitHub Releases 更新（每 6 小时最多一次）"
+          "description": "Automatically check GitHub Releases for updates in the background (throttled every 6 hours)"
         },
         "anticlaudex.showNativeHudBar": {
           "type": "boolean",
           "default": false,
-          "description": "Show the compact Native Ambient HUD bar at the top of the monitor panel / 在监控面板顶部显示原生精简 HUD 状态条"
+          "description": "Show the compact Native Ambient HUD bar at the top of the monitor panel"
         },
         "anticlaudex.nativeHudAutoHideOnOverview": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically hide the Native Ambient HUD bar while viewing the Overview tab / 在概览页自动隐藏原生精简 HUD 状态条"
+          "description": "Automatically hide the Native Ambient HUD bar while viewing the Overview tab"
         },
         "anticlaudex.showPanelHoverTooltips": {
           "type": "boolean",
           "default": true,
-          "description": "Show floating rich tooltips on mouse hover inside the monitor panel. When disabled, click a help icon or badge or press Enter/Space to see details. / 在监控面板中鼠标悬停指标与徽章时自动显示浮动详情卡片。取消勾选可减少窄栏悬停干扰，仍可点击或按 Enter/Space 查看 ? 帮助图标与可固定徽章详情。"
+          "description": "Show floating rich tooltips on mouse hover inside the monitor panel. When disabled, click a help icon or badge or press Enter/Space to see details."
         },
         "anticlaudex.themeMode": {
           "type": "string",
@@ -313,7 +316,7 @@
             "ink"
           ],
           "default": "light",
-          "description": "The panel starts in Light. Auto follows the host. High contrast always takes priority. / 面板默认浅色。自动模式跟随宿主，高对比度始终优先。"
+          "description": "The panel starts in Light. Auto follows the host. High contrast always takes priority."
         },
         "anticlaudex.autoThemePair": {
           "type": "string",
@@ -322,12 +325,12 @@
             "paper-ink"
           ],
           "default": "light-dark",
-          "description": "Light and dark themes used in Auto mode. / 自动模式下使用的浅色与深色主题组合。"
+          "description": "Light and dark themes used in Auto mode."
         },
         "anticlaudex.a11yPatternOverlay": {
           "type": "boolean",
           "default": false,
-          "description": "Add patterns to charts so categories can be distinguished without relying on color. / 为图表添加纹理，方便通过图案区分类别。"
+          "description": "Add patterns to charts so categories can be distinguished without relying on color."
         },
         "anticlaudex.copyRegister": {
           "type": "string",
@@ -336,18 +339,7 @@
             "technical"
           ],
           "default": "plain",
-          "description": "Use plain language or technical terms for metrics and explanations. / 指标和说明使用通俗表达或专业术语。"
-        },
-        "anticlaudex.languagePreference": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "en",
-            "zh",
-            "both"
-          ],
-          "default": "auto",
-          "description": "Preferred UI display language ('auto' follows IDE/system locale; explicit 'both' is preserved) / 界面显示语言偏好（auto 跟随系统语言，保留显式双语）"
+          "description": "Use plain language or technical terms for metrics and explanations."
         },
         "anticlaudex.contextPctBasis": {
           "type": "string",
@@ -356,7 +348,7 @@
             "native"
           ],
           "default": "compaction",
-          "description": "Denominator basis for primary context percentage ('compaction' checkpointer limit or 'native' model window) / 主上下文百分比基准（自动压缩上限或原生窗口上限）"
+          "description": "Denominator basis for primary context percentage ('compaction' checkpointer limit or 'native' model window)"
         },
         "anticlaudex.speedMetricMode": {
           "type": "string",
@@ -365,7 +357,7 @@
             "e2e"
           ],
           "default": "decode",
-          "description": "Model-call throughput metric ('decode' streaming speed or 'e2e' model-call output/(TTFT+streaming)) / 模型调用速度口径（解码流速度或模型调用级端到端速度）"
+          "description": "Model-call throughput metric ('decode' streaming speed or 'e2e' model-call output/(TTFT+streaming))"
         },
         "anticlaudex.quotaWindowMode": {
           "type": "string",
@@ -375,7 +367,7 @@
             "tightest"
           ],
           "default": "5h",
-          "description": "Primary quota horizon window displayed alongside quota percentages ('5h', '7d', or 'tightest') / 配额百分比主显示窗口（5 小时 / 每周 / 按剩余较少的窗口）"
+          "description": "Primary quota horizon window displayed alongside quota percentages ('5h', '7d', or 'tightest')"
         },
         "anticlaudex.quotaDirectionMode": {
           "type": "string",
@@ -384,7 +376,7 @@
             "used"
           ],
           "default": "remaining",
-          "description": "Display quota percentages as 'remaining' or 'used' / 配额百分比显示方向（剩余或已用）"
+          "description": "Display quota percentages as 'remaining' or 'used'"
         },
         "anticlaudex.cdpOverlayFontSize": {
           "type": "string",
@@ -394,12 +386,12 @@
             "large"
           ],
           "default": "normal",
-          "description": "Font size preset for optional Antigravity App CDP ambient overlays / 可选桌面悬浮层字号档位"
+          "description": "Font size preset for optional Antigravity App CDP ambient overlays"
         },
         "anticlaudex.cdpOverlayHighContrast": {
           "type": "boolean",
           "default": false,
-          "description": "Enable high-contrast palette for optional Antigravity App CDP ambient overlays / 为可选桌面悬浮层启用高对比度配色"
+          "description": "Enable high-contrast palette for optional Antigravity App CDP ambient overlays"
         },
         "anticlaudex.customFxCurrency": {
           "type": [
@@ -420,7 +412,7 @@
             null
           ],
           "default": null,
-          "description": "Display currency bound to customFxRate (cleared when switching currency) / 与自定义汇率绑定的目标币种（切换币种时自动解绑）"
+          "description": "Display currency bound to customFxRate (cleared when switching currency)"
         },
         "anticlaudex.providers.enableClaudeCode": {
           "type": "boolean",
@@ -442,11 +434,44 @@
           "default": "",
           "description": "Optional custom path to the .codex directory (defaults to ~/.codex)"
         },
+        "anticlaudex.providers.claudeUsageApi": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "**Opt-in.** Refresh Claude Code 5h/7d limits every 2 minutes by calling `https://api.anthropic.com/api/oauth/usage` with the OAuth access token Claude Code stores in `~/.claude/.credentials.json`. The token is read-only and never stored or sent elsewhere, but it also authorizes model requests (`user:inference`) on your subscription. Undocumented endpoint; not supported on macOS (Keychain). Prefer enabling it from **Settings → External Providers**, which explains the risks."
+        },
         "anticlaudex.providers.claudeCompactWindow": {
           "type": "number",
           "default": 0,
           "minimum": 0,
           "description": "Claude Code auto-compact context threshold in tokens (0 = auto-detect from Claude settings, e.g. 256000 or 512000 for 1M models)"
+        },
+        "anticlaudex.plans.dir": {
+          "type": "string",
+          "default": "",
+          "description": "Relative or workspace-contained path to roadmap and plan markdown files (defaults to .agents/plans)"
+        },
+        "anticlaudex.plans.defaultPlanner": {
+          "type": "string",
+          "enum": ["claude-code", "antigravity", "codex"],
+          "default": "claude-code",
+          "description": "Default AI provider assigned as planner for new plans"
+        },
+        "anticlaudex.plans.defaultImplementer": {
+          "type": "string",
+          "enum": ["claude-code", "antigravity", "codex"],
+          "default": "antigravity",
+          "description": "Default AI provider assigned as implementer for new plans"
+        },
+        "anticlaudex.plans.defaultReviewer": {
+          "type": "string",
+          "enum": ["claude-code", "antigravity", "codex"],
+          "default": "codex",
+          "description": "Default AI provider assigned as reviewer for new plans"
+        },
+        "anticlaudex.plans.cliRunnerEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Phase 2 opt-in headless CLI runner scaffold (disabled by default; uses official user-installed CLIs)"
         }
       }
     },
@@ -590,7 +615,7 @@
     "test:ide": "node tests/installed-ide-ui.cjs",
     "gate:tos": "node scripts/gate-tos-audit.mjs",
     "gate:ast": "node scripts/gate-ast.mjs",
-    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v2.0.0 --baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v2.0.0"
+    "package": "node scripts/package-app-plugin.mjs --package-vsix --baseImagesUrl https://raw.githubusercontent.com/Chifth/Anticlaudex/v2.0.1 --baseContentUrl https://github.com/Chifth/Anticlaudex/blob/v2.0.1"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

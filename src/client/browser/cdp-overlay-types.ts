@@ -170,7 +170,7 @@ export interface CdpOverlayCompactBaseFields extends CompactOverlayOptions {
     readonly quotaUsedPct: number | null;
     readonly quotaDir: 'remaining' | 'used';
     readonly compactionCount?: number;
-    readonly language?: 'en' | 'zh' | 'both' | string;
+    readonly language?: 'en' | string;
     readonly copyRegister?: OverlayCopyRegister;
 }
 
@@ -283,7 +283,7 @@ export interface CdpOverlayRuntimePayload {
     quotaPoolsTrimmed?: boolean;
     /** Compact selection may come from a different pool than the current session. */
     fixedQuota?: { win: QuotaWindow; rem: number };
-    language?: 'en' | 'zh' | 'both' | string;
+    language?: 'en' | string;
     copyRegister?: OverlayCopyRegister;
     theme?: 'light' | 'dark' | 'paper' | 'ink' | 'auto' | string;
     effectiveTheme?: OverlayEffectiveThemeId;

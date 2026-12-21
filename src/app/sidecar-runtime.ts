@@ -10,6 +10,9 @@
  * all interactive Sidecar UI actions.
  */
 
+import { runStorageAction } from './storage-actions';
+import { liveCosts, sessionCosts, todayCosts } from '../core/live-cost';
+import { ModelCatalogRefresh } from '../core/model-catalog-refresh';
 import { isPublishedSnapshot, publishSnapshot, withPollCount } from './snapshot-publication';
 import { execFile } from 'child_process';
 import * as crypto from 'crypto';
@@ -24,8 +27,11 @@ import type { RequestHistory } from '../core/request-history';
 import { paletteView, type PaletteView } from '../core/palette-profile';
 import { addSensitivePathVariants, maskQuotaCapOutput, maskQuotaChipOutput } from '../core/privacy-mask';
 import {
-    buildDisplayMetadata, resolveDisplayPolicy, withDisplayMetadata,
-    type DisplayMetadata, type DisplayScope,
+    buildDisplayMetadata,
+    resolveDisplayPolicy,
+    withDisplayMetadata,
+    type DisplayMetadata,
+    type DisplayScope,
 } from '../core/display-identity';
 import {
     actionSubject,
@@ -36,7 +42,8 @@ import {
     type SidecarSubject,
     type SnapshotDimensions,
 } from './sidecar-types';
-import { ActivityTracker, type ActivitySummary, type ActivityTrackerState, type StepEvent } from '../activity-tracker';
+import { ActivityTracker, type ActivitySummary, type StepEvent } from '../activity-tracker';
+import { loadActivityHistory } from '../activity/persistence';
 import type { AccountSnapshot, ResetPool } from '../webview-account-popover';
 import { quotaGroupAt } from '../webview-profile-tab';
 import { quotaHealth } from '../client/browser/cdp-overlay-types';
@@ -59,6 +66,33 @@ import {
     removeClaudeStatuslineBridge,
     setupClaudeStatuslineBridge,
 } from '../providers/claude-bridge-setup';
+import {
+    assignPlanRole,
+    buildPlanHandoffPrompt,
+    createPlanScaffold,
+    isPathInsideDir,
+    linkPlanSession,
+    nextFreePlanId,
+    normalizeOrchestratorProvider,
+    normalizePlanStatus,
+    redactRoadmapPlansForPrivacy,
+    resolvePlanFilePath,
+    resolvePlansConfig,
+    resolvePlansDir,
+    scanRoadmapPlans,
+    togglePlanCheckbox,
+    updatePlanStatus,
+    type PlanHandoffMode,
+    type PlanRole,
+    type RoadmapSnapshot,
+} from '../providers/plan-orchestrator';
+import {
+    buildCliInvocation,
+    detectAllCliTools,
+    PlanCliProbeScheduler,
+    resolveCliProfile,
+    type CliDetectionResult,
+} from '../providers/plan-cli-runner';
 import type { ClaudeBridgeInstallStatus, DashboardProviderFilter } from '../providers/types';
 import type { MultiProviderSnapshot } from '../providers/types';
 import { CascadeStatus, MAX_BACKOFF_INTERVAL_MS, MAX_DISCOVERY_BACKOFF_MS } from '../constants';
@@ -137,7 +171,10 @@ import {
 } from '../core/pricing-validation';
 import {
     DEFAULT_SWARM_POLL_BUDGET,
-    getTrajectoryPollBudgetSnapshot, withTrajectoryPollBudget, withTrajectoryRequestShare, withoutTrajectoryPollBudget,
+    getTrajectoryPollBudgetSnapshot,
+    withTrajectoryPollBudget,
+    withTrajectoryRequestShare,
+    withoutTrajectoryPollBudget,
     priceSwarmGroup,
     swarmLineageInventory,
     orderTelemetryPoll,
@@ -178,7 +215,6 @@ import {
     resolveQuotaCapPoolForCall,
 } from '../core/quota-cap-runtime';
 import {
-    calculateSettledEntryCosts,
     flushLateDaysToDailyStoreAsync,
     mergeArchivedAndLiveRecords,
     performDailyArchival as performDailyArchivalCore,
@@ -241,17 +277,8 @@ import {
 import {
     formatClockTime,
     getLanguage,
-    getRuntimeLocaleSources,
-    initI18nFromState,
-    isLanguage,
-    isLanguagePreference,
-    resolvePerViewEffectiveLanguage,
-    setLanguageInMemory,
-    setLanguagePreferenceInMemory,
     t,
-    tBi,
     type Language,
-    type LanguagePreference,
 } from '../i18n-core';
 import {
     mergeModelDNAState,
@@ -262,6 +289,7 @@ import {
 } from '../model-dna-store';
 import {
     applyModelCatalogSync,
+    clearLiveModelSyncProvenance,
     getModelSpecs,
     guessContextLimitSpec,
     resolveModelId,
@@ -298,8 +326,7 @@ import {
     parsePositivePoolResetMs,
 } from '../pool-utils';
 import {
-    calculateLedgerModelCosts,
-    costFromTokens,
+    measuredCallCost,
     findPricingForDate,
     PricingStore,
     selectPricingModel,
@@ -473,7 +500,7 @@ export interface MonitorDocumentSettings extends Partial<PanelAppearanceSettings
     autoCheckUpdates?: boolean;
     activityMaxRecentSteps?: number;
     activityMaxArchives?: number;
-    languagePreference?: LanguagePreference;
+    languagePreference?: Language;
     contextPctBasis?: ContextDisplayBasis;
     speedMetricMode?: SpeedDisplayMode;
     quotaWindowMode?: QuotaWindowMode;
@@ -549,6 +576,9 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     externalProviders?: MultiProviderSnapshot | null;
     providerFilter?: DashboardProviderFilter;
     claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
+    roadmapPlans?: RoadmapSnapshot | null;
+    planCliStatuses?: CliDetectionResult[] | null;
+    planCliRunnerEnabled?: boolean;
 }
 
 /**
@@ -809,7 +839,6 @@ const IDLE_STATUS_REFRESH_MIN_MS = 180_000;
 const MANUAL_UI_STATUS_DEBOUNCE_MS = 10_000;
 const CONSUMER_PRESENCE_LEASE_MS = 60_000;
 const LS_REVALIDATION_INTERVAL = 6;
-const MAX_CHECKPOINTER_SYNC_ATTEMPTS = 5;
 const MAX_AUX_METADATA_FAILURES = 3;
 const RESET_TIME_TURNOVER_MIN_JUMP_MS = 10 * 60 * 1000;
 const HOST_CONVERSATION_STALE_MS = 20_000;
@@ -1594,15 +1623,19 @@ export function createSidecarRuntimeProvider(
         return out.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '****@redacted');
     }
 
-    const appLocaleSources = getRuntimeLocaleSources({ hostLocale: options.hostLocale });
-    initI18nFromState(globalState, appLocaleSources);
 
     // ── Core Trackers & Stores ───────────────────────────────────────────────
     const quotaTracker = new QuotaTracker(globalState, globalState);
     quotaTracker.setEnabled(true);
 
-    const savedActivity = globalState.get<ActivityTrackerState | undefined>('activityTrackerState', undefined);
-    let activityTracker = savedActivity ? ActivityTracker.restore(savedActivity) : new ActivityTracker();
+    const { tracker: initialActivity, writer: activityWriter } = loadActivityHistory(globalState);
+    let activityTracker = initialActivity;
+    if (!activityWriter) {
+        log('[sidecar-runtime] Activity history failed verification. Activity writes are paused for this session. Back up the monitor data before recovery.');
+    }
+    function persistActivityTracker(): void {
+        void activityWriter?.save(durableState, activityTracker, log);
+    }
     let fetchingActivity: ActivityTracker | undefined;
     async function processTrackedActivity(...args: Parameters<ActivityTracker['processTrajectories']>) {
         const tracker = fetchingActivity = activityTracker;
@@ -1681,7 +1714,6 @@ export function createSidecarRuntimeProvider(
         subscriptionCurrency: normalizeCurrencyCode(initialAppSettings.subscriptionCurrency, 'USD'),
         customFxCurrency: initialAppSettings.customFxCurrency ?? null,
         subscriptionPlan: initialAppSettings.subscriptionPlan ?? 'none',
-        languagePreference: initialAppSettings.languagePreference ?? 'auto',
         contextPctBasis: initialAppSettings.contextPctBasis ?? 'compaction',
         speedMetricMode: initialAppSettings.speedMetricMode ?? 'decode',
         quotaWindowMode: initialAppSettings.quotaWindowMode ?? '5h',
@@ -1757,6 +1789,11 @@ export function createSidecarRuntimeProvider(
     let cliScanInFlight: Promise<CliDailyUsageRecord[]> | null = null;
     const providerAggregator = new ProviderAggregator();
     let lastExternalProviders: MultiProviderSnapshot | null = null;
+    let lastRoadmapPlans: RoadmapSnapshot | null = null;
+    let lastPlanCliStatuses: CliDetectionResult[] | null = null;
+    const planCliProbeScheduler = new PlanCliProbeScheduler({
+        probeAll: (overrides) => detectAllCliTools(overrides),
+    });
     let lastRunwayPersistMs = 0;
     let runwayStateDirty = false;
     let lastPersistedRunwaySig: string | null = null;
@@ -1933,8 +1970,7 @@ export function createSidecarRuntimeProvider(
     let statusPollCount = 0;
     let lsRevalidationCounter = 0;
     let lastActivityPersistTime = 0;
-    let hasSyncedCheckpointer = false;
-    let checkpointerSyncAttempts = 0;
+    const catalogRefresh = new ModelCatalogRefresh();
     let auxMetadataConsecutiveFailures = 0;
     let modelMetadataGeneration = 0;
     let userInfoVerifiedGeneration = -1;
@@ -2031,7 +2067,7 @@ export function createSidecarRuntimeProvider(
         return normalizeSubscriptionPlanId(rawPlan, monthlyFee);
     }
 
-    const updateCheckFailedMsg = () => tBi('Update check failed.', '更新检查失败。');
+    const updateCheckFailedMsg = () => 'Update check failed.';
     const formatAccountSnaps = (masked: boolean): AccountSnapshot[] => [...accountSnapshots.values()].map(s => {
         const h = getAccountHandle(s.email);
         const scrubCapMap = (src: Record<string, string>): Record<string, string> | undefined => {
@@ -2057,8 +2093,6 @@ export function createSidecarRuntimeProvider(
                         quotaDirectionMode: appSettings.quotaDirectionMode ?? 'remaining',
                         privacyMask: masked,
                         privacyMasked: masked,
-                        language: appSettings.languagePreference === 'both' ? 'both' : getLanguage(),
-                        primaryCompactLang: getLanguage() === 'zh' ? 'zh' : 'en',
                     });
                     const map: Record<string, string> = {};
                     for (const p of Object.values(sum.pools)) {
@@ -2165,7 +2199,6 @@ export function createSidecarRuntimeProvider(
             customFxCurrency,
             subscriptionPlan: plan,
             subscriptionCurrency,
-            languagePreference: isLanguagePreference(d.languagePreference) ? d.languagePreference : normalizedBase.languagePreference,
             contextPctBasis: d.contextPctBasis === 'native' ? 'native' : 'compaction',
             speedMetricMode: d.speedMetricMode === 'e2e' ? 'e2e' : 'decode',
             quotaWindowMode: d.quotaWindowMode === '7d' || d.quotaWindowMode === 'tightest' || d.quotaWindowMode === '5h' ? d.quotaWindowMode : normalizedBase.quotaWindowMode,
@@ -2301,7 +2334,6 @@ export function createSidecarRuntimeProvider(
     function syncFromDurableStateIfChanged(): boolean {
         const changed = durableState.reloadIfChanged();
         if (!changed) { return syncAppliedPalette(); }
-        initI18nFromState(globalState, appLocaleSources);
         pricingStore.init(globalState);
         const reloadedAppSettings = durableState.getAppSettings();
         dailyStore.init(globalState, { maxDays: reloadedAppSettings.calendarRetentionDays });
@@ -2311,18 +2343,7 @@ export function createSidecarRuntimeProvider(
         recoveryBriefTracker.restoreDismissedKeys(globalState.get<string[]>('dismissedRecoveryBriefKeys', []));
         mergeDiskRunwayIntoTracker();
         quotaCapCoordinator.reconcileFromDurableState(durableState);
-        const diskLedger = globalState.get<DailyLedgerState | undefined>('dailyLedgerState', undefined);
-        if (diskLedger && diskLedger.dateKey === dailyLedger.dateKey) {
-            const restored = DailyLedger.restore(diskLedger);
-            restored.setSurface('app');
-            if (restored.getTodayActive().length >= dailyLedger.getTodayActive().length
-                && restored.getSettledEntries().length >= dailyLedger.getSettledEntries().length) {
-                dailyLedger = restored;
-            }
-        } else if (diskLedger && diskLedger.dateKey && diskLedger.dateKey > dailyLedger.dateKey) {
-            dailyLedger = DailyLedger.restore(diskLedger);
-            dailyLedger.setSurface('app');
-        }
+        dailyLedger = dailyLedger.withMergedState(globalState.get<DailyLedgerState | undefined>('dailyLedgerState', undefined));
         if (!syncAppliedPalette()) { bumpStateRevision(); }
         return true;
     }
@@ -2406,7 +2427,7 @@ export function createSidecarRuntimeProvider(
                                 ), workspace.signal);
                             if (!workspace.current(preEpoch)) { return; }
                             if (gmSummary) {
-                                lastGMSummary = deps.fetchGM ? gmSummary : (gmTracker.getDetailedSummary() || gmSummary);
+                                lastGMSummary = deps.fetchGM ? gmSummary : (gmTracker.getDetailedSummary('readonly') || gmSummary);
                             }
                             const { entries: preEntries, revertedCascadeIds } = gmTracker.getNewCallsSinceLastRecord();
                             for (const cid of revertedCascadeIds) {
@@ -2421,7 +2442,7 @@ export function createSidecarRuntimeProvider(
                                 });
                                 const detailed = dailyLedger.recordCallsDetailed(enrichedPre, 'app');
                                 gmTracker.markLedgerEntriesRecorded(preEntries, detailed.statuses);
-                                if (detailed.added > 0) { lastGmCallActivityMs = deps.now(); }
+                                if (detailed.added + (detailed.stagedAdded ?? 0) > 0) { lastGmCallActivityMs = deps.now(); }
                             }
                         } catch {
                             // Non-critical pre-archival flush failure
@@ -2439,7 +2460,7 @@ export function createSidecarRuntimeProvider(
                     void globalState.update('modelDNAState', serializeModelDNAState(persistedModelDNA));
                 }
                 void globalState.update('lastArchivalDateKey', lastArchivalDateKey);
-                void globalState.update('activityTrackerState', activityTracker.serialize());
+                persistActivityTracker();
                 void globalState.update('gmTrackerState', gmTracker.serialize());
                 void globalState.update('dailyLedgerState', dailyLedger.serialize());
                 void globalState.update('gmDetailedSummary', lastGMSummary ? slimSummaryForPersistence(lastGMSummary) : null);
@@ -2469,10 +2490,14 @@ export function createSidecarRuntimeProvider(
 
     // ── CLI Scanner, Update Checker & CDP Overlay Helpers ────────────────────
 
+    function cliScanFresh(nowMs: number): boolean {
+        return lastCliScanAtMs > 0 && nowMs >= lastCliScanAtMs && nowMs - lastCliScanAtMs < CLI_SCAN_TTL_MS;
+    }
+
     async function refreshCliUsageCacheAsync(force = false): Promise<CliDailyUsageRecord[]> {
         if (options.disableCliScan || disposed) { return []; }
         const nowMs = deps.now();
-        if (!force && lastCliScanAtMs > 0 && nowMs - lastCliScanAtMs < CLI_SCAN_TTL_MS) {
+        if (!force && cliScanFresh(nowMs)) {
             return cachedCliDays;
         }
         if (cliScanInFlight) {
@@ -2537,12 +2562,12 @@ export function createSidecarRuntimeProvider(
         if (options.disableCliScan || options.isRemoteHost) { return; }
         // In unit tests without an isolated homedir/override, avoid scanning the developer's real ~/.claude & ~/.codex
         if ((options.deps?.discoverLS || process.env.VITEST) && !options.deps?.homedir && !appSettings.claudeHomeDir && !appSettings.codexHomeDir) { return; }
-        const prevSig = lastExternalProviders
-            ? `${lastExternalProviders.claudeCode.todayTotals.calls}:${lastExternalProviders.claudeCode.activeSession?.usedTokens ?? 0}:${lastExternalProviders.claudeCode.quota?.updatedAtMs ?? 0}|${lastExternalProviders.codex.todayTotals.calls}:${lastExternalProviders.codex.activeSession?.usedTokens ?? 0}:${lastExternalProviders.codex.quota?.updatedAtMs ?? 0}`
-            : '';
+        const providerSig = (p: MultiProviderSnapshot): string => `${p.claudeCode.todayTotals.calls}:${p.claudeCode.activeSession?.usedTokens ?? 0}:${p.claudeCode.quota?.updatedAtMs ?? 0}|${p.codex.todayTotals.calls}:${p.codex.activeSession?.usedTokens ?? 0}:${p.codex.quota?.updatedAtMs ?? 0}|${p.claudeUsageApi?.state ?? ''}:${p.claudeUsageApi?.lastSuccessAtMs ?? 0}`;
+        const prevSig = lastExternalProviders ? providerSig(lastExternalProviders) : '';
         const snap = providerAggregator.scan({
             enableClaudeCode: appSettings.enableClaudeCode !== false,
             enableCodex: appSettings.enableCodex !== false,
+            claudeUsageApiEnabled: appSettings.claudeUsageApiEnabled === true,
             claudeHomeDir: appSettings.claudeHomeDir || undefined,
             codexHomeDir: appSettings.codexHomeDir || undefined,
             workspaceUris: windowRoots(),
@@ -2551,8 +2576,33 @@ export function createSidecarRuntimeProvider(
             homedir: deps.homedir,
         }, force);
         lastExternalProviders = snap;
-        const nextSig = `${snap.claudeCode.todayTotals.calls}:${snap.claudeCode.activeSession?.usedTokens ?? 0}:${snap.claudeCode.quota?.updatedAtMs ?? 0}|${snap.codex.todayTotals.calls}:${snap.codex.activeSession?.usedTokens ?? 0}:${snap.codex.quota?.updatedAtMs ?? 0}`;
-        if (prevSig !== nextSig) {
+        const roots = windowRoots();
+        const wsRoot = roots[0] ? (roots[0].startsWith('file://') ? (() => { try { return fileURLToPath(roots[0]); } catch { return ''; } })() : roots[0]) : '';
+        const planSigOf = (rp: RoadmapSnapshot | null): string => rp && rp.exists
+            ? `${rp.summary.total}:${rp.summary.done}:${rp.summary.review}:${rp.summary.changesRequested}:${rp.plans.map(p => `${p.id}@${p.mtimeMs}`).join(',')}`
+            : '';
+        const prevPlanSig = planSigOf(lastRoadmapPlans);
+        if (wsRoot && fs.existsSync(wsRoot)) {
+            const plansCfg = resolvePlansConfig(appSettings);
+            lastRoadmapPlans = scanRoadmapPlans(wsRoot, {
+                plansDir: plansCfg.plansDir,
+                defaults: plansCfg.defaults,
+                nowMs: deps.now(),
+            });
+            const probeFlight = planCliProbeScheduler.maybeProbe({
+                plansDirExists: lastRoadmapPlans.exists,
+                cliRunnerEnabled: plansCfg.cliRunnerEnabled,
+                sectionVisible: false,
+                overridePaths: appSettings.planCliPaths,
+                nowMs: deps.now(),
+            });
+            if (probeFlight) {
+                void probeFlight.then((res) => { lastPlanCliStatuses = res; bumpStateRevision(); }).catch(() => {});
+            }
+        }
+        const nextPlanSig = planSigOf(lastRoadmapPlans);
+        const nextSig = providerSig(snap);
+        if (prevSig !== nextSig || prevPlanSig !== nextPlanSig) {
             bumpStateRevision();
         }
     }
@@ -2560,7 +2610,7 @@ export function createSidecarRuntimeProvider(
     function getCachedCliDays(force = false): CliDailyUsageRecord[] {
         if (options.disableCliScan) { return []; }
         const nowMs = deps.now();
-        if (force || lastCliScanAtMs === 0 || nowMs - lastCliScanAtMs >= CLI_SCAN_TTL_MS) {
+        if (force || !cliScanFresh(nowMs)) {
             // Non-blocking background refresh on render/read paths (awaited explicitly in poll & export paths)
             void refreshCliUsageCacheAsync(force).catch(() => {});
         }
@@ -2683,7 +2733,7 @@ export function createSidecarRuntimeProvider(
     }
 
     function getActiveUiGmSummary(): GMSummary | null {
-        return deps.fetchGM ? lastGMSummary : gmTracker.getUiSummary();
+        return deps.fetchGM ? lastGMSummary : gmTracker.getUiSummary('readonly');
     }
 
     function evaluateActivePromptCacheTtl(
@@ -2825,8 +2875,9 @@ export function createSidecarRuntimeProvider(
 
     function publishCurrentObservation(
         nowMs = deps.now(), windowId = activeWindowId, resolution = lastResolution, usage = currentUsage,
+        uiGm = getActiveUiGmSummary(), scopedCost?: number,
     ): PublishedMonitorObservation {
-        const winState = getOrCreateWindowSelectionState(windowId), uiGm = getActiveUiGmSummary();
+        const winState = getOrCreateWindowSelectionState(windowId);
         const customPricing = pricingStore.getCustom(), orchMode = appSettings.orchestratorPricingMode;
         const active = windowId === activeWindowId;
         const newChat = active ? hostNewConversationPending : winState.observedHostFocus?.isNewConversation === true;
@@ -2887,7 +2938,7 @@ export function createSidecarRuntimeProvider(
                 if (pos(latestVal)) { displaySpeedTps = Math.round((latestVal as number) * 10) / 10; speedSampleScope = 'latest_call'; speedCallId = latestCall?.createdAt || null; }
                 else if (pos(weightedVal)) { displaySpeedTps = Math.round((weightedVal as number) * 10) / 10; speedSampleScope = 'conversation_weighted'; }
             }
-            const sc = computeLiveCostSnapshot(uiGm, subjectCascadeId, true).sessionCostUsd;
+            const sc = scopedCost ?? sessionCosts(activeCalls, customPricing, orchMode).sessionCostUsd;
             sessionCostUsd = sc > 0 ? sc : null;
             const cps = matchedBd?.compactionCheckpoints;
             if (active) { evaluateActivePromptCacheTtl(nowMs, subjectCascadeId, activeCalls, measuredModel, matchedUsage?.branchName || subjTraj?.branchName || 'main', cps?.length ? cps[cps.length - 1].stepIndex : null); }
@@ -2971,7 +3022,7 @@ export function createSidecarRuntimeProvider(
         const resolution = active ? lastResolution : resolveWindowState(getOrCreateWindowSelectionState(windowId)).resolution;
         const subjectId = resolution.cascadeId;
         const usage = resolution.hostPending ? null : getResolvedUsage(subjectId, windowId);
-        const uiGmSummary = getActiveUiGmSummary(), obs = publishCurrentObservation(nowMs, windowId, resolution, usage);
+        const uiGmSummary = getActiveUiGmSummary(), obs = publishCurrentObservation(nowMs, windowId, resolution, usage, uiGmSummary);
         const top = projectForCdpTopbar(obs), ring = projectForCdpComposerRing(obs);
         const activeId = obs.subjectCascadeId ?? undefined, fresh = obs.isZeroStepFresh;
         const matchedUsage = !fresh && usage && activeId && usage.cascadeId === activeId ? usage : null;
@@ -2981,7 +3032,7 @@ export function createSidecarRuntimeProvider(
             ? contextBreakdown
             : null;
         const compactionCount = matchedBd?.compactionCheckpoints.length || (matchedUsage?.compressionDetected ? 1 : 0);
-        const costs = computeLiveCostSnapshot(uiGmSummary, activeId), currencyCfg = buildCurrencyConfig();
+        const currencyCfg = buildCurrencyConfig();
         const estCostUsd = obs.sessionCostUsd;
         const estCostFormatted = estCostUsd !== null ? formatCurrencyAmount(estCostUsd, { code: 'USD' }) : '—';
         const localCostFormatted = estCostUsd !== null && currencyCfg.code !== 'USD' ? formatCurrencyAmount(estCostUsd, currencyCfg) : null;
@@ -3021,7 +3072,8 @@ export function createSidecarRuntimeProvider(
             orchestratorSettings: cachedOrchestratorSettings, orchestratorPricingMode: orchMode,
         }) : null;
         const history = computeRecordedHistoryTelemetry(nowMs);
-        const effToday = history.todayCostUsd > 0 ? history.todayCostUsd : (costs.todayCostUsd > 0 ? costs.todayCostUsd : 0);
+        const today = history.todayCostUsd > 0 ? history.todayCostUsd : todayCosts(dailyLedger, customPricing, orchMode).todayCostUsd;
+        const effToday = today > 0 ? today : 0;
         const effCum = history.cumulativeCostUsd > 0 ? history.cumulativeCostUsd : effToday;
         let subscriptionRoiSummary: string | null = null;
         const subCfg = buildSubscriptionConfig();
@@ -3032,7 +3084,7 @@ export function createSidecarRuntimeProvider(
                 if (Number.isFinite(sMs) && Number.isFinite(eMs) && eMs >= sMs) { spanDays = Math.max(1, Math.round((eMs - sMs) / 86_400_000) + 1); }
             }
             const roi = estimateSubscriptionRoi(effCum > 0 ? effCum : (effToday > 0 ? effToday : (estCostUsd ?? 0)), spanDays, subCfg, currencyCfg as unknown as Parameters<typeof estimateSubscriptionRoi>[3]);
-            if (roi?.enabled) { subscriptionRoiSummary = `${lang === 'zh' ? roi.planLabelZh : roi.planLabelEn} · ${roi.roiMultiple !== null && Number.isFinite(roi.roiMultiple) ? `${roi.roiMultiple.toFixed(1)}×` : '—'}`; }
+            if (roi?.enabled) { subscriptionRoiSummary = `${roi.planLabelEn} · ${roi.roiMultiple !== null && Number.isFinite(roi.roiMultiple) ? `${roi.roiMultiple.toFixed(1)}×` : '—'}`; }
         }
         const quotaPools: CdpOverlayQuotaPool[] = [];
         let tightestQuotaPct: number | null = null, tightestQuotaWindowTag: string | undefined, tightestQuotaPoolKey: string | undefined;
@@ -3241,10 +3293,9 @@ export function createSidecarRuntimeProvider(
         const sessionMixNote = canExposeSelectedWinMeta ? (selectedOverlayWinSummary?.mixShiftNote || undefined) : undefined;
         const fontSizePreset = normalizeCdpOverlayFontSize(appSettings.cdpOverlayFontSize);
         const highContrast: boolean | 'auto' = appSettings.cdpOverlayHighContrast ? true : 'auto';
-        const overlayDisplayLanguage: 'en' | 'zh' | 'both' = appSettings.languagePreference === 'both' ? 'both' : lang;
         const workerHandles = buildCdpV2WorkerHandles(obs, overlayMasked);
         const outPayload: CdpOverlayPayload & Record<string, unknown> = {
-            updatedAt: new Date(nowMs).toISOString(), nextRefreshSec: clamp(settings.pollingInterval, 1, 60), language: overlayDisplayLanguage, theme: 'auto',
+            updatedAt: new Date(nowMs).toISOString(), nextRefreshSec: clamp(settings.pollingInterval, 1, 60), language: 'en', theme: 'auto',
             ...(appSettings.themeMode !== 'auto' ? { effectiveTheme: appSettings.themeMode } : {}),
             autoThemePair: appSettings.autoThemePair, a11yPatternOverlay: appSettings.a11yPatternOverlay, copyRegister: appSettings.copyRegister,
             ...(appSettings.showPanelHoverTooltips === false ? { showPanelHoverTooltips: false } : {}),
@@ -3521,8 +3572,8 @@ export function createSidecarRuntimeProvider(
         lastUnverifiedCliAtMs = 0;
         resetImageWorkflowCache();
         setAvailableImageModelIds([]);
-        hasSyncedCheckpointer = false;
-        checkpointerSyncAttempts = 0;
+        catalogRefresh.reset();
+        clearLiveModelSyncProvenance();
         auxMetadataConsecutiveFailures = 0;
         cachedOrchestratorSettings = null;
         cachedQuotaSummary = null;
@@ -3654,7 +3705,7 @@ export function createSidecarRuntimeProvider(
 
     function buildRuntimeQuotaCapSummary(params: {
         account?: string | null;
-        lang?: LanguagePreference | Language;
+        lang?: Language | Language;
         privacyMasked: boolean;
         nowMs?: number;
         activeModelId?: string | null;
@@ -3667,7 +3718,6 @@ export function createSidecarRuntimeProvider(
         const backendVerified = userInfoVerifiedGeneration === modelMetadataGeneration;
         const allowLiveConfigs = !isUnverifiedCli && !isInactive && (!isRealAcct || (backendVerified && !hasUnverifiedBackendConfigs));
         const allowLiveQuotaSummary = !isInactive && (!isRealAcct || (backendVerified && !hasUnverifiedBackendConfigs) || cachedQuotaSummaryFromVerifiedCli);
-        const effectiveLangPref: LanguagePreference | Language = params.lang ?? (appSettings.languagePreference === 'both' ? 'both' : getLanguage());
         const built = buildQuotaCapUiSummary(quotaCapEstimator, {
             account: fallbackAcct,
             configs: allowLiveConfigs ? cachedModelConfigs : [],
@@ -3684,8 +3734,6 @@ export function createSidecarRuntimeProvider(
             privacyMasked: params.privacyMasked,
             showQuotaValue: Boolean(appSettings.showQuotaValue),
             isCustomModelActive,
-            language: effectiveLangPref,
-            primaryCompactLang: getLanguage() === 'zh' ? 'zh' : 'en',
             agyUsageCliStatus: buildAgyCliUiStatus(nowMs, params.privacyMasked),
         });
         if (!params.privacyMasked) {
@@ -3831,7 +3879,7 @@ export function createSidecarRuntimeProvider(
     }
 
     function persistQuotaSettlement(withLedger = true): void {
-        lastGMSummary = gmTracker.getDetailedSummary() || gmTracker.getCachedSummary();
+        lastGMSummary = gmTracker.getDetailedSummary('readonly') || gmTracker.getCachedSummary();
         void globalState.update('gmTrackerState', gmTracker.serialize());
         if (withLedger) { void globalState.update('dailyLedgerState', dailyLedger.serialize()); }
         void globalState.update('gmDetailedSummary', lastGMSummary ? slimSummaryForPersistence(lastGMSummary) : null);
@@ -3915,6 +3963,7 @@ export function createSidecarRuntimeProvider(
             bumpStateRevision();
         } else if (!currentAccountEmail) {
             modelMetadataGeneration++;
+            catalogRefresh.reset();
             unverifiedCliQuotaSummary = null;
             currentAccountEmail = newEmail;
             gmTracker.setCurrentAccount(newEmail);
@@ -4050,7 +4099,6 @@ export function createSidecarRuntimeProvider(
             userInfoVerifiedGeneration = -1;
             return false;
         }
-        updateModelDisplayNames(fullStatus.configs, { authoritative: true });
         cachedModelConfigs = fullStatus.configs;
         if (fullStatus.userInfo) {
             const cleanUserInfo: UserStatusInfo = { ...fullStatus.userInfo };
@@ -4064,6 +4112,8 @@ export function createSidecarRuntimeProvider(
             void globalState.update('cachedTierName', cleanUserInfo.userTierName);
             updateAccountSnapshot(cleanUserInfo, fullStatus.configs);
         }
+        catalogRefresh.observe(fullStatus.configs);
+        updateModelDisplayNames(fullStatus.configs, { authoritative: true });
         if (verifiedEmail) {
             userInfoVerifiedGeneration = modelMetadataGeneration;
             hasUnverifiedBackendConfigs = false;
@@ -4125,22 +4175,14 @@ export function createSidecarRuntimeProvider(
 
     async function syncCheckpointerLimitsOnce(ls: LSInfo, generation: number): Promise<void> {
         const workspace = captureWorkspace(), epoch = backendEpoch;
-        if (hasSyncedCheckpointer || checkpointerSyncAttempts >= MAX_CHECKPOINTER_SYNC_ATTEMPTS) {
-            return;
-        }
-        checkpointerSyncAttempts++;
-        try {
+        await catalogRefresh.sync(async current => {
             const resp = await deps.fetchAvailableModels(ls, workspace.signal);
-            if (!resp || generation !== modelMetadataGeneration || !workspace.current(epoch)) { return; }
+            if (!resp || !current() || generation !== modelMetadataGeneration || !workspace.current(epoch)) { return false; }
             const parsed = applyModelCatalogSync(resp, {
                 isInLivePicker: (resolvedId) => cachedModelConfigs.some(cfg => cfg.model === resolvedId),
             });
-            if (parsed.hasEffectiveUpdates) {
-                hasSyncedCheckpointer = true;
-            }
-        } catch {
-            // Optional checkpointer sync degrades cleanly to built-in limits
-        }
+            return parsed.hasEffectiveUpdates;
+        });
     }
 
     async function refreshAuxiliaryMetadata(ls: LSInfo, generation: number): Promise<void> {
@@ -4181,43 +4223,6 @@ export function createSidecarRuntimeProvider(
             auxMetadataConsecutiveFailures++;
             maybeTriggerAutoAgyUsageFallback(deps.now());
         }
-    }
-
-    function computeLiveCostSnapshot(
-        summary: GMSummary | null,
-        activeCascadeId?: string,
-        strictActiveOnly = false,
-    ): {
-        todayCostUsd: number;
-        sessionCostUsd: number;
-    } {
-        const custom = pricingStore.getCustom();
-        const orchMode = appSettings.orchestratorPricingMode;
-        let todayCostUsd = 0;
-        for (const bucket of dailyLedger.getTodayActive()) {
-            for (const [modelKey, ms] of Object.entries(bucket.modelStats)) {
-                if (ms.calls <= 0) { continue; }
-                todayCostUsd += calculateLedgerModelCosts(modelKey, ms, bucket, custom, undefined, orchMode).totalCost;
-            }
-        }
-        for (const entry of dailyLedger.getSettledEntries()) {
-            todayCostUsd += calculateSettledEntryCosts(entry, dailyLedger.dateKey, custom, orchMode).totalCost;
-        }
-
-        let sessionCostUsd = 0;
-        if (summary && summary.conversations.length > 0 && activeCascadeId) {
-            const activeConv = summary.conversations.find(c => c.cascadeId === activeCascadeId);
-            // Strictly scope session cost to the active conversation (zero cross-conversation fallback)
-            const calls = activeConv && activeConv.calls.length > 0 ? activeConv.calls : [];
-            for (const call of calls) {
-                const pricingModel = selectPricingModel(call.model || call.modelDisplay, call.responseModel, custom);
-                const pricing = findPricingForDate(pricingModel, custom, call.createdAt || '', undefined, orchMode);
-                if (pricing) {
-                    sessionCostUsd += costFromTokens(call, pricing);
-                }
-            }
-        }
-        return { todayCostUsd, sessionCostUsd };
     }
 
     function getCombinedStaleState(nowMs = deps.now()): SidecarStaleState {
@@ -4539,7 +4544,6 @@ export function createSidecarRuntimeProvider(
 
         const { state: nextWinState, resolution: resolved } = resolveWindowState(winState);
 
-
         setWindowSelectionState(nextWinState);
 
         if (windowId === activeWindowId) {
@@ -4560,7 +4564,6 @@ export function createSidecarRuntimeProvider(
                 {
                     workspaceUris: windowRoots(windowId),
                     knownSubagentIds: effectiveSubagents,
-                    lang: getLanguage(),
                 },
             );
         }
@@ -4639,7 +4642,7 @@ export function createSidecarRuntimeProvider(
         return priceSwarmGroup(group, conversations, call => {
             const model = selectPricingModel(call.model || call.modelDisplay, call.responseModel, custom);
             const price = findPricingForDate(model, custom, call.createdAt || '', undefined, appSettings.orchestratorPricingMode);
-            return price ? costFromTokens(call, price) : null;
+            return measuredCallCost(call, price);
         });
     }
 
@@ -4935,7 +4938,6 @@ export function createSidecarRuntimeProvider(
             compressionDetected: Boolean(nextUsage?.compressionDetected || checkpoints.length > 0),
             isUndo: isUndoStep,
             nowMs,
-            lang: getLanguage(),
         });
 
         // 6. Atomic commit — guarantees currentUsage, contextBreakdown, and turnDiagnostics
@@ -4978,10 +4980,9 @@ export function createSidecarRuntimeProvider(
         publishCurrentObservation(nowMs);
     }
 
-    function computeDataSignature(): string {
+    function computeDataSignature(uiGm = getActiveUiGmSummary()): string {
         const stale = getCombinedStaleState();
         const cdp = getPublishedCdpStatus();
-        const uiGm = getActiveUiGmSummary();
         const act = activityTracker.getSummary();
         const curWin = getOrCreateWindowSelectionState(activeWindowId);
         const rootId = lastResolution.rootCascadeId ?? curWin.lockedRootId ?? lastResolution.cascadeId;
@@ -5337,11 +5338,13 @@ export function createSidecarRuntimeProvider(
                             );
                         if (!current()) { return; }
                         if (gmSummary) {
-                            const detailed = deps.fetchGM ? gmSummary : (gmTracker.getDetailedSummary() || gmSummary);
+                            const detailed = deps.fetchGM ? gmSummary : (gmTracker.getDetailedSummary('readonly') || gmSummary);
                             lastGMSummary = detailed;
                             if (binding) {
-                                const histories = deps.fetchGM ? gmSummary.conversations : gmTracker.getAllConversationData();
-                                binding.store.recordGMConversations(histories.filter(item => workspaceIds.has(item.cascadeId)), binding.scope);
+                                const histories = deps.fetchGM
+                                    ? gmSummary.conversations.filter(item => workspaceIds.has(item.cascadeId))
+                                    : gmTracker.getAllConversationData('readonly', workspaceIds);
+                                binding.store.recordGMConversations(histories, binding.scope);
                             }
                             const mergedDNA = mergeModelDNAState(persistedModelDNA, detailed);
                             if (mergedDNA.changed) {
@@ -5359,7 +5362,7 @@ export function createSidecarRuntimeProvider(
                         for (const cid of revertedCascadeIds) {
                             dailyLedger.clearRecordedIdsForConversation(cid);
                         }
-                        if (newEntries.length > 0) {
+                        if (newEntries.length > 0 || dailyLedger.hasPendingClockSkewCalls) {
                             dailyLedger.normalizeIfStaleEmpty();
                             const enrichedNew = enrichLedgerEntriesForIngestion(newEntries, {
                                 trajectories,
@@ -5369,7 +5372,7 @@ export function createSidecarRuntimeProvider(
                             });
                             const detailedRec = dailyLedger.recordCallsDetailed(enrichedNew, 'app');
                             gmTracker.markLedgerEntriesRecorded(newEntries, detailedRec.statuses);
-                            if (detailedRec.added > 0) {
+                            if (detailedRec.added + (detailedRec.stagedAdded ?? 0) > 0) {
                                 gmChanged = true;
                                 lastGmCallActivityMs = deps.now();
                                 void globalState.update('dailyLedgerState', dailyLedger.serialize());
@@ -5448,7 +5451,7 @@ export function createSidecarRuntimeProvider(
                     }
 
                     if (activityChanged || (!hasPersistedInitialGm && pendingActivityGmPersist) || (pendingActivityGmPersist && (lastActivityPersistTime === 0 || nowMs - lastActivityPersistTime > 30_000))) {
-                        void globalState.update('activityTrackerState', activityTracker.serialize());
+                        persistActivityTracker();
                         void globalState.update('gmTrackerState', gmTracker.serialize());
                         lastActivityPersistTime = nowMs;
                         pendingActivityGmPersist = false;
@@ -5470,7 +5473,8 @@ export function createSidecarRuntimeProvider(
                 if (!workspace.signal.aborted) { activePollPromise = null; }
                 if (current()) {
                     pollCount++;
-                    const nextSig = computeDataSignature();
+                    const uiGm = getActiveUiGmSummary();
+                    const nextSig = computeDataSignature(uiGm);
                     if (isManualRefresh || pollCount === 1 || nextSig !== lastDataSignature) {
                         if (nextSig !== lastDataSignature) { dataRevision++; }
                         lastDataSignature = nextSig;
@@ -5478,7 +5482,7 @@ export function createSidecarRuntimeProvider(
                         lastUpdatedTime = formatClockTime(new Date(nowMs), getLanguage());
                         bumpStateRevision();
                     }
-                    publishCurrentObservation(nowMs);
+                    publishCurrentObservation(nowMs, activeWindowId, lastResolution, currentUsage, uiGm);
                     pushOverlayPayloadAsync(nowMs);
                 }
             }
@@ -5677,7 +5681,6 @@ export function createSidecarRuntimeProvider(
                     ...(cdp.launcherStatus.targetAppPath ? { targetAppPath: '[Redacted Path]' } : {}),
                     safeTerminalCommand: redactTextForPrivacy(cdp.launcherStatus.safeTerminalCommand || ''),
                     noteEn: redactTextForPrivacy(cdp.launcherStatus.noteEn || ''),
-                    noteZh: redactTextForPrivacy(cdp.launcherStatus.noteZh || ''),
                 },
             } : {}),
         };
@@ -5796,13 +5799,12 @@ export function createSidecarRuntimeProvider(
 
     function buildDocumentParams(
         viewMode: SidecarViewMode,
-        langOverride?: Language,
         privacyMaskedOverride?: boolean,
         requestedWindowId?: string,
         displayScope: DisplayScope = { host: 'standalone' },
         requestHistory?: RequestHistory,
     ) {
-        const lang = langOverride ?? getLanguage();
+        const lang = getLanguage();
         const nowMs = deps.now();
         const explicitWinId = extractExplicitWindowId(requestedWindowId);
         const winId = explicitWinId ?? activeWindowId;
@@ -5820,22 +5822,15 @@ export function createSidecarRuntimeProvider(
         const displayDiagnostics = active && subjectId && turnDiagnosticsCascadeId === subjectId ? turnDiagnostics : null;
         const displayLock = Boolean(curWin.lockToMainAgent);
         const pickerOptions = active ? conversationOptions : buildConversationOptions(allTrajectories, subjectId, curWin.lockedRootId, {
-            workspaceUris: windowRoots(winId), knownSubagentIds: getEffectiveKnownSubagentIds(), lang,
+            workspaceUris: windowRoots(winId), knownSubagentIds: getEffectiveKnownSubagentIds(),
         });
         const uiGmSummary = getActiveUiGmSummary();
-        const uiGmFullSummary = deps.fetchGM ? uiGmSummary : (gmTracker.getUiFullSummary() || uiGmSummary);
-        const isPendingOrEmptyNewChat = Boolean(
-            resolution.hostPending || (usage && usage.stepCount === 0 && !usage.lastModelUsage),
-        );
-        const costs = computeLiveCostSnapshot(
-            uiGmSummary,
-            subjectId ?? undefined,
-            isPendingOrEmptyNewChat,
-        );
+        const uiGmFullSummary = deps.fetchGM ? uiGmSummary : (gmTracker.getUiFullSummary('readonly') || uiGmSummary);
         const staleState = getCombinedStaleState(nowMs);
         const activeEmail = selectedAccountKey || cachedUserInfo?.email || currentAccountEmail || '';
         const activeAccountHandle = activeEmail ? getAccountHandle(activeEmail) : '';
         const customPricing = pricingStore.getCustom();
+        const costs = liveCosts(dailyLedger, uiGmSummary, subjectId ?? undefined, customPricing, appSettings.orchestratorPricingMode);
 
         const snapArray = formatAccountSnaps(effectivePrivacyMasked);
 
@@ -5893,7 +5888,7 @@ export function createSidecarRuntimeProvider(
         const archive = publication.status === 'ready' ? dailyStore : new DailyStore();
         const rawDailyStoreSnap = archive.serialize();
         const display = buildDisplayMetadata({
-            scope: displayScope, secret: privacyHandleSalt, language: lang,
+            scope: displayScope, secret: privacyHandleSalt,
             fallbackAuthority: options.remoteAuthority ?? undefined,
             protectedTerms: [activeEmail, currentAccountEmail || '', cachedUserInfo?.name || '', cachedUserInfo?.email || '',
                 ...Object.keys(billingDaysMap), ...[...accountSnapshots.values()].flatMap(s => [s.name || '', s.email])],
@@ -5929,7 +5924,7 @@ export function createSidecarRuntimeProvider(
         calendarOptions.archiveState = archiveState;
         calendarOptions.canExport = !archiveState || (publication.status === 'pending' && !!independentCliDays());
         const fullAppSettings = getFullAppSettings(effectivePrivacyMasked);
-        const obs = publishCurrentObservation(nowMs, winId, resolution, usage);
+        const obs = publishCurrentObservation(nowMs, winId, resolution, usage, uiGmSummary, costs.sessionCostUsd);
         const sessionLabel = (id?: string | null) => id ? display.displayIdentities.get(id)?.sessionLabel ?? null : null;
         const inspectedMemberLabel = sessionLabel(curWin.inspectedMemberId);
         const retargetOfferTitle = sessionLabel(curWin.retargetOfferId);
@@ -5960,7 +5955,6 @@ export function createSidecarRuntimeProvider(
             ? formatCompactionRecoveryBriefForPrivacy(activeRecoveryBrief, {
                 privacyMasked: effectivePrivacyMasked,
                 redactText: redactTextForPrivacy,
-                lang,
             })
             : null;
         const rules = readGlobalRulesStatus({ homedir: deps.homedir(), includeContent: false });
@@ -5974,7 +5968,7 @@ export function createSidecarRuntimeProvider(
         const outGlobalRules = withGlobalRulesDisplayPath(rules, effectivePrivacyMasked);
         const quotaCapSummary = buildRuntimeQuotaCapSummary({
             account: activeEmail,
-            lang: langOverride ?? (appSettings.languagePreference === 'both' ? 'both' : lang),
+            lang,
             privacyMasked: effectivePrivacyMasked,
             nowMs,
             activeModelId: usage?.model ?? null,
@@ -5987,6 +5981,9 @@ export function createSidecarRuntimeProvider(
         const outQuotaSummary = effectivePrivacyMasked
             ? sanitizeQuotaSummaryForPrivacy(rawDisplayQuotaSummary, redactTextForPrivacy)
             : rawDisplayQuotaSummary;
+        const outRoadmapPlans = effectivePrivacyMasked
+            ? redactRoadmapPlansForPrivacy(lastRoadmapPlans)
+            : lastRoadmapPlans;
         const extras: MonitorDocumentV1175Extras = {
             ...display,
             surface: 'app-sidecar',
@@ -5998,6 +5995,9 @@ export function createSidecarRuntimeProvider(
             externalProviders: lastExternalProviders,
             providerFilter: appSettings.dashboardProviderFilter,
             claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
+            roadmapPlans: outRoadmapPlans,
+            planCliStatuses: lastPlanCliStatuses,
+            planCliRunnerEnabled: Boolean(appSettings.planCliRunnerEnabled),
             showPanelHoverTooltips: appSettings.showPanelHoverTooltips !== false,
             contextBreakdown: outContextBreakdown,
             turnDiagnostics: displayDiagnostics,
@@ -6079,6 +6079,9 @@ export function createSidecarRuntimeProvider(
             externalProviders: lastExternalProviders,
             providerFilter: appSettings.dashboardProviderFilter,
             claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
+            roadmapPlans: outRoadmapPlans,
+            planCliStatuses: lastPlanCliStatuses,
+            planCliRunnerEnabled: Boolean(appSettings.planCliRunnerEnabled),
         };
         const projected = withDisplayMetadata(params, display);
         extras.conversationOptions = projected.conversationOptions;
@@ -6228,18 +6231,15 @@ export function createSidecarRuntimeProvider(
                 : null,
             privacyMasked: masked,
             redactText: redactTextForPrivacy,
-            lang,
         });
     }
 
     function buildSnapshotPayload(
         viewMode: SidecarViewMode,
-        langOverride?: Language,
         useCache = false,
         snapshotOpts?: SidecarSnapshotQuery & { forceStrictDisplay?: boolean },
     ): SidecarSnapshotPayload {
-        const prevLang = getLanguage();
-        const effectiveLang = (langOverride && isLanguage(langOverride)) ? langOverride : prevLang;
+        const effectiveLang = getLanguage();
         const explicitWinId = extractExplicitWindowId(snapshotOpts?.windowId);
         const effectiveWindowId = (explicitWinId || activeWindowId).trim() || 'default';
         const effectivePrivacyMasked = typeof snapshotOpts?.privacyMasked === 'boolean'
@@ -6282,131 +6282,122 @@ export function createSidecarRuntimeProvider(
             return cachedPayload;
         }
 
-        if (langOverride && isLanguage(langOverride) && langOverride !== prevLang) {
-            setLanguageInMemory(langOverride);
+        const { params: docParams, resolution } = buildDocumentParams(viewMode, effectivePrivacyMasked, effectiveWindowId, displayScope, history);
+        if (dimensions && dimensions.dataRevision !== dataRevision) {
+            dimensions.dataRevision = dataRevision;
+            cacheKey = viewPrefix + computeSnapshotRepresentationKey(dimensions);
         }
-        try {
-            const { params: docParams, resolution } = buildDocumentParams(viewMode, langOverride, effectivePrivacyMasked, effectiveWindowId, displayScope, history);
-            if (dimensions && dimensions.dataRevision !== dataRevision) {
-                dimensions.dataRevision = dataRevision;
-                cacheKey = viewPrefix + computeSnapshotRepresentationKey(dimensions);
-            }
-            docParams.copyRegister = dimensions?.copyRegister ?? appSettings.copyRegister;
-            const outConvOpts = docParams.conversationOptions || [];
-            const conversations: SidecarConversationOption[] = outConvOpts.map(opt => ({
-                id: opt.cascadeId,
-                title: opt.title,
-                stepCount: opt.stepCount,
-                isSubagent: opt.isSubagent,
-                workspace: opt.workspaceLabel || undefined,
-                lastModifiedTime: opt.lastModifiedTime || undefined,
-            }));
+        docParams.copyRegister = dimensions?.copyRegister ?? appSettings.copyRegister;
+        const outConvOpts = docParams.conversationOptions || [];
+        const conversations: SidecarConversationOption[] = outConvOpts.map(opt => ({
+            id: opt.cascadeId,
+            title: opt.title,
+            stepCount: opt.stepCount,
+            isSubagent: opt.isSubagent,
+            workspace: opt.workspaceLabel || undefined,
+            lastModifiedTime: opt.lastModifiedTime || undefined,
+        }));
 
-            const dataSigHash = crypto.createHash('sha256')
-                .update(cachePrefix)
-                .update(computeDataSignature())
-                .update(JSON.stringify(appliedPalette))
-                .update(`|${viewMode}|${effectiveLang}|${effectivePrivacyMasked ? 1 : 0}|${effectiveAuthScope}|${effectiveWindowId}|${effectiveIncludeHtml ? 1 : 0}|${dataRevision}|${windowSelectionRevision}`)
-                .digest('hex')
-                .slice(0, 24);
+        const dataSigHash = crypto.createHash('sha256')
+            .update(cachePrefix)
+            .update(computeDataSignature())
+            .update(JSON.stringify(appliedPalette))
+            .update(`|${viewMode}|${effectiveLang}|${effectivePrivacyMasked ? 1 : 0}|${effectiveAuthScope}|${effectiveWindowId}|${effectiveIncludeHtml ? 1 : 0}|${dataRevision}|${windowSelectionRevision}`)
+            .digest('hex')
+            .slice(0, 24);
 
-            const payload: SidecarSnapshotPayload = {
-                ...(effectiveIncludeHtml ? { html: renderDocumentHtml(docParams) } : {}),
-                ...(effectiveIncludeTabs ? { tabs: renderTabsPayload(docParams) } : {}),
-                ...(dimensions ? { [snapshotDimensions]: dimensions } : {}),
-                time: docParams.lastUpdatedTime,
-                language: docParams.language,
-                paused: isPaused,
-                privacyMasked: effectivePrivacyMasked,
-                displayPolicy,
-                displayLocalAvailable: docParams.displayLocalAvailable,
-                isStale: docParams.staleState?.isStale ?? false,
-                staleState: docParams.staleState ?? null,
-                activeConversationId: docParams.activeConversationId ?? null,
-                pinnedConversationId: docParams.pinnedConversationId ?? null,
-                lockToMainAgent: docParams.lockToMainAgent ?? false,
-                conversations,
-                conversationOptions: outConvOpts,
-                isCustomModelActive: docParams.isCustomModelActive,
-                contextBreakdown: docParams.contextBreakdown ?? null,
-                turnDiagnostics: docParams.turnDiagnostics,
-                quotaRunways: docParams.quotaRunways ?? {},
-                weeklyQuotaRunways: docParams.weeklyQuotaRunways ?? {},
+        const payload: SidecarSnapshotPayload = {
+            ...(effectiveIncludeHtml ? { html: renderDocumentHtml(docParams) } : {}),
+            ...(effectiveIncludeTabs ? { tabs: renderTabsPayload(docParams) } : {}),
+            ...(dimensions ? { [snapshotDimensions]: dimensions } : {}),
+            time: docParams.lastUpdatedTime,
+            language: docParams.language,
+            paused: isPaused,
+            privacyMasked: effectivePrivacyMasked,
+            displayPolicy,
+            displayLocalAvailable: docParams.displayLocalAvailable,
+            isStale: docParams.staleState?.isStale ?? false,
+            staleState: docParams.staleState ?? null,
+            activeConversationId: docParams.activeConversationId ?? null,
+            pinnedConversationId: docParams.pinnedConversationId ?? null,
+            lockToMainAgent: docParams.lockToMainAgent ?? false,
+            conversations,
+            conversationOptions: outConvOpts,
+            isCustomModelActive: docParams.isCustomModelActive,
+            contextBreakdown: docParams.contextBreakdown ?? null,
+            turnDiagnostics: docParams.turnDiagnostics,
+            quotaRunways: docParams.quotaRunways ?? {},
+            weeklyQuotaRunways: docParams.weeklyQuotaRunways ?? {},
+            quotaCapSummary: docParams.quotaCapSummary ?? null,
+            agyUsageCliStatus: docParams.agyUsageCliStatus ?? null,
+            showQuotaValue: Boolean(docParams.showQuotaValue),
+            promptCacheTtl: docParams.promptCacheTtl ?? null,
+            recoveryBrief: docParams.recoveryBrief ?? null,
+            data: {
+                usage: docParams.currentUsage ? { ...docParams.currentUsage } : null,
+                monitorStatus: docParams.monitorStatus,
+                userInfo: docParams.userInfo,
+                modelConfigs: docParams.modelConfigs,
+                orchestratorSettings: docParams.orchestratorSettings ?? null,
+                quotaSummary: docParams.quotaSummary ?? null,
                 quotaCapSummary: docParams.quotaCapSummary ?? null,
                 agyUsageCliStatus: docParams.agyUsageCliStatus ?? null,
                 showQuotaValue: Boolean(docParams.showQuotaValue),
-                promptCacheTtl: docParams.promptCacheTtl ?? null,
-                recoveryBrief: docParams.recoveryBrief ?? null,
-                data: {
-                    usage: docParams.currentUsage ? { ...docParams.currentUsage } : null,
-                    monitorStatus: docParams.monitorStatus,
-                    userInfo: docParams.userInfo,
-                    modelConfigs: docParams.modelConfigs,
-                    orchestratorSettings: docParams.orchestratorSettings ?? null,
-                    quotaSummary: docParams.quotaSummary ?? null,
-                    quotaCapSummary: docParams.quotaCapSummary ?? null,
-                    agyUsageCliStatus: docParams.agyUsageCliStatus ?? null,
-                    showQuotaValue: Boolean(docParams.showQuotaValue),
-                    todayCostUsd: docParams.todayCostUsd,
-                    sessionCostUsd: docParams.sessionCostUsd,
-                    settings: docParams.settings,
-                    appSettings: docParams.appSettings,
-                    paletteView: docParams.paletteView,
-                    orchestratorPricingMode: docParams.orchestratorPricingMode,
-                    cdpStatus: docParams.cdpStatus,
-                    updateStatus: docParams.updateStatus,
-                    accountSnapshots: docParams.accountSnapshots,
-                    activeAccountKey: docParams.activeAccountKey,
-                    billingDays: docParams.billingDays,
-                    globalRules: docParams.globalRules ?? null,
-                    privacyMasked: effectivePrivacyMasked,
-                },
-                meta: {
-                    surface: 'app-sidecar',
-                    viewMode,
-                    version,
-                    privacyMasked: effectivePrivacyMasked,
-                    authScope: effectiveAuthScope,
-                    windowId: effectiveWindowId,
-                    includeHtml: effectiveIncludeHtml,
-                    dataRevision,
-                    selectionRevision: windowSelectionRevision,
-                    backendEpoch,
-                    dataSignatureHash: dataSigHash,
-                    lsPid: cachedLsInfo?.pid ?? null,
-                    lsPort: cachedLsInfo?.port ?? null,
-                    lsSurface: cachedLsInfo?.surface ?? null,
-                    lsSource: cachedLsInfo?.source ?? null,
-                    selectionMode: resolution.mode,
-                    selectionReason: resolution.reason,
-                    ignoredSubagentBurst: resolution.ignoredSubagentBurst,
-                    pinnedFallback: resolution.pinnedFallback,
-                    hostPending: Boolean(resolution.hostPending),
-                    pollCount,
-                    lastPollAtMs,
-                    effectivePollIntervalMs,
-                    ...(overlayTargetTab ? { overlayTargetTab: { ...overlayTargetTab } } : {}),
-                },
-            };
+                todayCostUsd: docParams.todayCostUsd,
+                sessionCostUsd: docParams.sessionCostUsd,
+                settings: docParams.settings,
+                appSettings: docParams.appSettings,
+                paletteView: docParams.paletteView,
+                orchestratorPricingMode: docParams.orchestratorPricingMode,
+                cdpStatus: docParams.cdpStatus,
+                updateStatus: docParams.updateStatus,
+                accountSnapshots: docParams.accountSnapshots,
+                activeAccountKey: docParams.activeAccountKey,
+                billingDays: docParams.billingDays,
+                globalRules: docParams.globalRules ?? null,
+                privacyMasked: effectivePrivacyMasked,
+            },
+            meta: {
+                surface: 'app-sidecar',
+                viewMode,
+                version,
+                privacyMasked: effectivePrivacyMasked,
+                authScope: effectiveAuthScope,
+                windowId: effectiveWindowId,
+                includeHtml: effectiveIncludeHtml,
+                dataRevision,
+                selectionRevision: windowSelectionRevision,
+                backendEpoch,
+                dataSignatureHash: dataSigHash,
+                lsPid: cachedLsInfo?.pid ?? null,
+                lsPort: cachedLsInfo?.port ?? null,
+                lsSurface: cachedLsInfo?.surface ?? null,
+                lsSource: cachedLsInfo?.source ?? null,
+                selectionMode: resolution.mode,
+                selectionReason: resolution.reason,
+                ignoredSubagentBurst: resolution.ignoredSubagentBurst,
+                pinnedFallback: resolution.pinnedFallback,
+                hostPending: Boolean(resolution.hostPending),
+                pollCount,
+                lastPollAtMs,
+                effectivePollIntervalMs,
+                ...(overlayTargetTab ? { overlayTargetTab: { ...overlayTargetTab } } : {}),
+            },
+        };
 
-            if (useCache && cacheKey) {
-                const published = publishSnapshot(payload);
-                if (!isPublishedSnapshot(published)) { return published; }
-                if (!snapshotCache.has(cacheKey) && snapshotCache.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
-                    const oldestKey = snapshotCache.keys().next().value;
-                    if (oldestKey !== undefined) {
-                        snapshotCache.delete(oldestKey);
-                    }
+        if (useCache && cacheKey) {
+            const published = publishSnapshot(payload);
+            if (!isPublishedSnapshot(published)) { return published; }
+            if (!snapshotCache.has(cacheKey) && snapshotCache.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
+                const oldestKey = snapshotCache.keys().next().value;
+                if (oldestKey !== undefined) {
+                    snapshotCache.delete(oldestKey);
                 }
-                snapshotCache.set(cacheKey, published);
-                return published;
             }
-            return payload;
-        } finally {
-            if (langOverride && langOverride !== prevLang) {
-                setLanguageInMemory(prevLang);
-            }
+            snapshotCache.set(cacheKey, published);
+            return published;
         }
+        return payload;
     }
 
     /** Positive authorization roots for workspace reveal (`revealPath`, `historyAction(workspace)`):
@@ -6432,7 +6423,7 @@ export function createSidecarRuntimeProvider(
         masked = true,
     ): SidecarActionHttpBody {
         const errMsg = masked || !receipt.error
-            ? tBi('Failed to save changes to disk.', '无法将更改保存到磁盘。')
+            ? 'Failed to save changes to disk.'
             : receipt.error;
         return {
             ok: false,
@@ -6463,8 +6454,6 @@ export function createSidecarRuntimeProvider(
         orchestratorPricingMode: OrchestratorPricingMode;
         dailyStoreMaxDays: number;
         dailyStoreSnapshot: DailyStoreState;
-        language: Language;
-        languagePreference: LanguagePreference;
         windowSelectionStates: Array<[string, WindowSelectionState]>;
     }
 
@@ -6479,8 +6468,6 @@ export function createSidecarRuntimeProvider(
             orchestratorPricingMode: pricingStore.getOrchestratorPricingMode(),
             dailyStoreMaxDays: dailyStore.maxDays,
             dailyStoreSnapshot: dailyStore.serialize(),
-            language: getLanguage(),
-            languagePreference: appSettings.languagePreference,
             windowSelectionStates: [...windowSelectionStates.entries()].map(([id, st]) => [id, { ...st }]),
         };
     }
@@ -6496,8 +6483,6 @@ export function createSidecarRuntimeProvider(
         zoomLevel = snap.zoomLevel;
         setShowModelShortId(settings.showModelInternalId);
         pricingStore.setOrchestratorPricingModeSync(snap.orchestratorPricingMode);
-        setLanguagePreferenceInMemory(snap.languagePreference, appLocaleSources);
-        setLanguageInMemory(snap.language);
         windowSelectionStates.clear();
         for (const [id, st] of snap.windowSelectionStates) {
             windowSelectionStates.set(id, { ...st });
@@ -6522,7 +6507,6 @@ export function createSidecarRuntimeProvider(
             nativeHudAutoHideOnOverview: Boolean(appSettings.nativeHudAutoHideOnOverview),
             showPanelHoverTooltips: appSettings.showPanelHoverTooltips !== false,
             customFxCurrency: appSettings.customFxCurrency ?? null,
-            languagePreference: appSettings.languagePreference ?? 'auto',
             contextPctBasis: appSettings.contextPctBasis ?? 'compaction',
             speedMetricMode: appSettings.speedMetricMode ?? 'decode',
             quotaWindowMode: appSettings.quotaWindowMode ?? '5h',
@@ -6608,14 +6592,39 @@ export function createSidecarRuntimeProvider(
             if (key === 'calendarRetentionDays') { dailyStore.setMaxDays(clamped); }
             return { ok: true, normalizedKey: key, patch: { [key]: clamped } };
         }
-        if ((key === 'contextPctBasis' || key === 'speedMetricMode' || key === 'quotaWindowMode' || key === 'quotaDirectionMode' || key === 'dashboardProviderFilter') && SETTINGS_ENUM_VALUES[key]) {
+        if ((key === 'contextPctBasis' || key === 'speedMetricMode' || key === 'quotaWindowMode' || key === 'quotaDirectionMode' || key === 'dashboardProviderFilter' || key === 'planDefaultPlanner' || key === 'planDefaultImplementer' || key === 'planDefaultReviewer') && SETTINGS_ENUM_VALUES[key]) {
             if (typeof value !== 'string' || !SETTINGS_ENUM_VALUES[key].includes(value)) {
                 return { ok: false, normalizedKey: key, error: `Invalid ${key}` };
             }
             sRec[key] = aRec[key] = value;
             return { ok: true, normalizedKey: key, patch: { [key]: value } };
         }
-        if (key === 'enableClaudeCode' || key === 'enableCodex') {
+        if (key === 'plansDir') {
+            const rawDir = typeof value === 'string' ? value.trim() : '';
+            if (rawDir) {
+                const rawRoot = windowRoots()[0] ?? '';
+                const wsRoot = rawRoot.startsWith('file://') ? (() => { try { return fileURLToPath(rawRoot); } catch { return ''; } })() : rawRoot;
+                if (wsRoot) {
+                    const candidate = path.isAbsolute(rawDir) ? path.resolve(rawDir) : path.resolve(wsRoot, rawDir);
+                    if (!isPathInsideDir(candidate, wsRoot)) {
+                        return { ok: false, normalizedKey: key, error: 'plansDir must stay inside the workspace root' };
+                    }
+                }
+            }
+            const resolved = rawDir;
+            appSettings.plansDir = sRec.plansDir = resolved;
+            setImmediate(() => { refreshExternalProviders(false); });
+            return { ok: true, normalizedKey: key, patch: { plansDir: resolved } };
+        }
+        if (key === 'planCliRunnerEnabled') {
+            if (typeof value !== 'boolean') {
+                return { ok: false, normalizedKey: key, error: 'Expected boolean for planCliRunnerEnabled' };
+            }
+            appSettings.planCliRunnerEnabled = sRec.planCliRunnerEnabled = value;
+            setImmediate(() => { refreshExternalProviders(false); });
+            return { ok: true, normalizedKey: key, patch: { planCliRunnerEnabled: value } };
+        }
+        if (key === 'enableClaudeCode' || key === 'enableCodex' || key === 'claudeUsageApiEnabled') {
             const b = Boolean(value);
             aRec[key] = sRec[key] = b;
             setImmediate(() => { refreshExternalProviders(true); });
@@ -6682,12 +6691,6 @@ export function createSidecarRuntimeProvider(
                 const b = Boolean(value);
                 appSettings.cdpOverlayHighContrast = settings.cdpOverlayHighContrast = b;
                 return { ok: true, normalizedKey: key, globalUpdates: { cdpOverlayHighContrast: b } };
-            }
-            case 'languagePreference': {
-                if (!isLanguagePreference(value)) { return { ok: false, normalizedKey: key, error: 'Invalid languagePreference' }; }
-                appSettings.languagePreference = settings.languagePreference = value;
-                setLanguagePreferenceInMemory(value, appLocaleSources);
-                return { ok: true, normalizedKey: key, patch: { languagePreference: value }, globalUpdates: { languagePreference: value, displayLanguage: value === 'auto' ? undefined : value } };
             }
             case 'orchestratorPricingMode': {
                 const v = validateOrchestratorPricingMode(value);
@@ -6891,26 +6894,14 @@ export function createSidecarRuntimeProvider(
             await runBoundedWait(syncWork, remainingBudgetMs);
         }
         await syncPanelState();
-        const prevLang = getLanguage();
-        const langOverride = ctx.lang && isLanguage(ctx.lang) ? ctx.lang : undefined;
-        if (langOverride && langOverride !== prevLang) {
-            setLanguageInMemory(langOverride);
-        }
-        try {
-            const scope = displayScopeForWindow(ctx.viewMode, ctx.windowId, ctx.authScope, ctx.subject, ctx.privacyMasked === true);
-            const { params } = buildDocumentParams(
-                ctx.viewMode,
-                langOverride,
-                typeof ctx.privacyMasked === 'boolean' ? ctx.privacyMasked : undefined,
-                ctx.windowId,
-                scope, readPanelHistory(scope),
-            );
-            return renderDocumentHtml(params);
-        } finally {
-            if (langOverride && langOverride !== prevLang) {
-                setLanguageInMemory(prevLang);
-            }
-        }
+        const scope = displayScopeForWindow(ctx.viewMode, ctx.windowId, ctx.authScope, ctx.subject, ctx.privacyMasked === true);
+        const { params } = buildDocumentParams(
+            ctx.viewMode,
+            typeof ctx.privacyMasked === 'boolean' ? ctx.privacyMasked : undefined,
+            ctx.windowId,
+            scope, readPanelHistory(scope),
+        );
+        return renderDocumentHtml(params);
     }
 
     async function getSnapshot(
@@ -6930,8 +6921,7 @@ export function createSidecarRuntimeProvider(
             markConsumerPresence(true);
         }
         const viewMode: SidecarViewMode = query.viewMode || 'aux';
-        const langOverride = query.lang && isLanguage(query.lang) ? query.lang : undefined;
-        return buildSnapshotPayload(viewMode, langOverride, true, {
+        return buildSnapshotPayload(viewMode, true, {
             subject: query.subject,
             includeTabs: query.includeTabs,
             copyRegister: query.copyRegister,
@@ -7003,7 +6993,7 @@ export function createSidecarRuntimeProvider(
         };
         const actionSnapshot = (windowId = reqWindowId) => {
             invalidateAction();
-            return buildSnapshotPayload(viewMode, undefined, true, {
+            return buildSnapshotPayload(viewMode, true, {
                 ...panel,
                 ...(windowId ? { windowId } : {}),
                 privacyMasked: getLiveReqMasked(),
@@ -7249,24 +7239,6 @@ export function createSidecarRuntimeProvider(
                     ok: true,
                     result: { tab },
                     messages: [{ command: 'switchToTab', tab }],
-                    snapshot: actionSnapshot(),
-                };
-            }
-
-            case 'switchLanguage': {
-                const lang = action.lang;
-                if (!isLanguage(lang)) {
-                    return { ok: false, statusCode: 400, error: 'Invalid language' };
-                }
-                const batch = await commitSettingsBatch([['languagePreference', lang]], { fallbackKey: 'displayLanguage' });
-                if (!batch.ok) { return batchErr(batch); }
-                lastUpdatedTime = formatClockTime(new Date(lastPollAtMs || deps.now()), lang);
-                recomputeConversationResolution();
-                bumpStateRevision();
-                return {
-                    ok: true,
-                    result: { language: lang, committed: true },
-                    reload: true,
                     snapshot: actionSnapshot(),
                 };
             }
@@ -7528,6 +7500,12 @@ export function createSidecarRuntimeProvider(
                 return { ok: true, result: { dismissed: true, eventKey, committed: true }, messages: [{ command: 'recoveryBriefDismissed', eventKey }], snapshot: actionSnapshot() };
             }
 
+            case 'storageDiagnostics':
+            case 'optimizeStorage': {
+                const result = await runStorageAction(durableState, action);
+                return { ok: result.ok, result, messages: [result] };
+            }
+
             case 'exportSettingsBackup': {
                 const nowMs = deps.now();
                 const { payload, json } = buildSettingsBackupJson(getFullAppSettings(), pricingStore.getCustom(), nowMs);
@@ -7628,7 +7606,7 @@ export function createSidecarRuntimeProvider(
                     syncFromDurableStateIfChanged();
                     if (!receipt.committed) {
                         if (receipt.errorCode !== 'EFXCONFLICT') { return makeCommitFailureResponse(key, receipt, reqMasked); }
-                        const error = tBi('Currency changed.', '币种已更改。');
+                        const error = 'Currency changed.';
                         return fail(409, error, { messages: [{ command: 'configSaveFailed', key, error }, buildSyncSettingsControlsMessage(reqMasked)], snapshot: actionSnapshot() });
                     }
                     if (appSettings.appComposerRingEnabled || appSettings.appTopBarEnabled) { pushOverlayPayloadAsync(); }
@@ -7959,9 +7937,9 @@ export function createSidecarRuntimeProvider(
                     } else if (checkedAvail && checked.latestVersion) {
                         targetTagOrVersion = `v${checked.latestVersion.replace(/^v/i, '')}`;
                     } else if (!checkedAvail && checked.status !== 'error') {
-                        return mkRes(true, { type: 'pluginUpdateResult', command: 'pluginUpdateResult', ok: true, previousVersion: version, installedVersion: version, requiresReload: false, message: tBi(`Already on the latest version (v${version}).`, `当前已是最新版本（v${version}）。`) });
+                        return mkRes(true, { type: 'pluginUpdateResult', command: 'pluginUpdateResult', ok: true, previousVersion: version, installedVersion: version, requiresReload: false, message: `Already on the latest version (v${version}).` });
                     } else {
-                        const errMsg = (!reqMasked && checked.error) || tBi('No downloadable plugin release found. Run Check for Updates first.', '未找到可下载的插件版本，请先检查更新。');
+                        const errMsg = (!reqMasked && checked.error) || 'No downloadable plugin release found. Run Check for Updates first.';
                         return mkRes(false, { type: 'pluginUpdateResult', command: 'pluginUpdateResult', ok: false, previousVersion: version, installedVersion: version, requiresReload: false, message: errMsg, error: errMsg }, errMsg);
                     }
                 }
@@ -7977,14 +7955,14 @@ export function createSidecarRuntimeProvider(
                     bumpStateRevision();
                 }
                 const error = !applied.ok && reqMasked
-                    ? tBi('Plugin update failed.', '插件更新失败。') : (applied.error || applied.message);
+                    ? 'Plugin update failed.' : (applied.error || applied.message);
                 const msgPayload: Record<string, unknown> = {
                     type: 'pluginUpdateResult', command: 'pluginUpdateResult', ok: applied.ok,
                     previousVersion: applied.previousVersion, installedVersion: applied.installedVersion,
                     requiresReload: applied.ok ? true : Boolean(applied.requiresReload),
                     checksumVerified: applied.checksumVerified, rolledBack: applied.rolledBack,
                     targetPluginDir: reqMasked ? '[Redacted Plugin Dir]' : targetPluginDir,
-                    message: applied.ok ? ((!reqMasked && applied.message) || tBi(`Updated to v${applied.installedVersion}. Toggle the plugin Off -> On in Antigravity Customizations to reload (do not force-kill Antigravity).`, `已升级至 v${applied.installedVersion}。请在 Antigravity 插件管理中将插件关闭再重新开启以安全重载。`)) : error,
+                    message: applied.ok ? ((!reqMasked && applied.message) || `Updated to v${applied.installedVersion}. Toggle the plugin Off -> On in Antigravity Customizations to reload (do not force-kill Antigravity).`) : error,
                     ...(!applied.ok && error ? { error } : {}),
                 };
                 return mkRes(applied.ok, msgPayload, applied.ok ? undefined : error);
@@ -8155,9 +8133,9 @@ export function createSidecarRuntimeProvider(
                 const rulesPath = getGlobalRulesPath(home);
                 const maskedPath = getMaskedGlobalRulesPath(rulesPath);
                 const expectedPath = typeof action.expectedRulesPath === 'string' ? action.expectedRulesPath : undefined;
-                const grSymErr = tBi('Refused: global rules symlink rejected.', '已拒绝全局规则操作：不允许符号链接目标。');
-                const grTargetChanged = tBi('Global rules file changed. Reload it before continuing.', '全局规则文件已变化，请重新加载后再继续。');
-                const grInvalid = tBi('Global rules path is not accessible or is not a regular file.', '全局规则路径无法访问或并非常规文件。');
+                const grSymErr = 'Refused: global rules symlink rejected.';
+                const grTargetChanged = 'Global rules file changed. Reload it before continuing.';
+                const grInvalid = 'Global rules path is not accessible or is not a regular file.';
                 const mkGrErr = (command: string, statusCode: number, error: string, extra?: Record<string, unknown>): SidecarActionHttpBody => {
                     const p = { command, ok: false, error, path: reqMasked ? maskedPath : rulesPath, maskedPath, ...extra };
                     return { ok: false, statusCode, error, result: p, messages: [p] };
@@ -8176,12 +8154,12 @@ export function createSidecarRuntimeProvider(
                 }
                 if (action.command === 'saveGlobalRulesFile') {
                     if (typeof action.content !== 'string') {
-                        return mkGrErr('globalRulesSaveResult', 400, tBi('Global rules content must be a string.', '全局规则内容必须为字符串。'));
+                        return mkGrErr('globalRulesSaveResult', 400, 'Global rules content must be a string.');
                     }
                     const byteLen = Buffer.byteLength(action.content, 'utf8');
                     if (byteLen > GLOBAL_RULES_MAX_BYTES) {
                         const maxKiB = Math.round(GLOBAL_RULES_MAX_BYTES / 1024);
-                        return mkGrErr('globalRulesSaveResult', 413, tBi(`Global rules file exceeds the ${maxKiB} KiB limit.`, `全局规则内容超过 ${maxKiB} KiB 上限。`), {
+                        return mkGrErr('globalRulesSaveResult', 413, `Global rules file exceeds the ${maxKiB} KiB limit.`, {
                             errorCode: 'TOO_LARGE', maxBytes: GLOBAL_RULES_MAX_BYTES, sizeBytes: byteLen, tooLarge: true,
                         });
                     }
@@ -8200,13 +8178,13 @@ export function createSidecarRuntimeProvider(
                         }
                         const isConflict = writeCode === 'EEXIST';
                         if (isConflict) {
-                            return mkGrErr('globalRulesSaveResult', 409, tBi('Global rules file was created externally. Click Load & Edit before saving.', '全局规则文件已由外部创建，请先点击「加载并编辑」再保存。'), {
+                            return mkGrErr('globalRulesSaveResult', 409, 'Global rules file was created externally. Click Load & Edit before saving.', {
                                 errorCode: 'ALREADY_EXISTS', exists: true,
                             });
                         }
                         const isSym = /symlink|outside ~\/\.gemini/i.test(m), isNotFile = /not a regular file/i.test(m);
                         return mkGrErr('globalRulesSaveResult', isSym || isNotFile ? 403 : 500,
-                            isSym ? grSymErr : (isNotFile ? tBi('Target path is not a regular file.', '目标路径不是常规文件。') : tBi('Failed to save global rules file.', '保存全局规则文件失败。')),
+                            isSym ? grSymErr : (isNotFile ? 'Target path is not a regular file.' : 'Failed to save global rules file.'),
                             isSym ? { errorCode: 'SYMLINK_ESCAPE' } : undefined);
                     }
                 }
@@ -8215,7 +8193,7 @@ export function createSidecarRuntimeProvider(
                 const validationError = (check: ReturnType<typeof validateGlobalRulesRevealTarget>) => {
                     const error = check.errorCode === 'TARGET_CHANGED' ? grTargetChanged
                         : check.errorCode === 'SYMLINK_ESCAPE' ? grSymErr
-                            : check.statusCode === 404 ? tBi('Global rules directory does not exist yet.', '全局规则目录尚未创建。') : grInvalid;
+                            : check.statusCode === 404 ? 'Global rules directory does not exist yet.' : grInvalid;
                     return mkGrErr('globalRulesActionResult', check.statusCode ?? 403, error, {
                         action: actName, ...getGlobalRulesActionMetadata(check, reqMasked), errorCode: check.errorCode,
                     });
@@ -8232,7 +8210,7 @@ export function createSidecarRuntimeProvider(
                         }
                         if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') {
                             const isSym = /symlink|outside ~\/\.gemini/i.test(err instanceof Error ? err.message : String(err));
-                            return mkGrErr('globalRulesActionResult', isSym ? 403 : 500, isSym ? grSymErr : tBi('Failed to initialize global rules file.', '初始化全局规则文件失败。'), {
+                            return mkGrErr('globalRulesActionResult', isSym ? 403 : 500, isSym ? grSymErr : 'Failed to initialize global rules file.', {
                                 action: 'open', exists: false, ...(isSym ? { errorCode: 'SYMLINK_ESCAPE' } : {}),
                             });
                         }
@@ -8246,7 +8224,7 @@ export function createSidecarRuntimeProvider(
                     if (isOpen) { await (deps.openFileInOs ?? defaultOpenFileInOs)(check.resolvedPath); }
                     else { await deps.revealInOs(check.resolvedPath, Boolean(check.isDirectory)); }
                 } catch {
-                    return mkGrErr('globalRulesActionResult', 500, isOpen ? tBi('Failed to open global rules file.', '打开全局规则文件失败。') : tBi('Failed to reveal global rules file.', '定位全局规则文件失败。'), {
+                    return mkGrErr('globalRulesActionResult', 500, isOpen ? 'Failed to open global rules file.' : 'Failed to reveal global rules file.', {
                         action: actName, exists: Boolean(check.exists),
                     });
                 }
@@ -8423,7 +8401,7 @@ export function createSidecarRuntimeProvider(
                 const { status } = durableState.historyPublication;
                 const cliOnly = status === 'pending' && scan && scan === independentCliDays();
                 if (((status === 'pending' || action.cliOnly) && !cliOnly) || status === 'blocked') {
-                    return fail(409, tBi('History unavailable. Refresh to retry.', '历史暂不可用，请刷新重试。'));
+                    return fail(409, 'History unavailable. Refresh to retry.');
                 }
                 const liveMasked = getLiveReqMasked();
                 const baseOpts = buildCalendarRenderOptions(nowMs, liveMasked);
@@ -8539,6 +8517,199 @@ export function createSidecarRuntimeProvider(
                 return { ok: true, result: msg, messages: [msg, buildSyncSettingsControlsMessage(reqMasked)], snapshot: actionSnapshot() };
             }
 
+            case 'refreshPlans':
+            case 'createPlanScaffold':
+            case 'updatePlanStatus':
+            case 'assignPlanRole':
+            case 'linkPlanSession':
+            case 'togglePlanChecklistItem':
+            case 'buildPlanHandoff':
+            case 'previewPlanCliCommand':
+            case 'openPlanFile': {
+                const rawRoot = windowRoots()[0] ?? '';
+                const wsRoot = rawRoot.startsWith('file://') ? (() => { try { return fileURLToPath(rawRoot); } catch { return ''; } })() : rawRoot;
+                if (!wsRoot || !fs.existsSync(wsRoot)) {
+                    const errMsg = { command: 'planActionResult', ok: false, error: 'No active workspace directory found for .agents/plans.' };
+                    return { ok: false, error: errMsg.error, messages: [errMsg], snapshot: actionSnapshot() };
+                }
+                const plansCfg = resolvePlansConfig(appSettings);
+                const plansDir = resolvePlansDir(wsRoot, plansCfg.plansDir);
+                const defaults = plansCfg.defaults;
+                const rescan = () => {
+                    lastRoadmapPlans = scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults, nowMs: deps.now() });
+                    bumpStateRevision();
+                };
+                const parseExpectedMtime = (raw: unknown): number | undefined => {
+                    const n = Number(raw);
+                    return Number.isFinite(n) && n > 0 ? n : undefined;
+                };
+                const resolveTargetFile = () => resolvePlanFilePath(plansDir, lastRoadmapPlans, {
+                    planId: action.planId,
+                    relPath: action.relPath,
+                    filePath: action.filePath,
+                });
+                if (action.command === 'refreshPlans') {
+                    rescan();
+                    const probeFlight = planCliProbeScheduler.maybeProbe({
+                        plansDirExists: Boolean(lastRoadmapPlans?.exists),
+                        cliRunnerEnabled: plansCfg.cliRunnerEnabled,
+                        sectionVisible: true,
+                        explicitRefresh: true,
+                        overridePaths: appSettings.planCliPaths,
+                        nowMs: deps.now(),
+                    });
+                    if (probeFlight) {
+                        void probeFlight.then((res) => { lastPlanCliStatuses = res; bumpStateRevision(); }).catch(() => {});
+                    }
+                    const msgPayload = { command: 'planActionResult', ok: true, messageEn: 'Plans refreshed.' };
+                    return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'createPlanScaffold') {
+                    const count = lastRoadmapPlans?.plans.length ?? 0;
+                    const explicitId = typeof action.planId === 'string' && action.planId.trim() ? action.planId.trim() : '';
+                    const id = explicitId || nextFreePlanId(plansDir, 'task');
+                    const out = createPlanScaffold(plansDir, {
+                        id,
+                        title: typeof action.title === 'string' ? action.title : undefined,
+                        parentId: typeof action.parentId === 'string' ? action.parentId : null,
+                        goal: typeof action.goal === 'string' ? action.goal : undefined,
+                        defaults,
+                        initRoadmap: Boolean(action.initRoadmap ?? count === 0),
+                    });
+                    const okCreated = out.ok && out.created;
+                    if (okCreated) { rescan(); }
+                    const errText = out.error || (!out.created ? 'Plan already exists.' : undefined);
+                    const msgPayload = {
+                        command: 'planActionResult', ok: okCreated, error: errText,
+                        messageEn: 'Plan created in .agents/plans/.',
+                    };
+                    return { ok: okCreated, error: errText, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'updatePlanStatus') {
+                    const fp = resolveTargetFile();
+                    if (!fp) {
+                        rescan();
+                        const msgPayload = { command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' };
+                        return { ok: false, error: msgPayload.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                    }
+                    const out = updatePlanStatus(fp, plansDir, normalizePlanStatus(action.status), {
+                        workspaceRoot: wsRoot,
+                        defaults,
+                        expectedMtimeMs: parseExpectedMtime(action.mtimeMs),
+                    });
+                    if (out.ok || out.stale) { rescan(); }
+                    const msgPayload = { command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Status updated.' };
+                    return { ok: out.ok, error: out.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'assignPlanRole') {
+                    const fp = resolveTargetFile();
+                    if (!fp) {
+                        rescan();
+                        const msgPayload = { command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' };
+                        return { ok: false, error: msgPayload.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                    }
+                    const r = String(action.role || '');
+                    const role: PlanRole = r === 'planner' || r === 'reviewer' ? r : 'implementer';
+                    const out = assignPlanRole(fp, plansDir, role, normalizeOrchestratorProvider(action.provider), {
+                        workspaceRoot: wsRoot,
+                        defaults,
+                        expectedMtimeMs: parseExpectedMtime(action.mtimeMs),
+                    });
+                    if (out.ok || out.stale) { rescan(); }
+                    const msgPayload = { command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Role assigned.' };
+                    return { ok: out.ok, error: out.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'linkPlanSession') {
+                    const fp = resolveTargetFile();
+                    if (!fp) {
+                        rescan();
+                        const msgPayload = { command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' };
+                        return { ok: false, error: msgPayload.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                    }
+                    const r = String(action.role || '');
+                    const role: PlanRole = r === 'planner' || r === 'reviewer' ? r : 'implementer';
+                    const out = linkPlanSession(fp, plansDir, role, String(action.sessionId || ''), {
+                        workspaceRoot: wsRoot,
+                        defaults,
+                        expectedMtimeMs: parseExpectedMtime(action.mtimeMs),
+                    });
+                    if (out.ok || out.stale) { rescan(); }
+                    const msgPayload = { command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Session linked.' };
+                    return { ok: out.ok, error: out.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'togglePlanChecklistItem') {
+                    const fp = resolveTargetFile();
+                    if (!fp) {
+                        rescan();
+                        const msgPayload = { command: 'planActionResult', ok: false, stale: true, error: 'Plan not found — refreshed.' };
+                        return { ok: false, error: msgPayload.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                    }
+                    const out = togglePlanCheckbox(fp, plansDir, Number(action.line || 0), Boolean(action.checked), {
+                        workspaceRoot: wsRoot,
+                        defaults,
+                        expectedMtimeMs: parseExpectedMtime(action.mtimeMs),
+                        expectedText: typeof action.text === 'string' ? action.text : undefined,
+                    });
+                    if (out.ok || out.stale) { rescan(); }
+                    const msgPayload = { command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Checklist updated.' };
+                    return { ok: out.ok, error: out.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'openPlanFile') {
+                    const fp = resolveTargetFile();
+                    if (!fp) {
+                        const msgPayload = { command: 'planActionResult', ok: false, error: 'Refused to open file outside plans directory.' };
+                        return { ok: false, error: msgPayload.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                    }
+                    const msgPayload = {
+                        command: 'planActionResult',
+                        ok: true,
+                        messageEn: 'Plan path ready — open in your editor from .agents/plans/.',
+                    };
+                    return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                // buildPlanHandoff / previewPlanCliCommand
+                const snap = lastRoadmapPlans ?? scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults, nowMs: deps.now() });
+                const planId = typeof action.planId === 'string' ? action.planId : '';
+                const plan = planId ? (snap.plans.find(p => p.id === planId) ?? null) : null;
+                const m = String(action.mode || 'implement');
+                const mode: PlanHandoffMode = (m === 'plan' || m === 'review' || m === 'fix') ? m : 'implement';
+                const gitDiffStat = mode === 'review'
+                    ? await new Promise<string>((resolve) => {
+                        execFile('git', ['diff', '--stat'], { cwd: wsRoot, timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => {
+                            resolve(err ? '' : String(stdout ?? '').trim().slice(0, 4000));
+                        });
+                    })
+                    : '';
+                const handoff = buildPlanHandoffPrompt(plan, mode, { workspaceRoot: wsRoot, roadmapPath: snap.roadmapPath, gitDiffStat });
+                if (action.command === 'previewPlanCliCommand') {
+                    const spec = buildCliInvocation(plan, mode, handoff.prompt, resolveCliProfile(handoff.targetProvider, appSettings.planCliPaths), wsRoot);
+                    const msgPayload = {
+                        command: 'planCliPreviewResult',
+                        ok: true,
+                        mode,
+                        displayCommand: spec.displayCommand,
+                        note: plansCfg.cliRunnerEnabled
+                            ? 'Phase 2 opt-in is enabled (dry-run preview).'
+                            : 'Phase 2 CLI runner is disabled by default — use 1-click handoff or enable in Settings.',
+                    };
+                    return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (plan && mode === 'implement' && plan.status === 'todo') {
+                    updatePlanStatus(plan.filePath, plansDir, 'in_progress', { workspaceRoot: wsRoot, defaults, expectedMtimeMs: plan.mtimeMs });
+                    rescan();
+                }
+                const msgPayload = {
+                    command: 'planHandoffResult',
+                    ok: true,
+                    mode,
+                    planId: handoff.planId,
+                    targetProvider: handoff.targetProvider,
+                    prompt: handoff.prompt,
+                    maxRoundsWarning: handoff.maxRoundsWarning,
+                };
+                return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+            }
+
             case 'setupClaudeBridge':
             case 'removeClaudeBridge': {
                 const actionRes = action.command === 'setupClaudeBridge'
@@ -8562,7 +8733,6 @@ export function createSidecarRuntimeProvider(
                     ok: actionRes.ok,
                     conflict: Boolean(actionRes.conflict),
                     messageEn: reqMasked ? redactTextForPrivacy(actionRes.messageEn) : actionRes.messageEn,
-                    messageZh: reqMasked ? redactTextForPrivacy(actionRes.messageZh) : actionRes.messageZh,
                     ...(actionRes.error ? { error: reqMasked ? redactTextForPrivacy(actionRes.error) : actionRes.error } : {}),
                     bridgeStatus: outStatus,
                 };
@@ -8595,7 +8765,6 @@ export function createSidecarRuntimeProvider(
                     type: 'cdpLauncherResult', command: 'cdpLauncherResult', action: action.command, ok: launcherRes.ok,
                     launcherStatus: outCdpStatus.launcherStatus,
                     messageEn: reqMasked ? redactTextForPrivacy(launcherRes.messageEn) : launcherRes.messageEn,
-                    messageZh: reqMasked ? redactTextForPrivacy(launcherRes.messageZh) : launcherRes.messageZh,
                     ...(errOut ? { error: errOut } : {}), cdpStatus: outCdpStatus,
                 };
                 const syncMsg = { ...buildSyncSettingsControlsMessage(reqMasked), cdpStatus: outCdpStatus };
@@ -8644,9 +8813,10 @@ export function createSidecarRuntimeProvider(
         scheduledPollDelayMs = 0;
         abortController.abort();
         workspaceController.abort();
+        // A prior activity serialization can fail independently of the GM save.
+        persistActivityTracker();
         if (pendingActivityGmPersist) {
             try {
-                void globalState.update('activityTrackerState', activityTracker.serialize());
                 void globalState.update('gmTrackerState', gmTracker.serialize());
                 if (lastGMSummary) { void globalState.update('gmDetailedSummary', slimSummaryForPersistence(lastGMSummary)); }
             } catch { /* ignore partial fixtures */ }

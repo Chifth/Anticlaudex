@@ -213,14 +213,6 @@ export function getStyles(): string {
             margin-inline-end: 6px;
         }
 
-        .lang-switcher { flex-shrink: 0; }
-        .lang-btn {
-            padding: 2px 8px;
-            min-height: 24px;
-            white-space: nowrap;
-            transition: background-color var(--ed-dur-fast) var(--ed-ease);
-        }
-
         /* ─── Action & Toolbar Buttons ─── */
         .action-btn {
             appearance: none;
@@ -297,17 +289,6 @@ export function getStyles(): string {
             .topbar-title-left { grid-area: 1 / 1; }
             .masthead-context-bar { grid-area: 1 / 2; }
             .panel-topbar:has(.stale-badge) .masthead-context-bar { grid-area: 2 / 1 / 3 / -1; }
-            [data-lang="both"] .panel-topbar :is(.topbar-brand-text, .acct-popover-trigger > span:not(.acct-popover-dot), .lock-main-btn > span) {
-                display: grid;
-                line-height: 1.15;
-                text-align: start;
-            }
-            [data-lang="both"] .topbar-brand-text { font-size: 15px; }
-            [data-lang="both"] .panel-topbar :is(.topbar-title-left, .lock-main-btn) .bi-sep { display: none; }
-            [data-lang="both"] .panel-topbar :is(.topbar-title-left, .lock-main-btn) .bi-zh {
-                font-size: 11px;
-                font-weight: 450;
-            }
             .header-actions { grid-area: 1 / 3; }
             .tab-bar-wrapper { grid-column: 1 / -1; }
         }
@@ -394,8 +375,6 @@ export function getStyles(): string {
         }
         @media (min-width: 761px) {
             .tab-bar { grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.28fr) repeat(2, minmax(0, 1fr)); }
-            .tab-label-wide:has(.bi-zh) { display: grid; }
-            .tab-btn .bi-sep { display: none; }
         }
         @media (min-width: 761px) and (max-width: 860px) {
             .tab-btn { font-size: 12px; gap: 4px; }
@@ -433,16 +412,6 @@ export function getStyles(): string {
                 text-overflow: ellipsis;
             }
         }
-        @media (max-width: 920px) {
-            [data-lang="both"] .topbar-brand-text,
-            [data-lang="both"] .acct-popover-trigger > span:not(.acct-popover-dot) {
-                position: absolute;
-                clip-path: inset(50%);
-                width: 1px;
-                height: 1px;
-                overflow: hidden;
-            }
-        }
         @media (max-width: 700px) {
             .topbar-brand-text,
             .acct-popover-trigger > span:not(.acct-popover-dot) {
@@ -456,8 +425,6 @@ export function getStyles(): string {
             .topbar-title { column-gap: 4px; }
             .topbar-title-left { gap: 4px; }
             .header-actions { flex: 1; justify-content: flex-end; gap: 3px; }
-            .lang-switcher { margin-inline-end: auto; }
-            .lang-btn { padding-inline: 5px; }
             .panel-topbar .acct-popover-trigger { padding-inline: 6px; }
             .panel-topbar .acct-popover-dot { position: absolute; top: 2px; right: 2px; }
             .update-time { padding-inline-start: 2px; font-size: 11px; }
@@ -467,11 +434,9 @@ export function getStyles(): string {
         }
         @media (max-width: 420px) and (pointer: coarse) {
             .panel-topbar .header-actions { gap: 1px; }
-            .panel-topbar .lang-btn { padding-inline: 3px; }
         }
         @media (max-width: 350px) {
             .topbar-title-left h1 { position: absolute; clip-path: inset(50%); }
-            .lang-btn { padding-inline: 3px; }
         }
         @media (max-width: 310px) {
             .update-time { display: none; }

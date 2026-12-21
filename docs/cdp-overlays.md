@@ -1,6 +1,6 @@
 # App overlays and the CDP launcher
 
-[简体中文](zh/cdp-overlays.md) · [Home](../README.md)
+[Home](../README.md)
 
 In Antigravity App, open **+** for the narrow panel (`AUX_PANE`) or **Plugins → Context Monitor** for the wide panel (`SIDEBAR`). Both panels and their native status strip (HUD) work without CDP. The two optional overlays appear in the **App workspace**, not inside the panel.
 

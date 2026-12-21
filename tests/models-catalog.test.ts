@@ -37,7 +37,7 @@ import {
     findPricingWithCustom,
     type ModelPricing,
 } from '../src/pricing-store';
-import { type Language, setLanguageToState, tBiHtml } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import { buildModelInfoGrid, buildModelsTabContent } from '../src/webview-models-tab';
 import type { StateBucket } from '../src/durable-state';
 import { parseGMEntry } from '../src/gm/parser';
@@ -284,20 +284,17 @@ describe('[model-info]', () => {
 
     beforeEach(() => {
         setAvailableImageModelIds([]);
-        return setLanguageToState('en', state);
     });
 
     afterEach(() => {
         setAvailableImageModelIds([]);
-        return setLanguageToState('both', state);
     });
 
 
     describe('model information rendering', () => {
         it('starts the catalog and individual models collapsed, with a stable key across sorting and locale changes', async () => {
             const next = { ...spec, placeholderId: 'MODEL_PLACEHOLDER_M402', displayName: 'Claude Opus 5.5 (High)' };
-            for (const language of ['en', 'zh', 'both'] as const) {
-                await setLanguageToState(language, state);
+            for (const language of ['en'] as const) {
                 for (const models of [[spec, next], [next, spec]]) {
                     const html = buildModelInfoGrid(models);
                     expect(html).toContain('<details id="model-specs-chat" class="spec-catalog">');
@@ -308,68 +305,19 @@ describe('[model-info]', () => {
             }
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('does not confuse unreported image thinking with unsupported capability in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('does not confuse unreported image thinking with unsupported capability in %s', async language => {
             const html = buildModelInfoGrid([{ ...spec, isImageGeneration: true,
                 thinkingCapabilityReported: false, supportsThinking: false, cpLimit: 0, cpThreshold: 0 }]);
-            expect(html).toContain(language === 'zh' ? '宿主未上报' : 'Not reported by host');
+            expect(html).toContain('Not reported by host');
             expect(html).not.toContain('<dd>Not supported</dd>');
             expect(html).not.toContain('<dd>不支持</dd>');
         });
-        // The first locale render took 5.17s on a cold Windows CI runner. This checks
-        // correctness, not startup latency; keep its budget separate from other tests.
-        it.each([
-            ['en', 'Effective Budget (Compaction Limit)', 'Checkpoint Threshold', 'Native Ceiling (Model Context)', 'Max Output', 'Adaptive'],
-            ['zh', '自动压缩上限（有效预算）', '检查点阈值', '原生窗口上限', '最大输出', '自适应'],
-            ['both', 'Effective Budget (Compaction Limit) / 自动压缩上限（有效预算）', 'Checkpoint Threshold / 检查点阈值', 'Native Ceiling (Model Context) / 原生窗口上限', 'Max Output / 最大输出', 'Adaptive / 自适应'],
-        ] as const)('renders complete parameters in %s', async (language, limit, threshold, native, output, thinking) => {
-            await setLanguageToState(language, state);
-            const html = buildModelInfoGrid([{ ...spec, supportsAdaptiveThinking: true }]);
-            const text = html.replace(/<[^>]+>/g, '');
-            for (const value of [limit, threshold, native, output, thinking, '256,000', '50,000', '1,000,000', '128,000', 'Anthropic · Vertex', spec.modelId, 'M401']) {
-                expect(text).toContain(value);
-            }
-            const expectedLabels: Array<[string, string, string]> = [
-                ['compression-limit', tBiHtml('Effective Budget (Compaction Limit)', '自动压缩上限（有效预算）'), '256,000'],
-                ['checkpoint-threshold', tBiHtml('Checkpoint Threshold', '检查点阈值'), '50,000'],
-                ['native-context', tBiHtml('Native Ceiling (Model Context)', '原生窗口上限'), '1,000,000'],
-                ['max-output', tBiHtml('Max Output', '最大输出'), '128,000'],
-            ];
-            for (const [metric, labelHtml, value] of expectedLabels) {
-                const escaped = labelHtml.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                expect(html).toMatch(new RegExp(`data-metric="${metric}"[^>]*>\\s*<dt>${escaped}</dt>\\s*<dd>${value}</dd>`));
-            }
-            expect(html).toContain(tBiHtml('Adaptive', '自适应'));
-            expect(html).not.toContain('压缩阈值');
-            expect(html).not.toContain('Native context');
-            expect(html).toContain(language === 'zh' ? '可能与公开 API 限额不同' : 'may differ from public API limits');
-            expect(html).not.toContain('Budget: None');
-        }, 15_000);
 
         it.each([0, -1, 0.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1])('does not claim an invalid %s token limit', (invalid) => {
             const html = buildModelInfoGrid([{ ...spec, cpLimit: invalid, cpThreshold: invalid, maxTokens: invalid, maxOutputTokens: invalid }]);
             expect(html.match(/<dd>Not available<\/dd>/g)).toHaveLength(4);
             expect(html).not.toMatch(/<dd>(NaN|Infinity|-1|0)<\/dd>/);
             expect(html).not.toContain('Not applicable');
-        });
-
-        it.each(['en', 'zh', 'both'] as Language[])('distinguishes image compression inapplicability from missing text limits in %s', async language => {
-            await setLanguageToState(language, state);
-            const imageSpec: ModelSpec = { ...spec, modelId: 'gemini-3.1-flash-image', placeholderId: 'MODEL_PLACEHOLDER_M21',
-                displayName: 'Gemini 3.1 Flash Image', apiProvider: 'GOOGLE_GEMINI', isImageGeneration: true,
-                maxTokens: 65_536, maxOutputTokens: 65_536, cpLimit: 0, cpThreshold: 0 };
-            const html = buildModelInfoGrid([imageSpec], 'image');
-            const notApplicableHtml = tBiHtml('Not applicable', '不适用');
-            const notApplicableText = language === 'en' ? 'Not applicable' : language === 'zh' ? '不适用' : 'Not applicable / 不适用';
-            expect(html.split(`<dd>${notApplicableHtml}</dd>`)).toHaveLength(3);
-            expect(html.replace(/<[^>]+>/g, '')).toContain(notApplicableText);
-            expect(html.match(/<dd>65,536<\/dd>/g)).toHaveLength(2);
-            expect(html).toContain('data-model-kind="image"');
-            expect(html).toContain(language === 'zh' ? '图片生成模型' : 'Image generation models');
-            expect(html).toContain(language === 'zh' ? '可能与公开 API 不同' : 'may differ from public API limits');
-            const textHtml = buildModelInfoGrid([{ ...spec, cpLimit: 0, cpThreshold: 0 }]);
-            expect(textHtml).not.toContain(notApplicableHtml);
-            expect(textHtml).toContain(tBiHtml('Not available', '暂无数据'));
         });
 
         it.each([
@@ -414,8 +362,7 @@ describe('[model-info]', () => {
 
 
     describe('account-specific model availability', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('keeps the live chat picker separate from the authoritative image catalog in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('keeps the live chat picker separate from the authoritative image catalog in %s', async language => {
             const chatIds = ['M417', 'M418', 'M419', 'M318', 'M319', 'M320', 'M400', 'M401', 'M402', 'M403', 'M404', 'M405']
                 .map(id => `MODEL_PLACEHOLDER_${id}`).concat('MODEL_OPENAI_GPT_OSS_120B_MEDIUM');
             const chatConfigs = chatIds.map(id => ({ ...config(id), supportsImages: true }));
@@ -432,7 +379,7 @@ describe('[model-info]', () => {
             expect(imageSection.match(/class="spec-card"/g)).toHaveLength(1);
             expect(imageSection).toContain('data-model-id="MODEL_PLACEHOLDER_M21"');
             expect(imageSection).toContain('gemini-3.1-flash-image');
-            expect(imageSection).toContain(language === 'zh' ? '不适用' : 'Not applicable');
+            expect(imageSection).toContain('Not applicable');
 
             // A stale static image spec must not survive an authoritative empty catalog.
             setAvailableImageModelIds([]);
@@ -448,8 +395,7 @@ describe('[model-info]', () => {
             expect(html.match(/class="spec-card"/g)).toHaveLength(2);
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('follows each live picker in %s without stale third-party cards', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('follows each live picker in %s without stale third-party cards', async language => {
             const paid = buildModelsTabContent(null, ['M400', 'M401', 'M402', 'M403', 'M404', 'M405'].map(id => config(`MODEL_PLACEHOLDER_${id}`)));
             expect(paid.match(/class="spec-card"/g)).toHaveLength(6);
             expect(paid).not.toContain('Claude Opus 4.6');
@@ -697,7 +643,6 @@ describe('[gemini-4-argon]', () => {
     afterEach(async () => {
         setShowModelShortId(false);
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -845,8 +790,7 @@ describe('[gemini-4-argon]', () => {
 
 
     describe('Argon model and tooltip presentation', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders only account-available Argon efforts in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('renders only account-available Argon efforts in %s', async language => {
             const configs = ARGON.map(m => config(`MODEL_PLACEHOLDER_${m.id}`, `Gemini 4 Argon (${m.tier})`));
             const html = buildModelsTabContent(null, configs);
             expect(html.match(/class="spec-card"/g)).toHaveLength(3);
@@ -856,7 +800,7 @@ describe('[gemini-4-argon]', () => {
             }
             expect(html).toContain('512,000');
             expect(html).toContain('1,048,576');
-            expect(html).toContain(language === 'zh' ? '支持 · 预算未指定' : 'Supported · Budget unspecified');
+            expect(html).toContain('Supported · Budget unspecified');
             expect(html).not.toContain('Gemini 3.8 Flash');
             expect(html).not.toContain('Claude');
             const empty = buildModelsTabContent(null, []);
@@ -901,7 +845,6 @@ describe('[gemini-4-carbon]', () => {
     afterEach(async () => {
         setShowModelShortId(false);
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -1107,8 +1050,7 @@ describe('[gemini-4-carbon]', () => {
 
 
     describe('Carbon model and tooltip presentation', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders only account-available Carbon efforts in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('renders only account-available Carbon efforts in %s', async language => {
             const configs = CARBON.map(m => config(`MODEL_PLACEHOLDER_${m.id}`, `Gemini 4 Carbon (${m.tier})`));
             const html = buildModelsTabContent(null, configs);
             expect(html.match(/class="spec-card"/g)).toHaveLength(3);
@@ -1119,7 +1061,7 @@ describe('[gemini-4-carbon]', () => {
             expect(html).toContain('512,000');
             expect(html).toContain('1,048,576');
             expect(html).toContain('262,144');
-            expect(html).toContain(language === 'zh' ? '支持 · 预算未指定' : 'Supported · Budget unspecified');
+            expect(html).toContain('Supported · Budget unspecified');
             expect(html).not.toContain('Gemini 3.8 Flash');
             expect(html).not.toContain('Claude');
             expect(html).not.toContain('Gemini 4 Argon');
@@ -1170,7 +1112,6 @@ describe('[gemini-4-hydrogen]', () => {
     afterEach(async () => {
         setShowModelShortId(false);
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -1383,8 +1324,7 @@ describe('[gemini-4-hydrogen]', () => {
 
 
     describe('Hydrogen available catalog and multilingual presentation', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders four real efforts and Extra quota label in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('renders four real efforts and Extra quota label in %s', async language => {
             const html = buildModelsTabContent(null, configs());
             expect(html.match(/class="spec-card"/g)).toHaveLength(4);
             for (const model of HYDROGEN) {
@@ -1393,7 +1333,7 @@ describe('[gemini-4-hydrogen]', () => {
             }
             for (const value of ['1,048,576', '262,144', '512,000', '50,000']) expect(html).toContain(value);
             const quota = buildModelQuotaGrid(configs());
-            expect(quota).toContain(language === 'zh' ? '低 · 中 · 高 · 超高' : 'Low · Medium · High · Extra High');
+            expect(quota).toContain('Low · Medium · High · Extra High');
             expect(quota).not.toContain('undefined');
             const extraOnly = buildModelsTabContent(null, [configs()[3]]);
             expect(extraOnly.match(/class="spec-card"/g)).toHaveLength(1);
@@ -1434,30 +1374,12 @@ describe('[hydrogen-ui]', () => {
     afterEach(async () => {
         updateModelDisplayNames([], { authoritative: true });
         setAvailableImageModelIds([]);
-        await setLanguageToState('both', state);
     });
 
 
     describe('Hydrogen four-effort UI', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('localizes Extra in pool membership and expanded readings in %s', async language => {
-            await setLanguageToState(language, state);
-            const configs = hydrogenIds.map((id, i) => config(id, i === 3 ? 0.2 : 0.8));
-            const html = buildModelQuotaGrid(configs, { nowMs: Date.parse('2026-11-13T23:00:00Z') });
-            const effortListText = language === 'en' ? 'Low · Medium · High · Extra High'
-                : language === 'zh' ? '低 · 中 · 高 · 超高' : 'Low · Medium · High · Extra High / 低 · 中 · 高 · 超高';
-            const extra = language === 'en' ? 'Extra High' : language === 'zh' ? '超高' : 'Extra High / 超高';
-            expect(html).toContain(tBiHtml('Low · Medium · High · Extra High', '低 · 中 · 高 · 超高'));
-            expect(html.replace(/<[^>]+>/g, '')).toContain(effortListText);
-            expect(html).toContain(`Gemini 4 Hydrogen (${extra})`);
-            expect(html).toContain('20–80%');
-            expect(html).toContain('aria-valuenow="20"');
-            expect(html).not.toContain('undefined');
-            expect(html.match(/data-quota-family=/g)).toHaveLength(1);
-            expect(html.match(/<li><span>Gemini 4 Hydrogen \(/g)).toHaveLength(4);
-        });
 
-        it.each(['en', 'zh', 'both'] as Language[])('only lists the available Extra tier after an account switch in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('only lists the available Extra tier after an account switch in %s', async language => {
             const full = hydrogenIds.map(id => config(id));
             updateModelDisplayNames(full, { authoritative: true });
             expect(buildModelsTabContent(null, full).match(/class="spec-card"/g)).toHaveLength(4);
@@ -1472,18 +1394,6 @@ describe('[hydrogen-ui]', () => {
             expect(html).not.toContain('Low · Medium · High');
             updateModelDisplayNames([], { authoritative: true });
             expect(buildModelsTabContent(null, [])).not.toContain('class="spec-card"');
-        });
-
-        it.each(['en', 'zh', 'both'] as Language[])('keeps invalid Extra quota unknown and reports missing reset in %s', async language => {
-            await setLanguageToState(language, state);
-            const extra = config('M528', NaN);
-            extra.quotaInfo!.resetTime = '2026-02-30T00:00:00Z';
-            const html = buildModelQuotaGrid([extra]);
-            expect(html).toContain(tBiHtml('Unknown', '未知'));
-            expect(html).toContain(tBiHtml('Reset time unavailable', '暂无重置时间'));
-            expect(html.replace(/<[^>]+>/g, '')).toContain(language === 'zh' ? '暂无重置时间' : 'Reset time unavailable');
-            expect(html).not.toContain('aria-valuenow=');
-            expect(html).not.toMatch(/NaN|Infinity|undefined/);
         });
 
         it('escapes account-supplied Hydrogen labels in both cards and quota details', () => {

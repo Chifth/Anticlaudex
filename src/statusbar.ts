@@ -41,15 +41,10 @@ import {
 } from './models';
 import {
     t,
-    tBi,
     tReg,
     getLanguage,
     getCopyRegister,
     isCopyRegister,
-    isLanguage,
-    isLanguagePreference,
-    getIdeLocaleSources,
-    resolvePerViewEffectiveLanguage,
     formatNumber,
     formatQuotaCapBaselineBadge,
     formatQuotaCapMixShiftNote,
@@ -57,7 +52,6 @@ import {
     formatQuotaCapValueText,
     type CopyRegister,
     type Language,
-    type LanguagePreference,
 } from './i18n';
 import type { CanonicalTabId } from './core/tab-routes';
 import {
@@ -154,6 +148,7 @@ import {
     DEFAULT_PROMPT_CACHE_TTL_SECONDS,
     formatCompactAge,
     isContextCacheCold,
+    isQuotaDataStale,
     type AgentActivityIndicator,
     type AgentActivityStateMap,
     type AntigravityPoolContexts,
@@ -683,12 +678,6 @@ function formatSpeedForRegister(
     if (tokPerSec === null || tokPerSec === undefined || !Number.isFinite(tokPerSec) || tokPerSec <= 0) {
         return '—';
     }
-    if (lang === 'zh' && register === 'plain') {
-        const v = tokPerSec >= 999.95
-            ? `${(tokPerSec / 1000).toFixed(1)}k`
-            : tokPerSec.toFixed(1);
-        return tReg('perf.speedUnit', { v }, 'plain', 'zh');
-    }
     return formatSpeed(tokPerSec);
 }
 
@@ -840,7 +829,6 @@ export class StatusBarManager {
     private statusBarSurface: string | undefined;
     private resolvedTheme?: { key: string; value: ResolvedStatusBarTheme };
     private explicitCopyRegister: CopyRegister | undefined;
-    private explicitLanguagePref: LanguagePreference | undefined;
     private explicitContextWarnPct: number | undefined;
     private explicitContextCriticalPct: number | undefined;
     private lastEventHostThemeKind: number | undefined;
@@ -929,11 +917,6 @@ export class StatusBarManager {
         this.explicitCopyRegister = register && isCopyRegister(register) ? register : undefined;
     }
 
-    /** Optional programmatic override for `languagePreference: 'auto' | 'zh' | 'en' | 'both'`. */
-    setLanguagePreferenceOverride(pref: LanguagePreference | undefined): void {
-        this.explicitLanguagePref = pref && isLanguagePreference(pref) ? pref : undefined;
-    }
-
     /** Optional programmatic override for context warning/critical thresholds (`40 <= warnPct < criticalPct <= 99`). */
     setContextThresholds(opts: { warnPct?: number | null; criticalPct?: number | null } | null): void {
         if (!opts) {
@@ -977,20 +960,6 @@ export class StatusBarManager {
     }
 
     private resolveActiveLanguage(): Language {
-        if (this.explicitLanguagePref) {
-            if (isLanguage(this.explicitLanguagePref)) {
-                return this.explicitLanguagePref;
-            }
-            return resolvePerViewEffectiveLanguage('auto', getIdeLocaleSources());
-        }
-        const cfg = vscode.workspace.getConfiguration('anticlaudex');
-        const cfgPref = cfg.get<string | undefined>('languagePreference', undefined);
-        if (cfgPref && isLanguage(cfgPref)) {
-            return cfgPref;
-        }
-        if (cfgPref === 'auto') {
-            return resolvePerViewEffectiveLanguage('auto', getIdeLocaleSources());
-        }
         return getLanguage();
     }
 
@@ -1770,8 +1739,8 @@ export class StatusBarManager {
                 : '';
             const value = compactVal ? `Q${pctStr}·${compactVal}` : pctStr;
             quota = this.quotaWindowMode === '5h' && this.quotaDirectionMode === 'remaining'
-                ? `$(layers) ${value} ${tBi('left', '剩余')}`
-                : `$(layers) ${tBi(quotaProj.metricLabelEn, quotaProj.metricLabelZh)} ${value}`;
+                ? `$(layers) ${value} ${'left'}`
+                : `$(layers) ${quotaProj.metricLabelEn} ${value}`;
         }
         if (this.displayPrefs.showResetCountdown && id) {
             const resetTimeMs = selected?.resetTimeMs;
@@ -1793,7 +1762,7 @@ export class StatusBarManager {
         const speedModeSuffix = this.speedMetricMode === 'e2e' ? ' E2E' : '';
         const speedSegment = this.displayPrefs.showSpeed && speed !== null && speed > 0
             ? `$(pulse) ${formatSpeedForRegister(speed, activeLang, activeRegister)}${speedModeSuffix}` : '';
-        const cacheLabel = activeLang === 'zh' ? '缓存' : 'Cache';
+        const cacheLabel = 'Cache';
         const cacheSegment = this.displayPrefs.showCacheHit
             && primary
             && primary.totalPromptTokens > 0
@@ -1842,7 +1811,8 @@ export class StatusBarManager {
         groupForValue?: ModelQuotaGroup;
         modelKeyForValue?: string;
         agentState?: AgentActivityIndicator;
-    }): { text: string; severity: StatusBarSeverity } {
+        isStale?: boolean;
+    }): { text: string; severity: StatusBarSeverity; muted?: boolean } {
         const frac5h = opts.window5h?.remainingFraction ?? null;
         const frac7d = opts.window7d?.remainingFraction ?? null;
         const hasExpired5h = Boolean(opts.window5h?.expired);
@@ -1855,25 +1825,27 @@ export class StatusBarManager {
         const displayWindowKey: '5h' | '7d' = useWeekly ? '7d' : '5h';
         const displayWin = useWeekly ? opts.window7d : opts.window5h;
         const displayFrac = displayWin?.remainingFraction ?? null;
+        const stale = Boolean(opts.isStale && displayFrac !== null);
 
         const healthPct = displayFrac !== null
             ? Math.round(Math.max(0, Math.min(1, displayFrac)) * 100)
             : minRemainingFractionPercent(frac5h, frac7d);
-        const dot = quotaHealthDot(healthPct);
+        const dot = stale ? '⚪' : quotaHealthDot(healthPct);
         const statusGlyph = opts.agentState?.isRunning
             ? '$(loading~spin)'
             : ((opts.agentState?.unreadCompleted ?? 0) > 0 ? `${dot}$(bell-dot)` : dot);
 
         if (!this.displayPrefs.showQuota) {
-            return { text: `${statusGlyph} ${opts.label}`, severity: 'ok' };
+            return { text: `${statusGlyph} ${opts.label}`, severity: 'ok', ...(stale ? { muted: true } : {}) };
         }
 
         const isUsedDir = this.quotaDirectionMode === 'used';
         let pctText = displayWindowKey === '5h' && hasExpired5h
-            ? tBi('Reset…', '重置中…')
+            ? 'Reset…'
             : 'N/A';
         if (displayFrac !== null) {
-            const pctStr = quotaLabel(displayFrac, isUsedDir);
+            const pctRaw = quotaLabel(displayFrac, isUsedDir);
+            const pctStr = stale ? `~${pctRaw}` : pctRaw;
             const compactVal = opts.groupForValue && opts.modelKeyForValue && this.isShowQuotaValueEnabled()
                 ? this.resolveCompactBarQuotaValue(opts.groupForValue, opts.modelKeyForValue, displayWindowKey, displayFrac)
                 : '';
@@ -1896,14 +1868,17 @@ export class StatusBarManager {
 
         const parts = [`${statusGlyph} ${opts.label} ${pctText}`];
         if (resetPart) { parts.push(resetPart); }
-        const severity: StatusBarSeverity = weeklyCritical
-            ? 'critical'
-            : (displayFrac === null
-                ? 'ok'
-                : (displayFrac <= 0.10 ? 'critical' : (displayFrac <= 0.20 ? 'warning' : 'ok')));
+        const severity: StatusBarSeverity = stale
+            ? 'ok'
+            : (weeklyCritical
+                ? 'critical'
+                : (displayFrac === null
+                    ? 'ok'
+                    : (displayFrac <= 0.10 ? 'critical' : (displayFrac <= 0.20 ? 'warning' : 'ok'))));
         return {
             text: parts.join(' '),
             severity,
+            ...(stale ? { muted: true } : {}),
         };
     }
 
@@ -1946,9 +1921,9 @@ export class StatusBarManager {
         if (!isContextCacheCold(sess.lastUpdatedMs, ttl, nowMs)) { return ''; }
         const age = formatCompactAge(nowMs - (sess.lastUpdatedMs ?? nowMs));
         const costPart = typeof sess.coldResumeCostUsd === 'number' && Number.isFinite(sess.coldResumeCostUsd) && sess.coldResumeCostUsd > 0
-            ? ` · ${tBi('resume', '续聊重缓存')} ~${this.formatDisplayCost(sess.coldResumeCostUsd, 'standard')} · ${tBi('new', '新对话')} ${this.formatDisplayCost(0, 'standard')}`
+            ? ` · ${'resume'} ~${this.formatDisplayCost(sess.coldResumeCostUsd, 'standard')} · ${'new'} ${this.formatDisplayCost(0, 'standard')}`
             : '';
-        return ` *(↺ ${tBi('cold', '已过期')} ${age}${costPart})*`;
+        return ` *(↺ ${'cold'} ${age}${costPart})*`;
     }
 
     private buildExternalStatusTokens(
@@ -1956,7 +1931,7 @@ export class StatusBarManager {
         activeBarKeys = new Set<string>(),
     ): Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }> {
         if (this.displayPrefs.separateProviderItems || !this.externalProviders) { return []; }
-        const out: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string }> = [];
+        const out: Array<{ text: string; severity: StatusBarSeverity; sepBefore: string; slotKey?: string; itemName?: string; muted?: boolean }> = [];
         const addExternal = (agg: import('./providers/types').ProviderAggregateSnapshot, label: string, keyPrefix: string, agentKey: 'claude-code' | 'codex') => {
             if (!this.isExternalProviderVisible(agg)) { return; }
             const toWin = (w: import('./providers/types').ProviderQuotaWindow | null | undefined) => w
@@ -1967,6 +1942,7 @@ export class StatusBarManager {
                 : null;
             const win5h = toWin(agg.quota?.fiveHour);
             const win7d = toWin(agg.quota?.weekly);
+            const isStale = Boolean(agg.quota && isQuotaDataStale(agg.quota.updatedAtMs, nowMs));
             const trackedState = this.agentActivityState[agentKey];
             const agentState: AgentActivityIndicator | undefined = (trackedState || agg.isRunning)
                 ? {
@@ -1982,6 +1958,7 @@ export class StatusBarManager {
                 activeBarKeys,
                 nowMs,
                 agentState,
+                isStale,
             });
             const displayName = agentKey === 'codex' ? 'Codex' : 'Claude Code';
             out.push({
@@ -1990,6 +1967,7 @@ export class StatusBarManager {
                 sepBefore: ' | ',
                 slotKey: `${keyPrefix}:quota`,
                 itemName: displayName,
+                ...(quotaPart.muted ? { muted: true } : {}),
             });
             if (agg.activeSession) {
                 const isCold = !agentState?.isRunning && isContextCacheCold(
@@ -2149,7 +2127,7 @@ export class StatusBarManager {
         if (this.displayPrefs.showSpeed && speed !== null && speed > 0) {
             tokens.push({ text: `$(pulse) ${formatSpeedForRegister(speed, activeLang, activeRegister)}${speedModeSuffix}`, severity: 'ok', sepBefore: ' | ' });
         }
-        const cacheLabel = activeLang === 'zh' ? '缓存' : 'Cache';
+        const cacheLabel = 'Cache';
         if (this.displayPrefs.showCacheHit && primary && primary.totalPromptTokens > 0 && primary.tokenCacheHitRate !== null) {
             tokens.push({ text: `${cacheLabel} ${formatCachePercent(primary.tokenCacheHitRate)}`, severity: 'ok', sepBefore: ' | ' });
         }
@@ -2326,10 +2304,10 @@ export class StatusBarManager {
                 .replace(/\$\(anticlaudex-claude[^)]*\)/g, 'Claude')
                 .replace(/\$\(anticlaudex-codex[^)]*\)/g, 'Codex')
                 .replace('$(layers)', () => this.quotaWindowMode === '5h' && this.quotaDirectionMode === 'remaining'
-                    ? tBi('5-hour quota', '5 小时配额') : '')
-                .replace('$(clock)', () => tBi('Reset in', '距离重置还有'))
-                .replace('$(zap)', () => tBi('AI credits', 'AI 积分'))
-                .replace('$(pulse)', () => tBi('Speed', '生成速度'))
+                    ? '5-hour quota' : '')
+                .replace('$(clock)', () => 'Reset in')
+                .replace('$(zap)', () => 'AI credits')
+                .replace('$(pulse)', () => 'Speed')
                 .replace('$(credit-card)', () => t('telemetry.cost'))
                 .replace(/\$\([^)]*\)\s*/g, '').trim());
         const nextAriaLabel = [t('statusBar.name'), state, ...spoken].join(' · ');
@@ -2621,7 +2599,7 @@ export class StatusBarManager {
         const rawTitle = normalizeHoverLine(usage.title || '') || t('panel.currentSessionLabel');
         const title = formatHoverText(rawTitle, mode === 'compact' ? 30 : 44);
         const stepsSuffix = usableCount(usage.stepCount) && usage.stepCount > 0
-            ? ` · ${formatNumber(usage.stepCount)} ${tBi(usage.stepCount === 1 ? 'step' : 'steps', '步')}`
+            ? ` · ${formatNumber(usage.stepCount)} ${usage.stepCount === 1 ? 'step' : 'steps'}`
             : '';
 
         let modelOrOrchSegment: string;
@@ -2633,12 +2611,12 @@ export class StatusBarManager {
             const execName = localizePickerEffortLabel(execId, getModelDisplayName(execId), lang);
             const isCrossPool = getQuotaPoolKey(planId) !== getQuotaPoolKey(execId);
             const crossBadge = isCrossPool ? ` *(${t('orchestrator.crossPool')})*` : '';
-            modelOrOrchSegment = `$(git-branch) **${tBi('Orchestrator', '编排')}** · ${formatInlineCode(planName, 34)} → ${formatInlineCode(execName, 34)}${crossBadge}`;
+            modelOrOrchSegment = `$(git-branch) **${'Orchestrator'}** · ${formatInlineCode(planName, 34)} → ${formatInlineCode(execName, 34)}${crossBadge}`;
         } else {
             const id = resolveModelId(usage.model) || usage.model;
             const name = localizePickerEffortLabel(id, usage.modelDisplayName, lang);
             const model = formatHoverText(name, mode === 'compact' ? 32 : 46);
-            const accuracy = usage.isEstimated ? tBi('Estimated', '估算') : tBi('Measured', '实测');
+            const accuracy = usage.isEstimated ? 'Estimated' : 'Measured';
             modelOrOrchSegment = `$(hubot) ${model} · ${accuracy}`;
         }
 
@@ -2691,7 +2669,7 @@ export class StatusBarManager {
             ? (projection.isOverflow || (unroundedPct !== null && unroundedPct >= DEFAULT_CONTEXT_OVERFLOW_PCT))
             : (unroundedPct !== null && unroundedPct >= DEFAULT_CONTEXT_OVERFLOW_PCT);
         const basisSuffix = projection && projection.actualBasis === 'native' && projection.hasDualCap
-            ? ` *(${tBi('Native', '原生窗口')})*`
+            ? ` *(${'Native'})*`
             : '';
         const remaining = getContextRemaining(used, limit);
         const lines: string[] = [];
@@ -2701,12 +2679,12 @@ export class StatusBarManager {
         if (used !== null && limit !== null && percent !== null) {
             const number = full ? (n: number) => formatNumber(n) : formatTokenCount;
             const unicodeGauge = `\`${buildUnicodeGauge(gaugePct, 8)}\``;
-            const svgAlt = lang === 'zh' ? '上下文构成' : 'Context';
+            const svgAlt = 'Context';
             const activeGauge = contextSvgDataUri
                 ? `![${svgAlt}](${contextSvgDataUri})`
                 : unicodeGauge;
             const buildLead = (gaugeToken: string) =>
-                `$(dashboard) **${tBi('Context', '上下文')}** ${gaugeToken} **${pctLabel}**${basisSuffix} · **${number(used)}** / ${number(limit)} tokens`;
+                `$(dashboard) **${'Context'}** ${gaugeToken} **${pctLabel}**${basisSuffix} · **${number(used)}** / ${number(limit)} tokens`;
             const unicodeLead = buildLead(unicodeGauge);
             const primaryLead = buildLead(activeGauge);
             compactLines.push(unicodeLead);
@@ -2715,11 +2693,11 @@ export class StatusBarManager {
                 nonSvgLines.push(unicodeLead);
             } else {
                 const nearWarn = compactionWarn
-                    ? ` · $(warning) ${tBi('Near compression', '接近自动压缩')}`
+                    ? ` · $(warning) ${'Near compression'}`
                     : '';
                 if (!full) {
                     const remInline = remaining
-                        ? ` · ${tBi('Remaining', '剩余')} **${number(remaining.tokens)}** (${remaining.percent.toFixed(1)}%)`
+                        ? ` · ${'Remaining'} **${number(remaining.tokens)}** (${remaining.percent.toFixed(1)}%)`
                         : '';
                     lines.push(`${primaryLead}${remInline}${nearWarn}`);
                     nonSvgLines.push(`${unicodeLead}${remInline}${nearWarn}`);
@@ -2727,7 +2705,7 @@ export class StatusBarManager {
                     const buildFullLead = (leadStr: string): string => {
                         const subParts: string[] = [leadStr];
                         if (remaining) {
-                            subParts.push(`· ${tBi('Remaining', '剩余')} **${number(remaining.tokens)}** (${remaining.percent.toFixed(1)}%)`);
+                            subParts.push(`· ${'Remaining'} **${number(remaining.tokens)}** (${remaining.percent.toFixed(1)}%)`);
                             const detailParts: string[] = [];
                             if (usableCount(usage.totalOutputTokens) && usage.totalOutputTokens > 0) {
                                 detailParts.push(`${t('tooltip.modelOutput')} ${formatTokenCount(usage.totalOutputTokens)}`);
@@ -2749,7 +2727,7 @@ export class StatusBarManager {
                 }
             }
         } else {
-            const unavail = tBi('Context measurement unavailable', '暂无上下文计量');
+            const unavail = 'Context measurement unavailable';
             lines.push(unavail);
             nonSvgLines.push(unavail);
             compactLines.push(unavail);
@@ -2765,13 +2743,13 @@ export class StatusBarManager {
             criticalAlerts.push(`$(fold) ${label}${detail}`);
         }
         if (usage.hasGaps) {
-            criticalAlerts.push(`$(warning) ${tBi('Some steps are missing', '部分步骤缺失')}`);
+            criticalAlerts.push(`$(warning) ${'Some steps are missing'}`);
         }
         if (isOverflow) {
-            criticalAlerts.push(`$(fold) ${tBi('Above the context limit', '已超过上下文上限')}`);
+            criticalAlerts.push(`$(fold) ${'Above the context limit'}`);
         }
         if (usage.imageGenerationIncomplete) {
-            criticalAlerts.push(`$(warning) ${tBi('Image workflow data is incomplete', '图片工作流数据不完整')}`);
+            criticalAlerts.push(`$(warning) ${'Image workflow data is incomplete'}`);
         }
 
         lines.push(...criticalAlerts);
@@ -2803,14 +2781,14 @@ export class StatusBarManager {
             : '';
 
         const statusBadge = latest.status === 'error'
-            ? `$(error) ${tBi('Error', '失败')}`
+            ? `$(error) ${'Error'}`
             : latest.status === 'retried'
-                ? `$(warning) ${tBi(`Retry ×${latest.retries}`, `重试 ×${latest.retries}`)}`
-                : `$(pass-filled) ${tBi('OK', '成功')}`;
+                ? `$(warning) ${`Retry ×${latest.retries}`}`
+                : `$(pass-filled) ${'OK'}`;
 
         const header = `$(history) **${t('telemetry.latestCall')}** · ${formatInlineCode(localizedModelLabel, 44)}${rawSlugSuffix} · ${statusBadge}`;
         const thinkSuffix = latest.thinkingTokens > 0
-            ? ` *(${tBi('think', '思考')} ${formatTokenCount(latest.thinkingTokens)})*`
+            ? ` *(${'think'} ${formatTokenCount(latest.thinkingTokens)})*`
             : '';
         const inOutCell = `${formatNumber(latest.inputTokens)} / ${formatNumber(latest.outputTokens)}${thinkSuffix}`;
         const cacheCell = latest.cacheHitRate !== null
@@ -2844,7 +2822,7 @@ export class StatusBarManager {
             priority: full ? 1 : 3,
             lines: [
                 header,
-                `| ${tBi('In / Out', '输入 / 输出')} | ${tBi('Cache', '缓存命中')} | ${t('telemetry.cost')} | ${tBi('TTFT / Total · Speed', '首字 / 总耗时 · 速度')} |`,
+                `| ${'In / Out'} | ${'Cache'} | ${t('telemetry.cost')} | ${'TTFT / Total · Speed'} |`,
                 '| :--- | ---: | ---: | ---: |',
                 `| ${inOutCell} | ${cacheCell} | ${costCell} | ${timingSpeedCell} |`,
             ],
@@ -2885,8 +2863,8 @@ export class StatusBarManager {
         if (speed !== null) {
             compactParts.push(`**${fmtSpd(speed)}**${this.speedMetricMode === 'e2e' ? ' E2E' : ''}`);
         }
-        if (ttft !== null) { compactParts.push(`${tBi('TTFT', '首字')} ${formatLatency(ttft)}`); }
-        if (cacheRate !== null) { compactParts.push(`${tBi('Cache', '缓存')} ${formatCachePercent(cacheRate)}`); }
+        if (ttft !== null) { compactParts.push(`${'TTFT'} ${formatLatency(ttft)}`); }
+        if (cacheRate !== null) { compactParts.push(`${'Cache'} ${formatCachePercent(cacheRate)}`); }
         const compactCostParts: string[] = [];
         if (sessionCost !== null) {
             compactCostParts.push(`${t('telemetry.sessionCost')} **${this.formatDisplayCost(sessionCost)}**`);
@@ -2898,9 +2876,9 @@ export class StatusBarManager {
         }
         const compactLines: string[] = [];
         if (compactParts.length > 0 && compactCostParts.length > 0) {
-            compactLines.push(`$(pulse) **${tBi('Speed & Prompt Cache', '速度与提示词缓存')}** · ${compactParts.join(' · ')} · ${compactCostParts.join(' · ')}`);
+            compactLines.push(`$(pulse) **${'Speed & Prompt Cache'}** · ${compactParts.join(' · ')} · ${compactCostParts.join(' · ')}`);
         } else if (compactParts.length > 0) {
-            compactLines.push(`$(pulse) **${tBi('Speed & Prompt Cache', '速度与提示词缓存')}** · ${compactParts.join(' · ')}`);
+            compactLines.push(`$(pulse) **${'Speed & Prompt Cache'}** · ${compactParts.join(' · ')}`);
         } else if (compactCostParts.length > 0) {
             compactLines.push(`$(credit-card) **${t('telemetry.cost')}** · ${compactCostParts.join(' · ')}`);
         }
@@ -2910,29 +2888,29 @@ export class StatusBarManager {
 
         const scopeMeta: string[] = [];
         if (primary && primary.totalCalls > 0) {
-            scopeMeta.push(`${primary.totalCalls} ${tBi(primary.totalCalls === 1 ? 'call' : 'calls', '次调用')}`);
+            scopeMeta.push(`${primary.totalCalls} ${primary.totalCalls === 1 ? 'call' : 'calls'}`);
             const warmth = formatCacheWarmthShort(primary.latestCacheState);
             if (warmth) { scopeMeta.push(warmth); }
         }
         const metaSuffix = scopeMeta.length > 0 ? ` *(${scopeMeta.join(' · ')})*` : '';
-        const title = `$(graph) **${tBi('Speed & Prompt Cache', '速度与提示词缓存')}**${metaSuffix}`;
+        const title = `$(graph) **${'Speed & Prompt Cache'}**${metaSuffix}`;
 
         const rows: string[] = [];
 
         // Row 1: Cost (Session / Today / Savings or Unpriced)
         if (sessionCost !== null || todayCost !== null || sessionUnpriced) {
             const sessionCell = sessionCost !== null
-                ? `**${this.formatDisplayCost(sessionCost)}**${sessionUnpriced ? ` *(${tBi('partial', '部分')})*` : ''}`
+                ? `**${this.formatDisplayCost(sessionCost)}**${sessionUnpriced ? ` *(${'partial'})*` : ''}`
                 : (sessionUnpriced ? t('telemetry.unpriced') : '—');
             const todayCell = todayCost !== null
-                ? `**${this.formatDisplayCost(todayCost)}**${todayUnpriced ? ` *(${tBi('partial', '部分')})*` : ''}`
+                ? `**${this.formatDisplayCost(todayCost)}**${todayUnpriced ? ` *(${'partial'})*` : ''}`
                 : '—';
             let costNote = '—';
             if (primary?.estCacheSavingsUsd !== null && primary?.estCacheSavingsUsd !== undefined && primary.estCacheSavingsUsd >= 0.0001) {
                 const savedSigned = this.formatDisplaySavings(primary.estCacheSavingsUsd);
                 if (savedSigned !== '—') {
                     const savedPositive = savedSigned.replace(/^>?-/, '');
-                    costNote = tBi(`est. ${savedSigned}`, `缓存省 ${savedPositive}`);
+                    costNote = `est. ${savedSigned}`;
                 }
             } else if (sessionCost !== null && sessionUnpriced) {
                 costNote = t('telemetry.unpriced');
@@ -2942,7 +2920,7 @@ export class StatusBarManager {
 
         // Row 2: Prompt Cache
         if (primary && cacheRate !== null) {
-            const ratioCell = `${primary.cachedCallCount}/${primary.totalCalls} ${tBi(primary.totalCalls === 1 ? 'call' : 'calls', '次')}`;
+            const ratioCell = `${primary.cachedCallCount}/${primary.totalCalls} ${primary.totalCalls === 1 ? 'call' : 'calls'}`;
             const detailParts: string[] = [
                 `${formatTokenCount(primary.totalCacheReadTokens)}/${formatTokenCount(primary.totalPromptTokens)} tokens`,
             ];
@@ -2950,14 +2928,14 @@ export class StatusBarManager {
                 detailParts.push(`${t('telemetry.blendedInput')} ${this.formatDisplayPerMillion(extras.blendedInputUsdPerMillion)}`);
             }
             if (full && primary.totalCacheCreationTokens > 0) {
-                detailParts.push(`${tBi('write', '写入')} ${formatTokenCount(primary.totalCacheCreationTokens)}`);
+                detailParts.push(`${'write'} ${formatTokenCount(primary.totalCacheCreationTokens)}`);
             }
             if (this.cachedPromptCacheTtl && this.cachedPromptCacheTtl.ttlEstimateState !== 'unknown') {
                 const ttlBadge = this.cachedPromptCacheTtl.ttlEstimateState === 'warm'
-                    ? tBi('5m TTL warm', '5m TTL 热')
+                    ? '5m TTL warm'
                     : this.cachedPromptCacheTtl.ttlEstimateState === 'cooling'
-                        ? tBi('5m TTL cooling', '5m TTL 冷却中')
-                        : tBi('5m TTL cold', '5m TTL 已过期');
+                        ? '5m TTL cooling'
+                        : '5m TTL cold';
                 detailParts.push(ttlBadge);
             }
             rows.push(`| ${t('telemetry.promptCache')} | **${formatCachePercent(cacheRate)}** | ${ratioCell} | ${detailParts.join(' · ')} |`);
@@ -2972,19 +2950,19 @@ export class StatusBarManager {
             const totalCount = aggSpeed?.coverage.totalCount ?? primary.totalCalls;
             if (modeLatest !== null && modeWeighted !== null && measuredCount > 1) {
                 speedParts.push(`**${fmtSpd(modeLatest)}**`);
-                speedParts.push(`${tBi('avg', '均')} ${fmtSpd(modeWeighted)}`);
+                speedParts.push(`${'avg'} ${fmtSpd(modeWeighted)}`);
             } else if (speed !== null) {
                 speedParts.push(`**${fmtSpd(speed)}**`);
             }
             if (this.speedMetricMode === 'decode' && primary.hasThinking && primary.weightedVisibleTokPerSec !== null) {
-                speedParts.push(`${tBi('resp', '可见')} ${fmtSpd(primary.weightedVisibleTokPerSec)}`);
+                speedParts.push(`${'resp'} ${fmtSpd(primary.weightedVisibleTokPerSec)}`);
             }
             const speedCell = speedParts.length > 0 ? speedParts.join(' · ') : '—';
             const ttftCell = ttft !== null ? `TTFT **${formatLatency(ttft)}**` : '—';
 
             const timingNotes: string[] = [];
             if (this.speedMetricMode === 'e2e' && totalCount > 0) {
-                timingNotes.push(`${tBi('model-call E2E', '模型调用 E2E')} ${measuredCount}/${totalCount}`);
+                timingNotes.push(`${'model-call E2E'} ${measuredCount}/${totalCount}`);
             }
             if (
                 primary.cachedTtftCount >= 1
@@ -2993,7 +2971,7 @@ export class StatusBarManager {
                 && primary.uncachedAvgTtftSeconds !== null
             ) {
                 const delta = formatSignedPercentDelta(primary.ttftCacheDeltaPct);
-                timingNotes.push(`${formatLatency(primary.cachedAvgTtftSeconds)} ${tBi('cached', '命中')} vs ${formatLatency(primary.uncachedAvgTtftSeconds)} ${tBi('uncached', '未命中')}${delta ? ` ${delta}` : ''}`);
+                timingNotes.push(`${formatLatency(primary.cachedAvgTtftSeconds)} ${'cached'} vs ${formatLatency(primary.uncachedAvgTtftSeconds)} ${'uncached'}${delta ? ` ${delta}` : ''}`);
             }
             if (full && this.speedMetricMode === 'decode' && primary.medianGenTokPerSec !== null && primary.speedSampleCount >= 2) {
                 timingNotes.push(`p50 ${fmtSpd(primary.medianGenTokPerSec)}`);
@@ -3002,8 +2980,8 @@ export class StatusBarManager {
                 timingNotes.push(`p50 ${formatLatency(primary.medianTtftSeconds)}`);
             }
             const speedRowLabel = this.speedMetricMode === 'e2e'
-                ? tBi('Speed (E2E) / TTFT', '端到端速度 / 首字')
-                : tBi('Speed / TTFT', '速度 / 首字');
+                ? 'Speed (E2E) / TTFT'
+                : 'Speed / TTFT';
             rows.push(`| ${speedRowLabel} | ${speedCell} | ${ttftCell} | ${timingNotes.length > 0 ? timingNotes.join(' · ') : '—'} |`);
         }
 
@@ -3027,19 +3005,19 @@ export class StatusBarManager {
                     ? ` **${this.formatDisplayCost(split.executorCostUsd)}**`
                     : '';
                 const coldCell = split.coldCacheSwitchCount > 0
-                    ? `${split.coldCacheSwitchCount}× ${tBi('cold switch', '切换冷启动')}`
+                    ? `${split.coldCacheSwitchCount}× ${'cold switch'}`
                     : '—';
                 const planSummary = `${t('orchestrator.planner')} ${formatHoverText(split.plannerLabel, 32)} ${split.plannerCalls}×${planCost}`;
                 const execSummary = `${t('orchestrator.worker')} ${formatHoverText(split.executorLabel, 32)} ${split.executorCalls}×${execCost}`;
-                rows.push(`| $(git-branch) **${tBi('Split', '编排拆分')}** | ${planSummary} | ${execSummary} | ${coldCell} |`);
+                rows.push(`| $(git-branch) **${'Split'}** | ${planSummary} | ${execSummary} | ${coldCell} |`);
                 if (compactLines.length > 0) {
-                    compactLines[0] = `${compactLines[0]} · $(git-branch) **${tBi('Split', '编排拆分')}** ${planSummary} ｜ ${execSummary}`;
+                    compactLines[0] = `${compactLines[0]} · $(git-branch) **${'Split'}** ${planSummary} ｜ ${execSummary}`;
                 }
             }
         }
 
         const lines: string[] = [
-            `| ${title} | ${t('telemetry.sessionCost')} | ${tBi('Today / Ratio', '今日 / 占比')} | ${tBi('Detail', '详情')} |`,
+            `| ${title} | ${t('telemetry.sessionCost')} | ${'Today / Ratio'} | ${'Detail'} |`,
             '|:---|---:|---:|:---|',
             ...rows,
         ];
@@ -3065,13 +3043,13 @@ export class StatusBarManager {
         const shown = groups.slice(0, maxPools);
         const isUsedDir = this.quotaDirectionMode === 'used';
         const winBadge = this.quotaWindowMode === '7d'
-            ? ` · ${tBi('7d', '7天')}`
+            ? ` · ${'7d'}`
             : this.quotaWindowMode === 'tightest'
                 ? ` · ${t('quota.windowTightest')}`
                 : '';
         const title = isUsedDir
-            ? `$(shield) **${tBi('Quota used', '已用配额')}**${winBadge}`
-            : `$(shield) **${tBi('Quota remaining', '剩余配额')}**${winBadge}`;
+            ? `$(shield) **${'Quota used'}**${winBadge}`
+            : `$(shield) **${'Quota remaining'}**${winBadge}`;
 
         if (groups.length === 0) {
             this.clearStabilizedResetKeys('5h:');
@@ -3080,8 +3058,8 @@ export class StatusBarManager {
             return {
                 id: 'quota',
                 priority: 0,
-                lines: [`${title} · ${tBi('Waiting for quota data', '等待配额数据')}`],
-                compactLines: [`${title} · ${tBi('Waiting for quota data', '等待配额数据')}`],
+                lines: [`${title} · ${'Waiting for quota data'}`],
+                compactLines: [`${title} · ${'Waiting for quota data'}`],
             };
         }
 
@@ -3098,7 +3076,7 @@ export class StatusBarManager {
                 return '';
             }
             if (activePool && group.pool === activePool) {
-                return ` *(${tBi('Active', '当前')})*`;
+                return ` *(${'Active'})*`;
             }
             return '';
         };
@@ -3122,8 +3100,8 @@ export class StatusBarManager {
         const hasWeekly = shown.some(g => g.weeklyQuota !== undefined);
         const dual = rows[0]?.week.remainingFraction != null;
         const quotaSvgAlt = dual ? '5h/7d' : '5h';
-        const tick = isUsedDir ? tBi('Elapsed time', '短线为已过时间', '/') : tBi('Time left', '短线为剩余时间', '/');
-        const key = quotaSvgAlt + (quotaSvg?.hasTimeMark ? ' · ' + (lang === 'zh' ? '' : 'Mark = ') + tick : '');
+        const tick = isUsedDir ? 'Elapsed time' : 'Time left';
+        const key = quotaSvgAlt + (quotaSvg?.hasTimeMark ? ' · ' + 'Mark = ' + tick : '');
         const quotaSvgInline = quotaSvg ? `![${quotaSvgAlt}](${quotaSvg.dataUri}) ` : '';
         const listTitle = title + sharedSource;
         const compactListLines: string[] = [quotaSvgInline ? `${listTitle} ${quotaSvgInline}*${key}*` : listTitle];
@@ -3192,7 +3170,7 @@ export class StatusBarManager {
             const malformed = [group.fiveHourQuota, group.weeklyQuota].some(w =>
                 w?.remainingFraction != null && validQuotaFraction(w.remainingFraction) === null);
             const picker = malformed && fiveHourFraction === null && weeklyValid === null && group.minimum !== null
-                ? ` · ${tBi('Model list (window unknown)', '模型列表（时段未知）')} **${quotaLabel(group.minimum, isUsedDir)}**` : '';
+                ? ` · ${'Model list (window unknown)'} **${quotaLabel(group.minimum, isUsedDir)}**` : '';
             const actKey = group.pool === 'premium' ? 'antigravity-claude' : 'antigravity-gemini';
             const actState = this.agentActivityState[actKey];
             const actBadge = actState?.isRunning
@@ -3214,20 +3192,20 @@ export class StatusBarManager {
                 : '';
             const firstSvg = groupIdx === 0 && quotaSvgInline;
             const primaryRowGauge = firstSvg || unicodeGauge;
-            const direction = isUsedDir ? tBi('Used', '已用') : tBi('Remaining', '剩余');
+            const direction = isUsedDir ? 'Used' : 'Remaining';
             const legend = firstSvg ? ` · *${full && hasWeekly ? direction + ' · ' : ''}${key}*` : '';
 
             const fiveHourResetTs = short.resetTimeMs;
             let reset5h = legacy ? quotaResetLabel(group, nowMs, false) : '—';
             if (fiveHourResetTs !== null && fiveHourResetTs <= nowMs) {
-                reset5h = tBi('Ready', '就绪');
+                reset5h = 'Ready';
             } else if (fiveHourResetTs !== null && fiveHourFraction !== null) {
                 const key5h = `${legacy ? 'fb' : '5h'}:${group.key}`;
                 activeQuotaKeys.add(key5h);
                 reset5h = this.formatStabilizedQuotaCountdown(key5h, fiveHourResetTs, nowMs);
             }
             const weeklyDisplay = quotaLabel(weeklyValid, isUsedDir);
-            const tableCompactVal = lang === 'both' && !full;
+            const tableCompactVal = false;
             const val5hTable = formatProjectedWindowValue(capEntry?.fiveHour, capEntry?.fiveHourValueText, fiveHourFraction, tableCompactVal);
             const val7dTable = formatProjectedWindowValue(capEntry?.weekly, capEntry?.weeklyValueText, weeklyValid, tableCompactVal);
             const val5hCompact = formatProjectedWindowValue(capEntry?.fiveHour, capEntry?.fiveHourValueText, fiveHourFraction, true);
@@ -3282,7 +3260,7 @@ export class StatusBarManager {
         this.pruneStabilizedResetKeys('wk:', activeQuotaKeys);
 
         const extraNote = groups.length > shown.length
-            ? tBi(`+${groups.length - shown.length} more in Models`, `模型页另有 ${groups.length - shown.length} 个配额池`)
+            ? `+${groups.length - shown.length} more in Models`
             : '';
         if (extraNote) {
             compactListLines.push(extraNote);
@@ -3302,10 +3280,10 @@ export class StatusBarManager {
             };
         }
 
-        const firstColHeader = (full ? tBi('Pool', '配额池') : title) + sharedSource;
+        const firstColHeader = (full ? 'Pool' : title) + sharedSource;
         const headerRow = hasWeekly
-            ? `| ${firstColHeader} | ${t('quota.fiveHour')} | ${t('quota.weekly')} | ${tBi('Reset', '重置')} |`
-            : `| ${firstColHeader} | ${isUsedDir ? tBi('Used', '已用') : tBi('Remaining', '剩余')} | ${tBi('Reset', '重置')} |`;
+            ? `| ${firstColHeader} | ${t('quota.fiveHour')} | ${t('quota.weekly')} | ${'Reset'} |`
+            : `| ${firstColHeader} | ${isUsedDir ? 'Used' : 'Remaining'} | ${'Reset'} |`;
         const alignRow = hasWeekly ? '|:---|:---|---:|:---|' : '|:---|:---|:---|';
 
         const lines = [headerRow, alignRow, ...tableRows];
@@ -3374,10 +3352,7 @@ export class StatusBarManager {
             const change = getUpcomingRateChangeForModel(candidate, this.cachedCustomPricing, nowMs, 14);
             if (change && !seenCutoverKeys.has(change.modelKey)) {
                 seenCutoverKeys.add(change.modelKey);
-                lines.push(`$(clock) **${t('telemetry.rateChange')}** · ${escapeMarkdown(change.familyLabel)} ${tBi(
-                    `intro rate ends ${change.effectiveDate} (${change.daysRemaining}d → ${change.multiplier}×)`,
-                    `优惠价将于 ${change.effectiveDate} 结束（${change.daysRemaining} 天后 ${change.multiplier}×）`,
-                )}`);
+                lines.push(`$(clock) **${t('telemetry.rateChange')}** · ${escapeMarkdown(change.familyLabel)} ${`intro rate ends ${change.effectiveDate} (${change.daysRemaining}d → ${change.multiplier}×)`}`);
             }
         }
 
@@ -3391,7 +3366,7 @@ export class StatusBarManager {
                 seenNoticeIds.add(activeId);
                 const desc = cfg.tagDescription
                     ? formatHoverText(cfg.tagDescription, 48)
-                    : tBi('Scheduled for deprecation', '即将下线');
+                    : 'Scheduled for deprecation';
                 lines.push(`$(info) **${t('quota.notice')}** · ${formatHoverText(cfg.label, 28)} — ${desc}`);
             }
         }
@@ -3409,9 +3384,9 @@ export class StatusBarManager {
         // 4. AI Credits balance & billing cycle countdown
         if (this.cachedCreditsTotal !== null) {
             const expiry = mode === 'compact' ? '' : ` · ${formatCreditExpiry(this.getDaysUntilRefresh(nowMs))}`;
-            lines.push(`$(sparkle) **${tBi('AI credits', 'AI 积分')}** · **${formatNumber(this.cachedCreditsTotal)}**${expiry}`);
+            lines.push(`$(sparkle) **${'AI credits'}** · **${formatNumber(this.cachedCreditsTotal)}**${expiry}`);
         } else if (this.cachedBillingDay > 0 && (mode !== 'compact' || full)) {
-            lines.push(`$(sparkle) **${tBi('AI credits', 'AI 积分')}** · ${tBi('Not reported', '未上报')} · ${formatCreditExpiry(this.getDaysUntilRefresh(nowMs))}`);
+            lines.push(`$(sparkle) **${'AI credits'}** · ${'Not reported'} · ${formatCreditExpiry(this.getDaysUntilRefresh(nowMs))}`);
         }
 
         if (lines.length === 0) { return null; }
@@ -3424,18 +3399,7 @@ export class StatusBarManager {
     }
 
     private buildFooterSection(lang: Language = this.resolveActiveLanguage()): HoverSection {
-        const isZh = lang === 'zh';
-        const navItems: ReadonlyArray<readonly [CanonicalTabId, string]> = isZh
-            ? [
-                ['overview', '1.概览'],
-                ['requests', '2.请求'],
-                ['sessions', '3.会话'],
-                ['context', '4.上下文'],
-                ['usage', '5.用量'],
-                ['quotas', '6.配额'],
-                ['settings', '7.设置'],
-            ]
-            : [
+        const navItems: ReadonlyArray<readonly [CanonicalTabId, string]> = [
                 ['overview', '1.Overview'],
                 ['requests', '2.Requests'],
                 ['sessions', '3.Sessions'],
@@ -3448,11 +3412,11 @@ export class StatusBarManager {
             const query = encodeURIComponent(JSON.stringify([destination]));
             return `[${label}](command:${MONITOR_COMMAND}?${query})`;
         };
-        const refreshLink = `[${isZh ? '刷新' : 'Refresh'}](command:${REFRESH_COMMAND})`;
-        const setupLink = `[$(plug) ${isZh ? '连接 Claude/Codex' : 'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND})`;
+        const refreshLink = `[${'Refresh'}](command:${REFRESH_COMMAND})`;
+        const setupLink = `[$(plug) ${'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND})`;
         const totalUnread = Object.values(this.agentActivityState).reduce((s, v) => s + (v?.unreadCompleted ?? 0), 0);
         const clearUnreadLink = totalUnread > 0
-            ? `[$(bell-dot) ${isZh ? '已读' : 'Mark Read'}](command:${MARK_ALL_READ_COMMAND})`
+            ? `[$(bell-dot) ${'Mark Read'}](command:${MARK_ALL_READ_COMMAND})`
             : '';
         const links = [
             ...navItems.map(([dest, label]) => link(dest, label)),
@@ -3617,7 +3581,11 @@ export class StatusBarManager {
             const q7 = agg.quota?.weekly;
             const f5 = q5 && q5.remainingPercent !== null ? Math.max(0, Math.min(1, q5.remainingPercent / 100)) : null;
             const f7 = q7 && q7.remainingPercent !== null ? Math.max(0, Math.min(1, q7.remainingPercent / 100)) : null;
-            const dot = quotaHealthDot(minRemainingFractionPercent(f5, f7));
+            const staleQuota = Boolean(agg.quota && (f5 !== null || f7 !== null) && isQuotaDataStale(agg.quota.updatedAtMs, nowMs));
+            const staleNote = staleQuota && agg.quota
+                ? `\u00A0*(~${formatCompactAge(nowMs - agg.quota.updatedAtMs)})*`
+                : '';
+            const dot = staleQuota ? '⚪' : quotaHealthDot(minRemainingFractionPercent(f5, f7));
             const st = this.agentActivityState[agentKey];
             const running = Boolean(st?.isRunning ?? agg.isRunning);
             const unread = st?.unreadCompleted ?? 0;
@@ -3653,7 +3621,7 @@ export class StatusBarManager {
             const cMo = fmtEstPiece(leftMoTok, leftMoUsd);
             const actions = aiActions(agentKey, label);
             quotaRows.push(
-                `| ${dot}\u00A0**${nb(label)}**${tag} | ${actions} | ${fmtQuotaCell(f5, q5?.resetAtMs ?? null)} | ${fmtQuotaCell(f7, q7?.resetAtMs ?? null)} | ${c5} | ${c7} | ${cMo} |`,
+                `| ${dot}\u00A0**${nb(label)}**${tag}${staleNote} | ${actions} | ${staleQuota && f5 !== null ? `~${fmtQuotaCell(f5, q5?.resetAtMs ?? null)}` : fmtQuotaCell(f5, q5?.resetAtMs ?? null)} | ${staleQuota && f7 !== null ? `~${fmtQuotaCell(f7, q7?.resetAtMs ?? null)}` : fmtQuotaCell(f7, q7?.resetAtMs ?? null)} | ${c5} | ${c7} | ${cMo} |`,
             );
         };
 
@@ -3782,18 +3750,7 @@ export class StatusBarManager {
             usageTableRows.push(`| **Active** | ${speedStr} | ${ttftStr} | ${ctxStr}${padTail}`);
         }
 
-        const isZh = lang === 'zh';
-        const compactNav: ReadonlyArray<readonly [CanonicalTabId, string]> = isZh
-            ? [
-                ['overview', '概览'],
-                ['requests', '请求'],
-                ['sessions', '会话'],
-                ['context', '上下文'],
-                ['usage', '用量'],
-                ['quotas', '配额'],
-                ['settings', '设置'],
-            ]
-            : [
+        const compactNav: ReadonlyArray<readonly [CanonicalTabId, string]> = [
                 ['overview', 'Overview'],
                 ['requests', 'Requests'],
                 ['sessions', 'Sessions'],
@@ -3805,9 +3762,9 @@ export class StatusBarManager {
         const totalUnread = Object.values(this.agentActivityState).reduce((acc, v) => acc + (v?.unreadCompleted ?? 0), 0);
         const navLinks = [
             ...compactNav.map(([dest, label]) => `[${label}](command:${MONITOR_COMMAND}?${encodeURIComponent(JSON.stringify([dest]))})`),
-            `[$(plug)\u2060${isZh ? '设置连接' : 'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND} "${isZh ? '配置 Claude / Codex' : 'Configure Claude / Codex'}")`,
-            ...(totalUnread > 0 ? [`[$(bell-dot)](command:${MARK_ALL_READ_COMMAND} "${isZh ? '全部标为已读' : 'Mark all read'}")`] : []),
-            `[$(refresh)](command:${REFRESH_COMMAND} "${isZh ? '刷新' : 'Refresh'}")`,
+            `[$(plug)\u2060${'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND} "${'Configure Claude / Codex'}")`,
+            ...(totalUnread > 0 ? [`[$(bell-dot)](command:${MARK_ALL_READ_COMMAND} "${'Mark all read'}")`] : []),
+            `[$(refresh)](command:${REFRESH_COMMAND} "${'Refresh'}")`,
         ];
         const singleLineFooter = navLinks.join('\u2060\u00A0·\u00A0\u2060');
 
@@ -3905,7 +3862,7 @@ export class StatusBarManager {
                 ? `${t('telemetry.todayCost')}: **${this.formatDisplayCost(agg.todayTotals.estimatedCostUsd, 'standard')}**`
                 : '';
             const bridgeCta = isClaude && winParts.length === 0
-                ? `[$(plug) ${tBi('Connect 5h/7d Bridge', '连接 5h/7d 桥接')}](command:${CONNECT_BRIDGE_COMMAND})`
+                ? `[$(plug) ${'Connect 5h/7d Bridge'}](command:${CONNECT_BRIDGE_COMMAND})`
                 : '';
             const metaParts = [stateBadge, winParts.join(' · '), ctxPart, todayCost, bridgeCta].filter(Boolean);
             lines.push(`- ${dot} **${title}**${metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : ' · N/A'}`);

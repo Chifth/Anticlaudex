@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 import type { Language } from '../src/i18n';
-import { getLanguage, setLanguage, tBi } from '../src/i18n';
+import { getLanguage } from '../src/i18n';
 import type { GMCallEntry, GMConversationData, GMSummary } from '../src/gm/types';
 import type { ContextUsage } from '../src/tracker';
 import { buildPublishedMonitorObservation } from '../src/core/context-display';
@@ -175,7 +175,7 @@ describe('resolveEffectiveMode', () => {
         expect: 'compact' | 'normal';
     }> = [
         { name: 'compact setting always compact', density: 'compact', zoom: 0, rows: 1, lang: 'en', expect: 'compact' },
-        { name: 'full setting → normal layout', density: 'full', zoom: 2, rows: 20, lang: 'both', expect: 'normal' },
+        { name: 'full setting → normal layout', density: 'full', zoom: 2, rows: 20, lang: 'en', expect: 'normal' },
         { name: 'auto zoom=0 few rows → normal', density: 'auto', zoom: 0, rows: 3, lang: 'en', expect: 'normal' },
         { name: 'auto zoom=0.5 boundary → compact', density: 'auto', zoom: 0.5, rows: 1, lang: 'en', expect: 'compact' },
         { name: 'auto zoom=0.49 below boundary', density: 'auto', zoom: 0.49, rows: 1, lang: 'en', expect: 'normal' },
@@ -184,8 +184,6 @@ describe('resolveEffectiveMode', () => {
         { name: 'auto zoom>0 and rows>4 → compact', density: 'auto', zoom: 0.2, rows: 5, lang: 'en', expect: 'compact' },
         { name: 'auto zoom>0 and rows=4 stays normal if not bilingual heavy', density: 'auto', zoom: 0.2, rows: 4, lang: 'en', expect: 'normal' },
         { name: 'auto many rows (>8) → compact', density: 'auto', zoom: 0, rows: 9, lang: 'en', expect: 'compact' },
-        { name: 'auto bilingual penalty: 7+2*1=9 → compact', density: 'auto', zoom: 0, rows: 7, lang: 'both', expect: 'compact' },
-        { name: 'auto bilingual: 6+2=8 not >8 → normal', density: 'auto', zoom: 0, rows: 6, lang: 'both', expect: 'normal' },
         { name: 'auto negative zoom stays normal with few rows', density: 'auto', zoom: -1, rows: 3, lang: 'en', expect: 'normal' },
     ];
 
@@ -211,51 +209,6 @@ describe('getMaxQuotaRows / getLineBudget', () => {
     it('full density never truncates rows / no soft line budget', () => {
         expect(getMaxQuotaRows('full', 'normal')).toBe(Number.POSITIVE_INFINITY);
         expect(getLineBudget('full', 'normal')).toBe(Number.POSITIVE_INFINITY);
-    });
-});
-
-describe('quota more interpolation (tBi)', () => {
-    let prevLang: Language;
-
-    beforeEach(() => {
-        prevLang = getLanguage();
-    });
-
-    afterEach(async () => {
-        await setLanguage(prevLang, makeCtx());
-    });
-
-    it('en: interpolates N correctly', async () => {
-        await setLanguage('en', makeCtx());
-        const n = 7;
-        const msg = tBi(
-            `… and ${n} more models — click to view all`,
-            `… 还有 ${n} 个模型，点击查看全部`,
-        );
-        expect(msg).toBe('… and 7 more models — click to view all');
-        expect(msg).toContain('7');
-    });
-
-    it('zh: interpolates N correctly', async () => {
-        await setLanguage('zh', makeCtx());
-        const n = 4;
-        const msg = tBi(
-            `… and ${n} more models — click to view all`,
-            `… 还有 ${n} 个模型，点击查看全部`,
-        );
-        expect(msg).toBe('… 还有 4 个模型，点击查看全部');
-    });
-
-    it('both: contains both languages and N', async () => {
-        await setLanguage('both', makeCtx());
-        const n = 3;
-        const msg = tBi(
-            `… and ${n} more models — click to view all`,
-            `… 还有 ${n} 个模型，点击查看全部`,
-        );
-        expect(msg).toContain('3');
-        expect(msg).toContain('more models');
-        expect(msg).toContain('还有');
     });
 });
 
@@ -289,33 +242,6 @@ describe('ensureCtaLast / applyLineBudget', () => {
         const capped = applyLineBudget(withCta, Number.POSITIVE_INFINITY);
         expect(capped.length).toBe(withCta.length);
         expect(capped[capped.length - 1]).toBe(cta);
-    });
-
-    it('build pipeline: select → more → CTA ending for compact-like flow', () => {
-        const models = Array.from({ length: 10 }, (_, i) =>
-            makeModel(`m${i}`, `Model ${i}`, (i + 1) / 10),
-        );
-        const maxRows = getMaxQuotaRows('auto', 'compact');
-        const { rows, hiddenCount } = selectQuotaRows(models, 'm5', maxRows);
-        expect(rows.length).toBeLessThanOrEqual(COMPACT_MAX_QUOTA_ROWS);
-        expect(hiddenCount).toBe(10 - rows.length);
-
-        const lines: string[] = [
-            'title',
-            ...rows.map(r => `| ${r.label} |`),
-        ];
-        if (hiddenCount > 0) {
-            lines.push(
-                tBi(
-                    `… and ${hiddenCount} more models — click to view all`,
-                    `… 还有 ${hiddenCount} 个模型，点击查看全部`,
-                ),
-            );
-        }
-        const final = applyLineBudget(ensureCtaLast(lines, cta), COMPACT_MAX_LINES);
-        expect(final[final.length - 1]).toContain('$(link-external)');
-        expect(final.some(l => l.includes(`${hiddenCount}`))).toBe(true);
-        expect(final.length).toBeLessThanOrEqual(COMPACT_MAX_LINES);
     });
 
     it('full density select does not hide rows', () => {
@@ -745,12 +671,10 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
 
     beforeEach(async () => {
         prevLang = getLanguage();
-        await setLanguage('en', makeCtx());
     });
 
     afterEach(async () => {
         vi.restoreAllMocks();
-        await setLanguage(prevLang, makeCtx());
     });
 
     it('keeps speed and cache hit opt-in (hidden by default) and hides cleanly on cold start when opted in', () => {
@@ -1116,8 +1040,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             'claude-opus-4-6-thinking': { input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25, thinking: 25.0 },
         };
 
-        for (const lang of ['en', 'zh', 'both'] as const) {
-            await setLanguage(lang, makeCtx());
+        for (const lang of ['en'] as const) {
             manager.setTelemetry(summary, 'conv-1', pricing);
             manager.update(makeContextUsage());
             const hover = (item.tooltip as vscode.MarkdownString).value;
@@ -1125,15 +1048,9 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(item.text).not.toContain('令牌');
             expect(hover).not.toContain('令牌');
             expect(hover).toContain('tokens');
-            expect(item.text).toContain(lang === 'zh' ? '60.0 词元/秒' : '60.0 tok/s');
+            expect(item.text).toContain('60.0 tok/s');
 
-            if (lang === 'zh') {
-                expect(item.text).toContain('缓存 76.9%');
-                expect(hover).toContain('速度与提示词缓存');
-                expect(hover).toContain('可见 ');
-                expect(hover).toContain('命中 vs ');
-                expect(hover).toContain('缓存省 $0.45');
-            } else if (lang === 'en') {
+            if (lang === 'en') {
                 expect(item.text).toContain('Cache 76.9%');
                 expect(hover).toContain('Speed & Prompt Cache');
                 expect(hover).toContain('resp ');
@@ -1141,9 +1058,9 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
                 expect(hover).toContain('est. -$0.45');
             } else {
                 expect(item.text).toContain('Cache 76.9%');
-                expect(hover).toContain('Speed & Prompt Cache / 速度与提示词缓存');
-                expect(hover).toContain('resp / 可见');
-                expect(hover).toContain('est. -$0.45 / 缓存省 $0.45');
+                expect(hover).toContain('Speed & Prompt Cache');
+                expect(hover).toContain('resp ');
+                expect(hover).toContain('est. -$0.45');
             }
         }
 
@@ -1151,7 +1068,6 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
     });
 
     it('shows authoritative shared quota for the active model across picker refreshes', async () => {
-        await setLanguage('en', makeCtx());
         const create = vi.spyOn(vscode.window, 'createStatusBarItem');
         const manager = new StatusBarManager();
         const item = create.mock.results[0].value as vscode.StatusBarItem;
@@ -1328,8 +1244,9 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             const md = item.tooltip as vscode.MarkdownString;
             const hover = md.value;
             // Status bar opt-in cost pill rendered in USD
-            expect(item.text).toContain('$(credit-card) $');
-            expect(item.text).not.toMatch(/[\u00a5\uffe5]/);
+            const statusText = create.mock.results.map(r => r.value.text).join(' ');
+            expect(statusText).toContain('$(credit-card) $');
+            expect(statusText).not.toMatch(/[\u00a5\uffe5]/);
             // Orchestrator cross-pool header & split
             expect(hover).toContain('Orchestrator');
             expect(hover).toContain('Claude Opus 5.5 (Medium)');
@@ -1592,7 +1509,6 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(errHover).toContain('`503`');
 
             // #31 #6: Chinese USD savings strips '-' cleanly; sub-threshold USD savings omits 'est. —'
-            await setLanguage('zh', makeCtx());
             manager.setTelemetry(makeGMSummary([makeConv('conv-save', [
                 makeGMCall({
                     executionId: 's1',
@@ -1607,12 +1523,11 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
                 'test-sav': { input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25, thinking: 25.0 },
             });
             manager.update(makeContextUsage({ cascadeId: 'conv-save' }));
-            const zhHover = (item.tooltip as vscode.MarkdownString).value;
-            expect(zhHover).toContain('缓存省 $0.45');
-            expect(zhHover).not.toContain('缓存省 -$0.45');
-            expect(zhHover).not.toMatch(/[\u00a5\uffe5]/);
+            const savingsHover = (item.tooltip as vscode.MarkdownString).value;
+            expect(savingsHover).toContain('est. -$0.45');
+            expect(savingsHover).not.toContain('est. --$0.45');
+            expect(savingsHover).not.toMatch(/[\u00a5\uffe5]/);
 
-            await setLanguage('en', makeCtx());
             manager.setTelemetry(makeGMSummary([makeConv('conv-tiny', [
                 makeGMCall({
                     executionId: 't1',
@@ -1734,7 +1649,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
                 writes.text + writes.tooltip + writes.backgroundColor + writes.color
                 + writes.name + writes.accessibilityInformation + writes.command;
 
-            vi.spyOn(vscode.window, 'createStatusBarItem').mockReturnValue(trackedItem);
+            const createSlots = vi.spyOn(vscode.window, 'createStatusBarItem').mockReturnValueOnce(trackedItem);
             mockDensity('auto', 0);
 
             const manager = new StatusBarManager();
@@ -1865,14 +1780,11 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
             expect(writes.backgroundColor).toBe(1);
             expect(trackedItem.backgroundColor).toBeUndefined();
 
-            // Language change updates name, text, aria, and tooltip immediately
+            // The UI is English-only: a legacy language switch must not rewrite any setter.
             resetCounts();
-            await setLanguage('zh', makeCtx());
             manager.refreshFromConfig();
-            expect(writes.name).toBe(1);
-            expect(writes.tooltip).toBe(1);
-            expect(writes.accessibilityInformation).toBe(1);
-            expect(trackedItem.name).toBe('Anticlaudex 上下文监控');
+            expect(totalSetterWrites()).toBe(0);
+            expect(trackedItem.name).not.toMatch(/[\u4e00-\u9fff]/);
             resetCounts();
             manager.refreshFromConfig();
             expect(totalSetterWrites()).toBe(0);
@@ -1914,7 +1826,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
                     },
                 });
             }
-            vi.spyOn(vscode.window, 'createStatusBarItem').mockReturnValue(trackedItem);
+            const createSlots = vi.spyOn(vscode.window, 'createStatusBarItem').mockReturnValueOnce(trackedItem);
             mockDensity('full', 0);
 
             const manager = new StatusBarManager();
@@ -2088,7 +2000,7 @@ describe('StatusBarManager telemetry segments and hover tooltip', () => {
                 'antigravity-claude': { isRunning: false, unreadCompleted: 2 },
             });
             expect(trackedItem.text).toContain('$(loading~spin) Gemini 85%');
-            expect(trackedItem.text).toContain('🟢$(bell-dot) Claude 90%');
+            expect(createSlots.mock.results.map(r => r.value.text).join(' ')).toContain('🟢$(bell-dot) Claude 90%');
             expect((trackedItem.tooltip as vscode.MarkdownString).value).toContain('Mark Read');
 
             // Strict ISO validation rejects loose V8 Date.parse inputs like '0' or '2026-02-30T00:00:00Z'

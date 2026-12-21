@@ -1,3 +1,4 @@
+import { makeGeminiProUsage } from './helpers/host-sync';
 import { makeUserStatusInfo } from './helpers/factories';
 import { httpRequest, pairStandaloneSession } from './helpers/standalone';
 import * as fs from 'fs';
@@ -13,6 +14,8 @@ vi.mock('../src/rpc-client', () => ({
 }));
 
 import type { CdpAmbientOverlayManager } from '../src/app/cdp-injector';
+import { ActivityTracker } from '../src/activity-tracker';
+import { DurableState } from '../src/durable-state';
 import { getHostBridgeScript } from '../src/app/host-bridge';
 import {
     createSidecarRuntimeProvider,
@@ -99,39 +102,12 @@ function makeTrajectory(overrides: Partial<TrajectorySummary> = {}): TrajectoryS
 }
 
 function makeUsage(traj: TrajectorySummary): ContextUsage {
-    return {
-        tokenUsageSource: 'planner',
-        cascadeId: traj.cascadeId,
-        title: traj.summary,
-        model: traj.requestedModel || 'MODEL_PLACEHOLDER_M37',
-        modelDisplayName: 'Gemini 3.1 Pro (High)',
+    return makeGeminiProUsage(traj, {
         contextUsed: 64_000,
         totalOutputTokens: 2_000,
         totalToolCallOutputTokens: 4_000,
-        contextLimit: 256_000,
         usagePercent: 25,
-        stepCount: traj.stepCount,
-        lastModifiedTime: traj.lastModifiedTime,
-        status: traj.status,
-        isEstimated: false,
-        lastModelUsage: null,
-        checkpointModel: '',
-        estimatedDeltaSinceCheckpoint: 0,
-        imageGenStepCount: 0,
-        imageGenerationModels: [],
-        imageGenerationIncomplete: false,
-        imageWorkflow: { directStepCount: 0, directModels: [], linkedCascadeIds: [] },
-        compressionDetected: false,
-        checkpointCompressionDrop: 0,
-        hasGaps: false,
-        createdTime: traj.createdTime,
-        lastUserInputTime: traj.lastUserInputTime,
-        lastUserInputStepIndex: traj.lastUserInputStepIndex,
-        repositoryName: traj.repositoryName,
-        gitOriginUrl: traj.gitOriginUrl,
-        branchName: traj.branchName,
-        gitRootUri: traj.gitRootUri,
-    };
+    });
 }
 
 let fixtureHome: string;
@@ -219,6 +195,110 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             const d = tmpDirs.pop();
             if (d) { fs.rmSync(d, { recursive: true, force: true }); }
         }
+    });
+
+    it('keeps rejected history intact through sidecar polling and shutdown', async () => {
+        const statePath = makeTempStatePath();
+        const saved = new ActivityTracker().serialize();
+        fs.writeFileSync(statePath, JSON.stringify({ version: 1, global: { activityTrackerState: saved }, workspaces: {} }));
+        const log = vi.fn();
+        const restore = vi.spyOn(ActivityTracker, 'restore').mockImplementationOnce(() => {
+            throw new Error('sensitive fixture');
+        });
+        const writes = vi.spyOn(DurableState.prototype, 'updateGlobalWithReceipt');
+        try {
+            const provider = createSidecarRuntimeProvider({
+                version: '2.0.2', statePath, autoStart: false, log,
+                disableCliScan: true, enableAutoUpdateCheck: false,
+                deps: createMockDeps({ processActivity: async () => true }),
+                renderTabs: () => ({ overview: '<div>ok</div>' }),
+            });
+            try {
+                await provider.pollNow(true);
+                const panel = await pairPanel(provider);
+                expect((await panel.snapshot(true)).meta).toBeDefined();
+            } finally { await provider.dispose(); }
+            expect(log).toHaveBeenCalledWith(expect.stringContaining('Activity writes are paused'));
+            expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive fixture');
+            expect(writes).not.toHaveBeenCalledWith('activityTrackerState', expect.anything());
+            const disk = new DurableState(statePath);
+            try {
+                const history = disk.globalBucket().get<typeof saved | null>('activityTrackerState', null);
+                expect(history?.summary.sessionStartTime).toBe(saved.summary.sessionStartTime);
+            } finally { disk.dispose(); }
+        } finally { restore.mockRestore(); writes.mockRestore(); }
+    });
+
+    it('retries a failed activity projection on shutdown even when GM succeeded', async () => {
+        const statePath = makeTempStatePath();
+        const deps = createMockDeps({ getAllTrajectories: async () => [makeTrajectory({ stepCount: 1 })] });
+        delete deps.processActivity;
+        const timestamp = '2026-11-22T18:00:00.000Z';
+        rpcCallMock.mockResolvedValue({ steps: [{ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', metadata: { createdAt: timestamp } }] });
+        const log = vi.fn();
+        const provider = createSidecarRuntimeProvider({
+            statePath, autoStart: false, disableCliScan: true, enableAutoUpdateCheck: false, deps, log,
+            renderTabs: () => ({ overview: '<div>ok</div>' }),
+        });
+        const serialize = ActivityTracker.prototype.serialize;
+        let attempts = 0;
+        const spy = vi.spyOn(ActivityTracker.prototype, 'serialize').mockImplementation(function (this: ActivityTracker, key) {
+            if (this.getSummary().recentSteps.some(s => s.timestamp === timestamp) && ++attempts === 1) {
+                throw new Error('synthetic projection failure');
+            }
+            return serialize.call(this, key);
+        });
+        try {
+            try {
+                await provider.pollNow(true);
+                expect(attempts).toBe(1);
+                expect(log).toHaveBeenCalledWith(expect.stringContaining('could not be saved'));
+            } finally { await provider.dispose(); }
+            expect(attempts).toBeGreaterThan(1);
+            const disk = new DurableState(statePath);
+            try {
+                const saved = disk.globalBucket().get<ReturnType<typeof serialize> | null>('activityTrackerState', null);
+                expect(saved?.summary.recentSteps).toMatchObject([{ timestamp, detail: 'error' }]);
+            } finally { disk.dispose(); }
+        } finally { spy.mockRestore(); }
+    });
+
+    it('picks up a new host model without reconnecting or reloading on quota changes', async () => {
+        let nowMs = Date.parse('2026-12-18T18:00:00.000Z');
+        const configs = makeMockConfigs();
+        const fetchAvailableModels = vi.fn(async () => ({
+            models: Object.fromEntries(configs.map(({ model, label, modelId }) => [
+                modelId ?? 'gemini-3.1-pro-high',
+                { model, displayName: label, apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+                    maxTokens: 1_048_576, maxOutputTokens: 65_536, supportsThinking: true },
+            ])),
+        }));
+        const provider = createSidecarRuntimeProvider({
+            version: '2.0.2', statePath: makeTempStatePath(), autoStart: false,
+            disableCliScan: true, enableAutoUpdateCheck: false,
+            deps: createMockDeps({
+                now: () => nowMs, fetchAvailableModels,
+                fetchFullUserStatus: async () => makeMockUserStatus(configs.map(c => ({ ...c }))),
+                getAllTrajectories: async () => [],
+            }),
+            renderTabs: () => ({ overview: '<div>ok</div>' }),
+        });
+        providers.push(provider);
+        const refresh = async () => { nowMs += 200_000; await provider.pollNow(true); };
+        await refresh();
+        expect(fetchAvailableModels).toHaveBeenCalledTimes(1);
+        configs[0].quotaInfo!.remainingFraction = 0.35;
+        await refresh();
+        expect(fetchAvailableModels).toHaveBeenCalledTimes(1);
+        configs.push({ ...configs[0], model: 'MODEL_PLACEHOLDER_M9564', modelId: 'gemini-fixture-high', label: 'Gemini Fixture (High)' });
+        await refresh();
+        expect(fetchAvailableModels).toHaveBeenCalledTimes(2);
+        configs.reverse();
+        await refresh();
+        expect(fetchAvailableModels).toHaveBeenCalledTimes(2);
+        configs[0].modelId = 'gemini-fixture-v2-high';
+        await refresh();
+        expect(fetchAvailableModels).toHaveBeenCalledTimes(3);
     });
 
     it('1. expires the 30s lease under passive 4s snapshot polls and wakes on paired UI demand', async () => {
@@ -553,8 +633,14 @@ describe('sidecar idle backoff and GM cache fixes', () => {
         ];
 
         await tracker.fetchAll(ls, initialTrajs);
-        // conv-empty: 1 lightweight RPC; conv-bad-ts: 1 lightweight + 1 enrichment RPC
-        expect(rpcCallMock).toHaveBeenCalledTimes(3);
+        // The fork also probes a bounded planner page when the full trajectory
+        // did not supply the timestamp. Only the undated conversation needs it.
+        expect(rpcCallMock.mock.calls.map(args => args[1]).sort()).toEqual([
+            'GetCascadeTrajectory', 'GetCascadeTrajectoryGeneratorMetadata',
+            'GetCascadeTrajectoryGeneratorMetadata', 'GetCascadeTrajectorySteps',
+        ]);
+        expect(rpcCallMock.mock.calls.find(args => args[1] === 'GetCascadeTrajectorySteps')?.[2])
+            .toMatchObject({ cascadeId: 'conv-bad-ts', startIndex: 1, endIndex: 2 });
 
         // Next 3 unchanged polls must emit 0 RPCs
         rpcCallMock.mockClear();
@@ -814,7 +900,7 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             diagnosticCode: 'disabled',
             composerEnabled: false,
             topBarEnabled: false,
-            platformGuide: { platform: 'darwin', command: 'open', en: 'en', zh: 'zh' },
+            platformGuide: { platform: 'darwin', command: 'open', en: 'en' },
         };
         let capturedExcludePortsRef: readonly number[] | undefined;
         const recheckSpy = vi.fn(async (): Promise<CdpStatus> => {

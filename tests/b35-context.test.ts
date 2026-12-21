@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import {
     allocateWaffle400, buildContextTabContent, contextCategory, renderPartition7BarSvgHtml, squarifyLayout,
 } from '../src/webview-context-tab';
 import { recentCache } from '../src/webview-context-history';
 
 const language = getLanguage();
-beforeEach(() => setLanguageInMemory('en'));
-afterEach(() => setLanguageInMemory(language));
 const input = { usedTokens: 11001, compactionLimitTokens: 20000, nativeLimitTokens: 60000 };
 const partitions = { other: 10000, tools: 1000, subagents: 1 };
 const area = (r: { w: number; h: number }) => r.w * r.h;
@@ -79,15 +77,14 @@ describe('Context proportions', () => {
     });
 
     it('names the unsplit amount and separates measured usage from estimated attribution', () => {
-        setLanguageInMemory('zh');
         const html = buildContextTabContent({ ...input, legacyBreakdown: {
             usedTokens: 11001, effectiveBudgetTokens: 20000, nativeLimitTokens: 60000,
             measurementState: 'measured', attributionSource: 'prompt_sections',
             segments: Object.entries(partitions).map(([key, tokens]) => ({ key, tokens })),
         } });
-        expect(html).toContain('10,000</b> 词元暂时无法细分，已计入总量。');
-        expect(html).toContain('实测');
-        expect(html).toContain('估算');
+        expect(html).toContain('10,000</b> tokens are unclassified and included in the total.');
+        expect(html).toContain('Measured');
+        expect(html).toContain('<small>Estimate</small>');
         expect(html).not.toContain('其余内容');
     });
 });
@@ -128,14 +125,13 @@ describe('Current context before per-request history', () => {
     });
 
     it('keeps technical cache wording and distinguishes an unavailable rate from a measured zero', () => {
-        setLanguageInMemory('zh');
         const technical = buildContextTabContent({ ...context, requests, copyRegister: 'technical' });
-        expect(technical).toContain('缓存命中率 <b>0%</b>');
+        expect(technical).toContain('Cache hit rate <b>0%</b>');
         const missing = buildContextTabContent({ ...context, copyRegister: 'plain',
             requests: [{ ...requests[0], cacheReadTokens: null, cacheTelemetryAvailable: false }] });
-        expect(missing).toContain('输入复用 <b>—</b>');
-        expect(missing).toContain('查看请求读数');
-        expect(missing).not.toContain('缓存命中率');
+        expect(missing).toContain('Input reuse <b>—</b>');
+        expect(missing).toContain('View request readings');
+        expect(missing).not.toContain('Cache hit rate');
     });
 
     it('leaves current items and a separate checkpoint available without an empty history shortcut', () => {

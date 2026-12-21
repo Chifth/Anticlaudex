@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildDisplayMetadata, withDisplayMetadata } from '../src/core/display-identity';
 import { parseGMEntry } from '../src/gm/parser';
 import type { GMCallEntry, GMConversationData } from '../src/gm/types';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { getAvailableImageModelSpecs, setAvailableImageModelIds } from '../src/models';
 import { costFromTokens, findPricingForDate } from '../src/pricing-store';
 import { buildMonitorTabsPayload, type MonitorDocumentBuildParams } from '../src/webview-document';
@@ -32,7 +32,7 @@ function conversation(cascadeId: string, calls: GMCallEntry[]): GMConversationDa
 
 function render(convs: GMConversationData[], strict = false, extra: MonitorDocumentBuildParams = {}) {
     const display = buildDisplayMetadata({
-        scope: { host: 'ide', windowId: 'fixture', explicitPrivacy: strict }, secret: new Uint8Array(32).fill(3), language: 'zh',
+        scope: { host: 'ide', windowId: 'fixture', explicitPrivacy: strict }, secret: new Uint8Array(32).fill(3),
     }, {
         trajectories: convs.map(conv => ({
             cascadeId: conv.cascadeId, summary: '检查缓存统计',
@@ -149,7 +149,6 @@ describe('request data projected by the real document renderer', () => {
         } finally {
             process.argv = argv;
             output.mockRestore();
-            setLanguageInMemory(language);
             setAvailableImageModelIds(imageModels);
         }
         const rows = readRows(html);

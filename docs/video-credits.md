@@ -1,12 +1,8 @@
-# Walkthrough credits · 演示视频致谢
+# Walkthrough credits
 
 ## English
 
 The English and Chinese walkthroughs use the project’s light-theme interface, original procedural music and sound effects. The sticker animation and frame renderer adapt work from [mg-styles-15](https://github.com/Vincentwei1021/mg-styles-15).
-
-## 中文
-
-中英文演示使用项目的浅色界面、原创合成配乐和音效。贴纸动画与逐帧渲染工具参考并改编自 [mg-styles-15](https://github.com/Vincentwei1021/mg-styles-15)。视频和相关改编遵循下列 MIT 许可。
 
 ## MIT License
 

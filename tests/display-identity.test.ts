@@ -18,7 +18,6 @@ const sdk: DisplayScope = { host: 'sdk', subject, windowId: projectionWindowId(s
 const ide: DisplayScope = { host: 'ide', windowId: 'panel-nonce' };
 const options: DisplayProjectionOptions = {
     secret: new Uint8Array(32).fill(7),
-    language: 'zh',
     scope: sdk,
     protectedTerms: ['Private Person', 'owner@example.test'],
 };
@@ -62,8 +61,8 @@ describe('local display identities', () => {
         const hidden = masked.session(source);
         expect(hidden.sessionHandle).toBe(a.sessionHandle);
         expect(hidden.workspaceHandle).toBe(a.workspaceHandle);
-        expect(hidden.sessionLabel).toMatch(/^会话 #/);
-        expect(hidden.workspaceLabel).toMatch(/^项目 #/);
+        expect(hidden.sessionLabel).toMatch(/^Session #/);
+        expect(hidden.workspaceLabel).toMatch(/^Project #/);
         expect(other.workspaceLabel).toBe(hidden.workspaceLabel);
         expect(other.sessionLabel).not.toBe(hidden.sessionLabel);
         expect(masked.requestHandle(a.sessionHandle, 'same-provider-execution-id')).toBe(request);
@@ -88,7 +87,7 @@ describe('local display identities', () => {
         expect(p.workspace('C:\\Users\\owner\\Work\\工具').workspaceLabel).toBe('工具');
         expect(p.workspace('vscode-remote://ssh-remote+private-host/home/owner/repo').workspaceLabel).toBe('repo');
         expect(p.session({ cascadeId: 'c', repositoryName: 'private-host/Repo' }).workspaceLabel).toBe('Repo');
-        expect(p.workspace().workspaceLabel).toBe('未归属');
+        expect(p.workspace().workspaceLabel).toBe('Unattributed');
         expect(p.workspace('__unattributed__')).toEqual(p.workspace());
         expect(JSON.stringify([local, remote, p])).not.toMatch(/Users|owner|private-host|session-9082/);
     });
@@ -99,7 +98,7 @@ describe('local display identities', () => {
             model: 'gemini-4-carbon', usage: { inputTokens: 50, outputTokens: 5 },
         } });
         call.createdAt = new Date().toISOString();
-        const workspace = '/home/synthetic/未归属';
+        const workspace = '/home/synthetic/Unattributed';
         expect(ledger.recordCalls([{ dedupKey: 'old|a', cascadeId: 'old', workspace, call }])).toBe(1);
         for (const explicitPrivacy of [false, true]) {
             const display = buildDisplayMetadata({ ...options, scope: { ...sdk, explicitPrivacy } }, {
@@ -137,11 +136,11 @@ describe('local display identities', () => {
             expect(sessionLabel).not.toMatch(/private|owner|@|Users|hiddencredential|sk-proj-|other|\/|\\/i);
         }
         const stale = { cascadeId: 'c', summary: 'c', display: p.session(source), promptSnippet: 'private' };
-        expect(p.session(stale).sessionLabel).toMatch(/^会话 #/);
+        expect(p.session(stale).sessionLabel).toMatch(/^Session #/);
         expect(p.session({ ...source, summary: 'A\u202eB\t一\n二' }).sessionLabel).toBe('AB 一 二');
-        expect(p.workspace('file:///Users/owner/' + secret).workspaceLabel).toMatch(/^项目 #/);
-        expect(p.workspace('/home/private-user').workspaceLabel).toMatch(/^项目 #/);
-        expect(p.workspace('file:///Users/private-user').workspaceLabel).toMatch(/^项目 #/);
+        expect(p.workspace('file:///Users/owner/' + secret).workspaceLabel).toMatch(/^Project #/);
+        expect(p.workspace('/home/private-user').workspaceLabel).toMatch(/^Project #/);
+        expect(p.workspace('file:///Users/private-user').workspaceLabel).toMatch(/^Project #/);
     });
 });
 

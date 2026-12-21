@@ -154,9 +154,7 @@ FOUND_OLD_NODE="$(command -v node 2>/dev/null || true)"
 if [ -n "${FOUND_OLD_NODE}" ]; then
   OLD_VER="$("${FOUND_OLD_NODE}" -v 2>/dev/null | head -n 1 || echo "unknown")"
   echo "Error: Compatible Node.js >= ${MIN_NODE_MAJOR} not found (system node at ${FOUND_OLD_NODE} is ${OLD_VER}, and no compatible bundled agy-node / Electron helper was found)." >&2
-  echo "错误：未找到兼容的 Node.js（需要 >= ${MIN_NODE_MAJOR}；当前系统 node ${FOUND_OLD_NODE} 版本为 ${OLD_VER}，且未找到可用的内置 agy-node 或运行环境）。" >&2
 else
   echo "Error: Compatible Node.js >= ${MIN_NODE_MAJOR} not found on PATH (and Antigravity bundled agy-node / Electron helper not found)." >&2
-  echo "错误：未找到兼容的 Node.js（需要 >= ${MIN_NODE_MAJOR}），也未找到 Antigravity 内置 agy-node 或运行环境。" >&2
 fi
 exit 1

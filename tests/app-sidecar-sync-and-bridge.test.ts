@@ -225,7 +225,7 @@ describe('[app-sidecar-sync-and-bridge]', () => {
                     composerEnabled: currentToggles.appComposerRingEnabled,
                     topBarEnabled: currentToggles.appTopBarEnabled,
                     targetUrl: (currentToggles.appComposerRingEnabled || currentToggles.appTopBarEnabled) ? 'http://127.0.0.1:41234/' : undefined,
-                    platformGuide: { platform: 'darwin', command: 'open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0', en: 'en', zh: 'zh' },
+                    platformGuide: { platform: 'darwin', command: 'open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0', en: 'en' },
                 }),
                 setToggles: async (next) => {
                     currentToggles = { ...next };
@@ -2028,7 +2028,6 @@ describe('[app-sidecar-sync-and-bridge]', () => {
             const snap = await provider.getSnapshot({
                 subject: { verifiedPrincipalId: 'p1', sessionId: 's1', boundWindowId: 'sdk-sidebar-nb3' },
                 viewMode: 'sidebar',
-                lang: 'both',
             });
             const modelsHtml = String(snap.tabs?.models ?? '');
             expect(modelsHtml).toContain('Nano Banana 3');

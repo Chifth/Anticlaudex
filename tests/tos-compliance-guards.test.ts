@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 /**
  * Canonical Suite #1: Antigravity ToS Clause 6, Account Safety & Privacy Compliance Guards
  * (`tests/tos-compliance-guards.test.ts`, `HARDEN-06`).
@@ -35,7 +36,6 @@ import {
     readFileSync,
     rmSync,
     statSync,
-    symlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -896,8 +896,7 @@ describe('Antigravity ToS Clause 6, Account Safety & Privacy Compliance Guards (
             // Escape via symlink outside allowedRoots MUST throw ERR_PATH_TRAVERSAL
             const outsideSecret = join(outsideDir, 'outside.txt');
             writeFileSync(outsideSecret, 'top-secret', 'utf8');
-            const escapeLink = join(dir, 'escape-link.txt');
-            symlinkSync(outsideSecret, escapeLink);
+            const escapeLink = fixtureLink(outsideSecret, join(dir, 'escape-link.txt'), 'escape');
             expect(() => inspectContextFileReadOnly({ principal, targetPath: escapeLink })).toThrowError(
                 expect.objectContaining({ code: 'ERR_PATH_TRAVERSAL' }),
             );

@@ -41,7 +41,7 @@ import { buildGMSummaryFromLedger } from '../src/daily-archival';
 import { buildSummaryFromConversations } from '../src/gm/summary';
 import { parseGMEntry } from '../src/gm/parser';
 import { buildPricingTabContent } from '../src/pricing-panel';
-import { type Language, setLanguageToState } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import { setShowModelShortId, updateModelDisplayNames } from '../src/models';
 
 describe('[argon-pricing]', () => {
@@ -58,7 +58,7 @@ describe('[argon-pricing]', () => {
     const state = { get: <T>(_key: string, fallback: T) => fallback, update: async () => {} };
 
 
-    afterEach(async () => { vi.useRealTimers(); await setLanguageToState('both', state); });
+    afterEach(async () => { vi.useRealTimers(); });
 
 
     function call(createdAt: string, id: string, modelId = model) {
@@ -264,14 +264,13 @@ describe('[argon-pricing]', () => {
 
 
     describe('Argon pricing disclosure', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('shows official standard rates and effective dates in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('shows official standard rates and effective dates in %s', async language => {
             vi.useFakeTimers(); vi.setSystemTime(new Date('2026-10-31T00:00:00Z'));
             const html = buildPricingTabContent(null, new PricingStore());
             expect(html).toMatch(/data-model="gemini-4-argon" data-field="input" data-original-value="2"/);
             expect(html).toContain('https://ai.google.dev/gemini-api/docs/pricing#gemini-4-argon');
             expect(html).toContain('2026-11-30'); expect(html).toContain('2026-12-01');
-            expect(html).toContain(language === 'zh' ? '不支持显式缓存' : 'Explicit caching is not supported');
+            expect(html).toContain('Explicit caching is not supported');
         });
     });
 });
@@ -290,7 +289,7 @@ describe('[carbon-pricing]', () => {
     const state = { get: <T>(_key: string, fallback: T) => fallback, update: async () => {} };
 
 
-    afterEach(async () => { vi.useRealTimers(); await setLanguageToState('both', state); });
+    afterEach(async () => { vi.useRealTimers(); });
 
 
     function call(createdAt: string, id: string) {
@@ -335,7 +334,7 @@ describe('[carbon-pricing]', () => {
             expect(findPricingForDate('gemini-4-argon', {}, '2026-11-30')).toEqual(intro);
             expect(findPricingForDate('gemini-3.8-flash', {}, '2026-12-31')?.input).toBe(0.75);
             expect(findPricingForDate('gemini-3.8-flash', {}, '2027-01-01')?.input).toBe(1.5);
-            expect(PRICING_LAST_UPDATED).toBe('2026-12-08');
+            expect(PRICING_LAST_UPDATED).toBe('2026-12-18');
         });
 
         it.each(['gemini-4-carbon', 'Gemini 4 Carbon', 'GEMINI_4_CARBON'])(
@@ -484,8 +483,7 @@ describe('[carbon-pricing]', () => {
 
 
     describe('Carbon pricing disclosure and editors', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('shows rates, dates and a stable editor before and after calls in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('shows rates, dates and a stable editor before and after calls in %s', async language => {
             vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-11T00:00:00Z'));
             const store = new PricingStore();
             for (const data of [null, summary(['2026-11-11T00:00:00Z'])]) {
@@ -494,12 +492,12 @@ describe('[carbon-pricing]', () => {
                 expect(html).toMatch(/data-model="gemini-4-carbon" data-field="input" data-original-value="2"/);
                 expect(html).toContain('https://aistudio.google.com/docs/pricing#gemini-4-carbon');
                 expect(html).toContain('2026-11-30'); expect(html).toContain('2026-12-01');
-                expect(html).toContain(language === 'zh' ? 'Gemini 4 Carbon 标准 API 参考价' : 'Gemini 4 Carbon standard API reference');
-                expect(html).toContain(language === 'zh' ? '不支持显式缓存' : 'Explicit caching is not supported');
+                expect(html).toContain('Gemini 4 Carbon standard API reference');
+                expect(html).toContain('Explicit caching is not supported');
             }
             const incomplete = buildPricingTabContent(summary(['2026-11-11T00:00:00Z', '']), store);
-            expect(incomplete).toContain(language === 'zh' ? '已知小计' : 'Partial total');
-            expect(incomplete).toContain(language === 'zh' ? '缺少已核实价格或调用日期' : 'lack verified prices or usage dates');
+            expect(incomplete).toContain('Partial total');
+            expect(incomplete).toContain('lack verified prices or usage dates');
         });
     });
 });
@@ -523,7 +521,7 @@ describe('[hydrogen-pricing]', () => {
 
     beforeEach(() => { setShowModelShortId(false); updateModelDisplayNames([], { authoritative: true }); });
 
-    afterEach(async () => { vi.useRealTimers(); setShowModelShortId(false); updateModelDisplayNames([], { authoritative: true }); await setLanguageToState('both', state); });
+    afterEach(async () => { vi.useRealTimers(); setShowModelShortId(false); updateModelDisplayNames([], { authoritative: true }); });
 
 
     function call(id: string, index: number) {
@@ -614,7 +612,7 @@ describe('[hydrogen-pricing]', () => {
         it('counts thinking once and does not charge unsupported explicit caching', () => {
             expect(costFromTokens(tokens, rate)).toBeCloseTo(2.2875, 10);
             expect(findPricing('gemini-4-hydrogen')?.cacheWrite).toBe(0);
-            expect(PRICING_LAST_UPDATED).toBe('2026-12-08');
+            expect(PRICING_LAST_UPDATED).toBe('2026-12-18');
         });
 
         it('maps M669 worker to Hydrogen in mapped mode, stays unpriced in strict mode, and keeps sonar/unmapped labels unpriced', () => {
@@ -687,17 +685,16 @@ describe('[hydrogen-pricing]', () => {
             expect(reset.getCustom()).toEqual({});
         });
 
-        it.each(['en', 'zh', 'both'] as Language[])('shows verified rates and stable family editors in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('shows verified rates and stable family editors in %s', async language => {
             const store = new PricingStore();
             for (const data of [null, summary()]) {
                 const html = buildPricingTabContent(data, store);
                 expect(html.match(/data-model="gemini-4-hydrogen" data-field="input"/g)).toHaveLength(1);
                 expect(html).toMatch(/data-model="gemini-4-hydrogen" data-field="input" data-original-value="1.5"/);
                 expect(html).toContain('https://aistudio.google.com/docs/pricing#gemini-4-hydrogen');
-                expect(html).toContain(language === 'zh' ? 'Gemini 4 Hydrogen 标准 API 参考价' : 'Gemini 4 Hydrogen standard API reference');
-                expect(html).toContain(language === 'zh' ? '官网未公布定时调价计划' : 'No scheduled price change is published');
-                expect(html).toContain(language === 'zh' ? 'Extra High（XHigh）' : 'Extra High (XHigh)');
+                expect(html).toContain('Gemini 4 Hydrogen standard API reference');
+                expect(html).toContain('No scheduled price change is published');
+                expect(html).toContain('Extra High (XHigh)');
             }
         });
     });
@@ -762,7 +759,7 @@ describe('[neon-pricing]', () => {
 
     describe('Gemini 4 Neon verified official standard API pricing', () => {
         it('exposes exact verified rates ($3/$15/$0.15/$0) across all four efforts and shared family', () => {
-            expect(PRICING_LAST_UPDATED).toBe('2026-12-08');
+            expect(PRICING_LAST_UPDATED).toBe('2026-12-18');
             expect(DEFAULT_PRICING['gemini-4-neon']).toEqual(NEON_RATE);
 
             for (const family of ['gemini-4-neon', 'Gemini 4 Neon', 'GEMINI_4_NEON']) {

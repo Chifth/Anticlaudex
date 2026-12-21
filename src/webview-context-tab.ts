@@ -9,8 +9,8 @@ import {
 import type { CurrencyInput } from './core/currency';
 import type { DisplayIdentity, DisplayPolicy } from './core/display-identity';
 import type { PublishedMonitorObservation } from './core/context-display';
-import { formatNumber, getCopyRegister, tBi, tRegHtml, type CopyRegister } from './i18n-core';
-import { esc, tBiHtml } from './webview-helpers';
+import { formatNumber, getCopyRegister, tRegHtml, type CopyRegister, escapeHtml } from './i18n-core';
+import { esc } from './webview-helpers';
 import { contextPoints, displayCount, recentCache, renderHistory } from './webview-context-history';
 import type { RequestLedgerRow } from './webview-requests-tab';
 import { stableSession } from './webview-sessions-data';
@@ -665,7 +665,7 @@ export function renderPartition7BarSvgHtml(options: {
         x += c.tokens;
         return `<rect data-partition-slice="${c.key}" x="${360 * start / total}" width="${360 * c.tokens / total}" height="${h}" ${paint(c, 'cx-strip-stripe')} fill="var(--cx-${options.a11yPatternOverlay ? 'pattern' : 'color'})"/>`;
     });
-    return `<svg class="ctx-7bar-svg" viewBox="0 0 360 ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="${esc(tBi('Shares of the category total', '各类占分项合计的比例'))}">${stripe('cx-strip-stripe')}${rects.join('')}</svg>`;
+    return `<svg class="ctx-7bar-svg" viewBox="0 0 360 ${h}" width="100%" height="${h}" preserveAspectRatio="none" role="img" aria-label="${esc('Shares of the category total')}">${stripe('cx-strip-stripe')}${rects.join('')}</svg>`;
 }
 
 // ─── Tab 4 `Context` Full Content Builder ────────────────────────────────────
@@ -744,15 +744,15 @@ function allocateCells<T>(keys: readonly T[], tokens: (key: T) => number, denom:
 
 // Stable visual identities independent of rank, missing groups and display basis.
 const sourceLabels = {
-    other: ['Unclassified', '暂时无法细分', 0],
-    rules_skills: ['Rules & skills', '规则与技能', 1],
-    tools: ['Tools & results', '工具与结果', 2],
-    system: ['System prompt', '系统提示', 3],
-    assistant_thinking: ['Replies & reasoning', '回复与思考', 4],
-    subagents: ['Subagents', '子助手', 5],
-    plugins_mcp: ['Plugins & external tools', '插件与外部工具', 6],
-    user: ['User messages', '用户消息', 7],
-    media_files: ['Files & media', '文件与媒体', 9],
+    other: ['Unclassified', 0],
+    rules_skills: ['Rules & skills', 1],
+    tools: ['Tools & results', 2],
+    system: ['System prompt', 3],
+    assistant_thinking: ['Replies & reasoning', 4],
+    subagents: ['Subagents', 5],
+    plugins_mcp: ['Plugins & external tools', 6],
+    user: ['User messages', 7],
+    media_files: ['Files & media', 9],
 } as const;
 
 interface Category {
@@ -767,9 +767,9 @@ interface Category {
 export function contextCategory(raw: string, reg: CopyRegister = getCopyRegister()): Category {
     const key = mapCategoryToPartitionKey(raw);
     if (Object.hasOwn(sourceLabels, key)) {
-        const [en, zh, slot] = sourceLabels[key as keyof typeof sourceLabels];
-        const label = reg === 'technical' && key === 'plugins_mcp' ? tBi('Plugins & MCP', '插件与 MCP')
-            : reg === 'technical' && key === 'subagents' ? tBi('Subagents', '子智能体') : tBi(en, zh);
+        const [en, slot] = sourceLabels[key as keyof typeof sourceLabels];
+        const label = reg === 'technical' && key === 'plugins_mcp' ? 'Plugins & MCP'
+            : reg === 'technical' && key === 'subagents' ? 'Subagents' : en;
         return { key, label, slot, tokens: 0, color: slot ? `var(--c${slot})` : 'var(--ed-other)',
             pattern: slot ? TOOL_CATEGORY_PATTERN_IDS[slot - 1] : 'acm-pat-free' };
     }
@@ -777,7 +777,7 @@ export function contextCategory(raw: string, reg: CopyRegister = getCopyRegister
     // system prompt must not both inherit the old third color slot.
     const slot = { rules: 1, tool_results: 2, system: 3, thinking: 4, tool_calls: 5, skills: 6, chat: 7 }[key as ContentPartitionKey];
     const meta = PARTITION_VISUAL_META[key as ContentPartitionKey];
-    const label = reg === 'technical' ? tBi(meta.techEn, meta.techZh) : tBi(meta.plainEn, meta.plainZh);
+    const label = reg === 'technical' ? meta.techEn : meta.plainEn;
     return { key, label, slot, color: `var(--c${slot})`, pattern: TOOL_CATEGORY_PATTERN_IDS[slot - 1], tokens: 0 };
 }
 
@@ -817,9 +817,9 @@ function snapshot(input: ContextTabBuildInput, reg: CopyRegister) {
             && byKey.has(it.category));
     if (totalsOnly) {
         const prompt = byKey.get('other');
-        if (prompt) { prompt.label = tBi('Prompt (unsplit)', '提示词（未细分）'); }
+        if (prompt) { prompt.label = 'Prompt (unsplit)'; }
         const output = byKey.get('assistant_thinking');
-        if (output) { output.label = tBi('Last reply', '最近回复'); }
+        if (output) { output.label = 'Last reply'; }
     }
     const sequence = new Map<string, number>();
     for (const item of rawItems) {
@@ -831,7 +831,7 @@ function snapshot(input: ContextTabBuildInput, reg: CopyRegister) {
         const ordinal = 1 + (sequence.get(stem) ?? 0);
         sequence.set(stem, ordinal);
         const named = !totalsOnly && input.privacyMasked === false && input.displayPolicy === 'local';
-        const place = step === null ? '' : ' · ' + tBi(`Step ${step}`, `步骤 ${step}`);
+        const place = step === null ? '' : ' · ' + `Step ${step}`;
         const alias = cat.label + place + (!totalsOnly && (ordinal > 1 || step === null) ? ` #${ordinal}` : '');
         details.push({
             category: cat, id: `ctx-${stem}-${ordinal}`, tokens, step, exact: (totalsOnly && cat.tokens === tokens) || item.provenance === 'exact',
@@ -886,26 +886,26 @@ function composition(input: ContextTabBuildInput, data: ReturnType<typeof snapsh
         `<span class="wf-cell" data-partition-key="${c.key}" style="--cx-color:${c.color}">${patterns && c.slot ? renderPatternOverlaySvgHtml(c.pattern, c.color, true) : ''}</span>`.repeat(flo)).join('');
     const other = categories.find(c => !c.slot);
     const note = totalsOnly && total !== used && other?.tokens === used
-        ? tBi('Includes the last reply. Window usage above counts only the prompt.', '此处含最近回复，上方占用仅计提示词。')
-        : total !== used ? tBi('Shares use the category sum, which differs from usage.', '分项合计与当前占用不同，占比按分项合计计算。')
-        : tBi('Shares exclude remaining space.', '占比不含剩余空间。');
+        ? 'Includes the last reply. Window usage above counts only the prompt.'
+        : total !== used ? 'Shares use the category sum, which differs from usage.'
+        : 'Shares exclude remaining space.';
     const caption = total === used && other && !totalsOnly
-        ? `<b>${formatNumber(other.tokens)}</b> ${tBiHtml('tokens are unclassified and included in the total.', '词元暂时无法细分，已计入总量。')}`
-        : `${tBiHtml('Shares of', '占比按')} <b>${formatNumber(total)}</b> ${tBiHtml('tokens', '词元计算')}<br>${esc(note)}`;
+        ? `<b>${formatNumber(other.tokens)}</b> ${'tokens are unclassified and included in the total.'}`
+        : `${'Shares of'} <b>${formatNumber(total)}</b> ${'tokens'}<br>${esc(note)}`;
     const source = input.legacyBreakdown?.attributionSource;
     const technical = (input.copyRegister ?? getCopyRegister()) === 'technical';
-    let basis = tBi('Category counts', '分类计数');
-    if (totalsOnly) { basis = tBi('Reported', '已上报'); }
+    let basis = 'Category counts';
+    if (totalsOnly) { basis = 'Reported'; }
     else if (source === 'steps' || source === 'prompt_sections' || source === 'token_breakdown') {
-        basis = !technical ? tBi('Estimate', '估算')
-            : source === 'steps' ? tBi('Estimated from steps', '按步骤估算')
-            : source === 'token_breakdown' ? tBi('Group estimate', '按分组估算')
-            : tBi('Estimated from prompt sections', '按提示词分段估算');
+        basis = !technical ? 'Estimate'
+            : source === 'steps' ? 'Estimated from steps'
+            : source === 'token_breakdown' ? 'Group estimate'
+            : 'Estimated from prompt sections';
     }
     const lead = details[0];
     const locate = lead
-        ? `<button type="button" id="ctxLocateLargestBtn" data-action="inspectContextItem" data-ctx-item-id="${lead.id}">${tBiHtml('Largest item', '最大条目')} · ${formatNumber(lead.tokens)}</button>`
-        : `<button type="button" id="ctxLocateLargestBtn" ${action(largest)}>${tBiHtml('Largest category', '最大类别')} · ${esc(largest.label)}</button>`;
+        ? `<button type="button" id="ctxLocateLargestBtn" data-action="inspectContextItem" data-ctx-item-id="${lead.id}">${'Largest item'} · ${formatNumber(lead.tokens)}</button>`
+        : `<button type="button" id="ctxLocateLargestBtn" ${action(largest)}>${'Largest category'} · ${esc(largest.label)}</button>`;
     const legend = [...categories].sort((a, b) => a.slot - b.slot).map(c => {
         const amount = formatNumber(c.tokens);
         const share = percent(c.tokens, total);
@@ -914,15 +914,15 @@ function composition(input: ContextTabBuildInput, data: ReturnType<typeof snapsh
             aria-label="${esc([c.label, amount, share].join(' · '))}" aria-expanded="false" aria-controls="cx-part-${c.key}">
             ${swatch(c)}<span>${esc(c.label)}</span><b>${amount}</b><span>${esc(share)}</span></button>
             <div class="cx-part" id="cx-part-${c.key}">
-            ${limit ? `${tBiHtml('Share of limit', '占所选上限')} ${esc(percent(c.tokens, limit))} · ` : ''}
+            ${limit ? `${'Share of limit'} ${esc(percent(c.tokens, limit))} · ` : ''}
             ${hasItems
-                ? `<button type="button" data-action="showContextItems" id="cx-show-${c.key}">${tBiHtml('View items', '查看条目')}</button>`
-                : tBiHtml('No items reported', '暂无条目')}</div>`;
+                ? `<button type="button" data-action="showContextItems" id="cx-show-${c.key}">${'View items'}</button>`
+                : 'No items reported'}</div>`;
     }).join('');
     const visual = `<section class="cx-panel ctx-v2-viz-card" data-ctx-viz-active="${viz}">
-        <div class="cx-line"><div class="cx-group"><h3>${tBiHtml('Current breakdown', '占用构成')}</h3><small>${esc(basis)}</small></div>
-        <div class="cx-group" role="group" aria-label="${tBi('Breakdown view', '构成视图')}">
-        ${mode('ring', tBi('Ring', '环图'))}${mode('map', tBi('Map', '地图'))}${mode('grid', tBi('400 cells', '400 格'))}</div></div>
+        <div class="cx-line"><div class="cx-group"><h3>${'Current breakdown'}</h3><small>${esc(basis)}</small></div>
+        <div class="cx-group" role="group" aria-label="${'Breakdown view'}">
+        ${mode('ring', 'Ring')}${mode('map', 'Map')}${mode('grid', '400 cells')}</div></div>
         <svg width="0" height="0" aria-hidden="true" style="position:absolute">${stripe('cx-stripe')}</svg>
         <div class="cx-visual">
         <div class="cx-figure">
@@ -931,13 +931,13 @@ function composition(input: ContextTabBuildInput, data: ReturnType<typeof snapsh
             <div class="cx-center"><span>${esc(largest.label)}</span><b>${esc(percent(largest.tokens, total))}</b></div></div>
         <div id="ctxTreemapStage"${viz === 'map' ? '' : ' hidden'}><svg viewBox="0 0 300 240" class="cx-map" aria-hidden="true">${tiles}</svg></div>
         <div id="ctxWaffleStage"${viz === 'grid' ? '' : ' hidden'}><div class="ctx-waffle-400" aria-hidden="true" data-cell-count="400">${cells}</div>
-        <div class="cx-note">${tBiHtml('0.25% per cell, rounded by category. Tiny shares may have no cells.', '每格 0.25%，按类别取整。小项可能不足一格。')}</div></div>
+        <div class="cx-note">${'0.25% per cell, rounded by category. Tiny shares may have no cells.'}</div></div>
         <div class="cx-caption">${caption}</div></div>
-        <div class="cx-legend" role="group" aria-label="${tBi('Filter item details by category', '按类别筛选条目')}">${legend}</div>
+        <div class="cx-legend" role="group" aria-label="${'Filter item details by category'}">${legend}</div>
         </div>
-        ${lead ? '' : `<div class="cx-line cx-note">${tBiHtml('Category totals only', '仅提供分类合计')}${locate}</div>`}
+        ${lead ? '' : `<div class="cx-line cx-note">${'Category totals only'}${locate}</div>`}
     </section>`;
-    const items = lead ? `<div class="cx-line cx-explore"><h3>${tBiHtml('Current items', '当前条目明细')}</h3>${locate}</div>
+    const items = lead ? `<div class="cx-line cx-explore"><h3>${'Current items'}</h3>${locate}</div>
         ${explorer(details, limit, swatch)}` : '';
     return { visual, items };
 }
@@ -958,23 +958,23 @@ function explorer(details: Detail[], limit: number, swatch: (c: Category) => str
     }).join('');
     const sort = (key: string, name: string) =>
         `<option value="${key}">${esc(name)}</option>`;
-    const hint = tBi('Search item or category', '搜索条目或类别');
+    const hint = 'Search item or category';
     return `<div class="cx-line cx-tools">
         <input id="ctxItemSearchInput" type="search" autocomplete="off" aria-label="${esc(hint)}" placeholder="${esc(hint)}">
-        <select id="ctxItemSort" aria-label="${tBi('Sort items', '排序方式')}">
-        ${sort('desc', tBi('Largest first', '占用从大到小'))}${sort('asc', tBi('Smallest first', '占用从小到大'))}
-        ${sort('title', tBi('Name', '按名称'))}${sort('category', tBi('Category', '按类别'))}
-        ${details.some(it => it.step !== null) ? sort('step', tBi('Step', '按步骤')) : ''}
-        ${details.some(it => it.bytes !== null) ? sort('bytes', tBi('Disk size', '按文件大小')) : ''}</select>
-        <button type="button" data-action="clearContextFilter" hidden>${tBiHtml('Clear filters', '清除筛选')}</button></div>
-        <div class="cx-line cx-note"><span>${tBiHtml('Reported items only', '仅列已提供的条目')}${details.some(it => !it.exact) ? tBiHtml(' · ≈ estimate', ' · ≈ 估算') : ''}</span><span id="ctxMatchCount" aria-live="polite">${Math.min(8, details.length)} / ${details.length}</span></div>
+        <select id="ctxItemSort" aria-label="${'Sort items'}">
+        ${sort('desc', 'Largest first')}${sort('asc', 'Smallest first')}
+        ${sort('title', 'Name')}${sort('category', 'Category')}
+        ${details.some(it => it.step !== null) ? sort('step', 'Step') : ''}
+        ${details.some(it => it.bytes !== null) ? sort('bytes', 'Disk size') : ''}</select>
+        <button type="button" data-action="clearContextFilter" hidden>${'Clear filters'}</button></div>
+        <div class="cx-line cx-note"><span>${'Reported items only'}${details.some(it => !it.exact) ? ' · ≈ estimate' : ''}</span><span id="ctxMatchCount" aria-live="polite">${Math.min(8, details.length)} / ${details.length}</span></div>
         <div class="cx-table" data-scroll-key="ctx-items-table"><table>
-        <thead><tr><th>${tBiHtml('Item', '条目')}</th><th class="cx-cat-name">${tBiHtml('Category', '类别')}</th>
-        <th>${tBiHtml('Tokens', '占用')}</th><th>${tBiHtml('% of limit', '占上限')}</th><th class="cx-bytes">${tBiHtml('Disk', '本地大小')}</th></tr></thead>
+        <thead><tr><th>${'Item'}</th><th class="cx-cat-name">${'Category'}</th>
+        <th>${'Tokens'}</th><th>${'% of limit'}</th><th class="cx-bytes">${'Disk'}</th></tr></thead>
         <tbody id="ctxExplorerTableBody">${rows}</tbody></table></div>
-        <p class="cx-note" id="ctxNoMatch" hidden>${tBiHtml('No matching reported items.', '已提供的条目中无匹配项。')}</p>
+        <p class="cx-note" id="ctxNoMatch" hidden>${'No matching reported items.'}</p>
         <button type="button" id="ctxShowAll" aria-controls="ctxExplorerTableBody" aria-expanded="false"${details.length > 8 ? '' : ' hidden'}>
-        <span>${tBiHtml('Show all', '显示全部')} <b>${details.length}</b></span><span hidden>${tBiHtml('Show first 8', '收起至前 8 条')}</span></button>`;
+        <span>${'Show all'} <b>${details.length}</b></span><span hidden>${'Show first 8'}</span></button>`;
 }
 
 function compressionSummary(cb: LegacyContextBreakdownLike | null | undefined) {
@@ -986,21 +986,21 @@ function compressionSummary(cb: LegacyContextBreakdownLike | null | undefined) {
     const change = after - before;
     const approximate = cb?.measurementState === 'estimated_post_compaction' ? '≈ ' : '';
     const text = [cp.beforeTokens, cp.afterTokens].every(n => Number.isSafeInteger(n) && n >= 0) ? `${formatNumber(before)} → ${approximate}${formatNumber(after)} (${approximate}${change > 0 ? '+' : ''}${formatNumber(change)})`
-        : tBi('Before/after counts unavailable', '前后计数不完整');
-    return `<div class="cx-compression"><b>${tBiHtml('Last compression', '最近压缩')}</b> ${esc(text)}
-        · ${tBiHtml(records.length === 1 ? '1 checkpoint' : `${records.length} checkpoints`, `共 ${records.length} 个检查点`)}</div>`;
+        : 'Before/after counts unavailable';
+    return `<div class="cx-compression"><b>${'Last compression'}</b> ${esc(text)}
+        · ${escapeHtml(records.length === 1 ? '1 checkpoint' : `${records.length} checkpoints`)}</div>`;
 }
 
 function readingLabel(input: ContextTabBuildInput): string {
     const state = input.legacyBreakdown?.measurementState;
     const source = input.observation?.tokenSource;
-    if (source === 'zero_step_fresh') { return tBi('New session', '新会话'); }
-    if (state === 'estimated_post_compaction') { return tBi('Post-compression estimate', '压缩后估算'); }
-    if (state === 'estimated_rewind') { return tBi('Rewind estimate', '回退后估算'); }
-    if (source === 'step_estimate') { return tBi('Step estimate', '步骤估算'); }
-    if (source === 'breakdown_buckets') { return tBi('Category sum', '分项合计'); }
-    if (source === 'gm_usage' || state === 'measured') { return tBi('Measured', '实测'); }
-    return tBi('Session reading', '会话读数');
+    if (source === 'zero_step_fresh') { return 'New session'; }
+    if (state === 'estimated_post_compaction') { return 'Post-compression estimate'; }
+    if (state === 'estimated_rewind') { return 'Rewind estimate'; }
+    if (source === 'step_estimate') { return 'Step estimate'; }
+    if (source === 'breakdown_buckets') { return 'Category sum'; }
+    if (source === 'gm_usage' || state === 'measured') { return 'Measured'; }
+    return 'Session reading';
 }
 
 export function buildContextTabContent(input: ContextTabBuildInput): string {
@@ -1028,51 +1028,50 @@ export function buildContextTabContent(input: ContextTabBuildInput): string {
     const estimate = provenance === 'model_guess' ? '≈ ' : '';
     const technical = reg === 'technical';
     const model = basis === 'native';
-    const scale = model ? tBi('Capacity', '总容量') : dual ? tBi('Guide', '参考线') : tBi('Auto-summary guide', '自动整理参考线');
+    const scale = model ? 'Capacity' : dual ? 'Guide' : 'Auto-summary guide';
     const capButton = (key: 'compaction' | 'native', label: string) =>
         `<button type="button" data-action="setOverviewSetting" data-setting-key="contextPctBasis" data-setting-value="${key}" aria-pressed="${basis === key}">${esc(label)}</button>`;
-    const switcher = dual ? `<div class="cx-group" role="group" aria-label="${tBi('Compare against', '查看依据')}" data-setting-switch="contextPctBasis">
-        ${capButton('compaction', technical ? tBi('Compaction limit', '压缩上限') : tBi('Auto-summary', '自动整理前'))}
-        ${capButton('native', technical ? tBi('Native window', '原生窗口') : tBi('Model capacity', '模型总容量'))}</div>` : '';
+    const switcher = dual ? `<div class="cx-group" role="group" aria-label="${'Compare against'}" data-setting-switch="contextPctBasis">
+        ${capButton('compaction', technical ? 'Compaction limit' : 'Auto-summary')}
+        ${capButton('native', technical ? 'Native window' : 'Model capacity')}</div>` : '';
     const empty = used === null && !points.length && !handle && !obs?.subjectCascadeId;
     const header = `<header class="cx-line"><h2 id="tab-context-heading" tabindex="-1">${sessionLabel ? esc(sessionLabel) : tRegHtml('nav.context', undefined, reg)}</h2>${switcher}</header>`;
     const warning = obs?.compactionWarningLevel;
     const tone = over || warning === 'critical' || warning === 'overflow' ? 'danger' : warning === 'elevated' ? 'warn' : '';
-    const message = over ? `<b data-ctx-overflow="true">${tBiHtml('Over by', '已超出')} ${formatNumber(over)}</b> `
-        : tone ? `<b>${warning === 'overflow' ? tBiHtml('Past the auto-summary guide.', '已超过自动整理参考线。')
-            : tBiHtml('Near the auto-summary guide.', '已接近自动整理参考线。')}</b> ` : '';
-    const note = used === null ? tBi('Current usage unavailable.', '当前用量未知。')
+    const message = over ? `<b data-ctx-overflow="true">${'Over by'} ${formatNumber(over)}</b> `
+        : tone ? `<b>${warning === 'overflow' ? 'Past the auto-summary guide.'
+            : 'Near the auto-summary guide.'}</b> ` : '';
+    const note = used === null ? 'Current usage unavailable.'
         : !limit ? ''
-        : model ? tBi('The app may summarize before this window fills.', '应用可能在用满前自动整理。')
-        : tBi('The app decides when to summarize.', '自动整理的时机由应用决定。');
+        : model ? 'The app may summarize before this window fills.'
+        : 'The app decides when to summarize.';
     const summary = `<section class="cx-summary" data-tone="${tone}">
         <div class="cx-capacity">
-            <div class="cx-remaining">${model ? tBiHtml('Capacity left', '按总容量还剩') : tBiHtml('Est. remaining', '预计还可用')}
-            <strong>${displayCount(free)}</strong> ${tBiHtml('tokens', '词元')}</div>
+            <div class="cx-remaining">${model ? 'Capacity left' : 'Est. remaining'}
+            <strong>${displayCount(free)}</strong> ${'tokens'}</div>
             <div class="cx-meter">
             ${used !== null && limit ? `<div class="cx-track" aria-hidden="true"><i style="width:${Math.min(100, used / limit * 100)}%"></i></div>` : ''}
-            <div class="cx-line"><span>${tBiHtml('Used', '已用')} <b>${displayCount(used)}${used !== null && limit ? ' · ' + esc(percent(used, limit)) : ''}</b>
+            <div class="cx-line"><span>${'Used'} <b>${displayCount(used)}${used !== null && limit ? ' · ' + esc(percent(used, limit)) : ''}</b>
             ${used !== null ? `<small>${esc(readingLabel(input))}</small>` : ''}</span>
-            <span>${limit ? `${esc(scale)} <b>${estimate}${formatNumber(limit)}</b>` : tBiHtml('Limit unknown', '上限未知')}</span></div></div>
+            <span>${limit ? `${esc(scale)} <b>${estimate}${formatNumber(limit)}</b>` : 'Limit unknown'}</span></div></div>
         </div>
         <div class="cx-note">${message}${esc(note)}</div>
-        <details id="ctxBasisHelp"><summary id="ctxBasisInfo">${tBiHtml('How it works', '计算说明')}</summary>
-        ${tBiHtml('Tokens are units of content. Space left = limit − usage, down to zero. Switching limits only changes the comparison. Shares use the sum of categories.',
-            '词元与字数不一一对应。余量为上限减已用量，最低为零。切换只改变余量和占用比例。构成按分类合计计算。')}
-        ${dual ? `<div>${tBiHtml('Auto-summary guide', '自动整理参考线')} ${obs?.compactionLimitProvenance === 'model_guess' ? '≈ ' : ''}${formatNumber(compact)}
-        · ${tBiHtml('Model capacity', '模型总容量')} ${obs?.nativeLimitProvenance === 'model_guess' ? '≈ ' : ''}${formatNumber(native)}</div>` : ''}
+        <details id="ctxBasisHelp"><summary id="ctxBasisInfo">${'How it works'}</summary>
+        ${'Tokens are units of content. Space left = limit − usage, down to zero. Switching limits only changes the comparison. Shares use the sum of categories.'}
+        ${dual ? `<div>${'Auto-summary guide'} ${obs?.compactionLimitProvenance === 'model_guess' ? '≈ ' : ''}${formatNumber(compact)}
+        · ${'Model capacity'} ${obs?.nativeLimitProvenance === 'model_guess' ? '≈ ' : ''}${formatNumber(native)}</div>` : ''}
         </details>
         ${latest ? `<button type="button" id="ctxHistoryLink" data-scroll-to="ctxHistory">${points.some(p => p.delta !== null)
-            ? tBiHtml('View changes by request', '查看每次变化') : tBiHtml('View request readings', '查看请求读数')}</button>` : ''}</section>`;
+            ? 'View changes by request' : 'View request readings'}</button>` : ''}</section>`;
     const data = used ? snapshot(input, reg) : null;
     const breakdown = data?.total && used ? composition(input, data, used, limit) : null;
-    const visual = breakdown?.visual ?? (used === null ? '' : `<div class="cx-panel cx-note">${used === 0 ? tBiHtml('No context used yet.', '当前会话尚未占用上下文。')
-        : tBiHtml('Only the total is available. Category counts were not reported.', '只有当前用量，暂无分类数据。')}</div>`);
+    const visual = breakdown?.visual ?? (used === null ? '' : `<div class="cx-panel cx-note">${used === 0 ? 'No context used yet.'
+        : 'Only the total is available. Category counts were not reported.'}</div>`);
     const history = `<template id="ctxRequestPoints">${esc(JSON.stringify(points))}</template>
         <div id="ctxHistory"${latest ? ' tabindex="-1" role="region" aria-labelledby="ctxHistoryHeading"' : ''}>${renderHistory(points, selected?.id)}</div>
         ${recentCache(latest, reg)}${compressionSummary(cb)}`;
     const body = empty
-        ? `<div class="cx-panel">${tBiHtml('Open an Antigravity conversation to see its context window.', '打开 Antigravity 会话后，即可查看上下文窗口。')}</div>`
+        ? `<div class="cx-panel">${'Open an Antigravity conversation to see its context window.'}</div>`
         : summary + visual + history + (breakdown?.items ?? '');
     return `<section class="ctx-v2-tab" data-ctx-tab="true" data-ctx-empty="${empty}" data-session-handle="${handle}"
         data-ctx-basis="${basis}" data-ctx-limit="${limit}" data-ctx-viz="${input.vizMode ?? 'ring'}"

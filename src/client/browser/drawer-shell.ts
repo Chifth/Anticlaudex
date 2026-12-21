@@ -17,7 +17,7 @@ import {
 import type {
     DualLayerTipCopy,
     DualLayerTipTopic,
-    EffectiveLanguage,
+    Language,
 } from '../../i18n-core';
 
 export type PersistentDrawerKind = 'request' | 'session' | 'context' | 'custom';
@@ -449,7 +449,7 @@ export function createPersistentDrawerController(
 // ─── Single-Open Popover Manager (`<= 1` `aria-expanded="true"` + 140ms Hover Bridge) ─
 
 export interface SingleOpenPopoverManager {
-    openRichTip(trigger: HTMLElement, topic: DualLayerTipTopic, lang?: EffectiveLanguage | 'auto'): void;
+    openRichTip(trigger: HTMLElement, topic: DualLayerTipTopic, lang?: Language): void;
     scheduleCloseRichTip(delayMs?: number): void;
     cancelScheduledClose(): void;
     registerExternalOpen(trigger: HTMLElement, closeCallback: () => void): void;
@@ -534,21 +534,20 @@ function readDomTipCatalog(doc: Document, topic: string): DualLayerTipCopy | nul
 function renderTipCardHtmlFromDom(
     doc: Document,
     topic: DualLayerTipTopic,
-    lang?: EffectiveLanguage | 'auto',
+    _lang?: Language,
     fallbackTitle?: string | null,
 ): string {
     const tip = readDomTipCatalog(doc, topic);
-    const isZh = lang === 'zh' || (lang === 'auto' && /^zh/i.test(doc.documentElement.lang || ''));
     if (!tip) {
         return fallbackTitle
             ? `<div class="acm-rich-tip-inner" data-tip-topic="${escTipHtml(topic)}"><div class="acm-rich-tip-title">${escTipHtml(fallbackTitle)}</div></div>`
             : '';
     }
-    const title = isZh ? tip.titleZh : tip.titleEn;
-    const plain = isZh ? tip.plainSummaryZh : tip.plainSummaryEn;
-    const care = isZh ? tip.whenToCareZh : tip.whenToCareEn;
-    const tech = isZh ? tip.techProvenanceZh : tip.techProvenanceEn;
-    const techHeading = isZh ? '计算口径与数据来源' : 'Methodology & Provenance';
+    const title = tip.titleEn;
+    const plain = tip.plainSummaryEn;
+    const care = tip.whenToCareEn;
+    const tech = tip.techProvenanceEn;
+    const techHeading = 'Methodology & Provenance';
     return `<div class="acm-rich-tip-inner" data-tip-topic="${escTipHtml(topic)}"><div class="acm-rich-tip-title">${escTipHtml(title)}</div><p class="acm-rich-tip-plain">${escTipHtml(plain)}</p><p class="acm-rich-tip-care">${escTipHtml(care)}</p><div class="acm-rich-tip-tech" data-tooltip-layer="technical"><span class="acm-rich-tip-tech-kicker">${escTipHtml(techHeading)}</span><span class="acm-rich-tip-tech-body">${escTipHtml(tech)}</span></div></div>`;
 }
 
@@ -631,7 +630,7 @@ export function createSingleOpenPopoverManager(
     const openRichTip = (
         trigger: HTMLElement,
         topic: DualLayerTipTopic,
-        lang?: EffectiveLanguage | 'auto',
+        lang?: Language,
     ): void => {
         cancelScheduledClose();
         if (externalCloser) {

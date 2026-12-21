@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { createSidecarHandler } from '../src/app/sidecar-server';
 import { createSidecarRuntimeProvider } from '../src/app/sidecar-runtime';
 import type { SidecarSnapshotPayload } from '../src/app/sidecar-types';
-import { getCurrentIdePanelHostNonce, refreshMonitorPanelLanguage, showMonitorPanel } from '../src/webview-panel';
+import { getCurrentIdePanelHostNonce, showMonitorPanel } from '../src/webview-panel';
 import type { ContextUsage, TrajectorySummary } from '../src/tracker';
 import { createTempDirTracker, makeUserStatusInfo } from './helpers/factories';
 
@@ -198,7 +198,7 @@ it('pauses each App bridge independently while allowing manual refresh and obser
 });
 
 describe('v2 panel privacy lifetime', () => {
-    it('reasserts strict before SDK focus and polling after language reload, isolated by window and pane', async () => {
+    it('reasserts strict before SDK focus and polling after a panel reload, isolated by window and pane', async () => {
         const dir = tmp.make();
         const provider = createSidecarRuntimeProvider({
             statePath: join(dir, 'state-v1.json'), autoStart: false, disableCliScan: true, enableAutoUpdateCheck: false,
@@ -220,8 +220,6 @@ describe('v2 panel privacy lifetime', () => {
             expect(JSON.stringify(first.snapshots)).toContain(trajectory.summary);
             expect(JSON.stringify(first.snapshots).match(/.{0,45}(?:account@private|\/data\/team).{0,45}/g)).toBeNull();
             await first.bridge.sendAction({ command: 'setPrivacyMask', masked: true, displayPolicy: 'strict' });
-            await first.bridge.sendAction({ command: 'switchLanguage', lang: 'zh' });
-            expect(first.reload).toHaveBeenCalledOnce();
             const again = await openSdk(handler, tab);
             expect(again.bridge.windowId).not.toBe(first.bridge.windowId);
             expect(again.events.slice(0, 2)).toEqual(['exchangeLaunchNonce', 'setPrivacyMask']);
@@ -229,51 +227,12 @@ describe('v2 panel privacy lifetime', () => {
             expect(again.snapshots.every(s => s.displayPolicy === 'strict' && s.privacyMasked)).toBe(true);
             expect(JSON.stringify(again.snapshots)).not.toContain(trajectory.summary);
             await again.bridge.sendAction({ command: 'copyContextReport' });
-            expect(again.clipboard[0]).toContain('报告');
+            expect(again.clipboard[0]).toContain('Report');
             expect(again.clipboard[0]).not.toContain(trajectory.summary);
             expect((await openSdk(handler, tab, 'sidebar')).snapshots.at(-1)?.displayPolicy).toBe('local');
             expect((await openSdk(handler, new Map())).snapshots.at(-1)?.displayPolicy).toBe('local');
             await again.bridge.sendAction({ command: 'setPrivacyMask', masked: true, displayPolicy: 'local' });
             expect((await openSdk(handler, tab)).snapshots.at(-1)).toMatchObject({ displayPolicy: 'local', privacyMasked: true });
         } finally { await provider.dispose(); }
-    });
-
-    it('keeps IDE strict on language repaint and reopen, rotates the nonce and never persists account unlock', async () => {
-        const write = vi.spyOn(vscode.env.clipboard, 'writeText').mockResolvedValue(undefined);
-        let send!: (msg: Action) => Promise<void>;
-        let dispose!: () => void;
-        const panel = {
-            webview: { html: '', postMessage: vi.fn().mockResolvedValue(true), onDidReceiveMessage: (cb: typeof send) => { send = cb; } },
-            onDidChangeViewState: vi.fn(), onDidDispose: (cb: () => void) => { dispose = cb; },
-        };
-        vi.spyOn(vscode.window, 'createWebviewPanel').mockReturnValue(panel as unknown as vscode.WebviewPanel);
-        const open = () => showMonitorPanel({
-            currentUsage: usage, allTrajectoryUsages: [usage], allTrajectories: [trajectory], workspaceUri: trajectory.workspaceUris[0],
-            activeConversationId: trajectory.cascadeId, modelConfigs: [], userInfo,
-        });
-        try {
-            open();
-            const nonce = getCurrentIdePanelHostNonce();
-            expect(panel.webview.html).toContain(trajectory.summary);
-            expect(panel.webview.html).toContain('"here":true,"repo":true');
-            await send({ command: 'setPrivacyMask', masked: true, displayPolicy: 'strict' });
-            await send({ command: 'copyContextReport' });
-            expect(write).toHaveBeenCalledOnce();
-            expect(write.mock.calls[0][0]).not.toContain(trajectory.summary);
-            refreshMonitorPanelLanguage();
-            expect(panel.webview.html).not.toContain(trajectory.summary);
-            dispose();
-            open();
-            expect(getCurrentIdePanelHostNonce()).not.toBe(nonce);
-            expect(panel.webview.html).toContain('data-display-policy="strict"');
-            expect(panel.webview.html).not.toContain(trajectory.summary);
-            await send({ command: 'setPrivacyMask', masked: false });
-            await send({ command: 'copyContextReport' });
-            expect(write.mock.calls.at(-1)?.[0]).toContain(trajectory.summary);
-            dispose();
-            open();
-            expect(panel.webview.html).toContain('data-privacy-masked="true"');
-            expect(panel.webview.html).not.toContain(userInfo.email);
-        } finally { dispose?.(); }
     });
 });

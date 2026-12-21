@@ -19,7 +19,7 @@ import {
     updateModelDisplayNames,
     updateModelSpec,
 } from '../src/models';
-import { type Language, setLanguageToState, tBiHtml } from '../src/i18n';
+import { type Language } from '../src/i18n';
 import type { StateBucket } from '../src/durable-state';
 
 describe('[reset-time-turnover]', () => {
@@ -569,12 +569,8 @@ describe('[model-quota]', () => {
             quotaInfo: { remainingFraction: fraction, resetTime } };
     }
 
-
-    beforeEach(() => setLanguageToState('en', state));
-
     afterEach(async () => {
         updateModelDisplayNames([], { authoritative: true });
-        await setLanguageToState('both', state);
     });
 
 
@@ -866,18 +862,6 @@ describe('[model-quota]', () => {
 
 
     describe('quota card rendering', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders compact normal and explanatory incomplete cards in %s', async lang => {
-            await setLanguageToState(lang, state);
-            const normal = buildModelQuotaGrid(['M427', 'M438', 'M437'].map(id => config(id)), activeWindow);
-            expect(normal.match(/class="model-card-pct"/g)).toHaveLength(1);
-            expect(normal.match(/class="model-card-reset"/g)).toHaveLength(1);
-            expect(normal).not.toContain('<details');
-            expect(normal).toContain(tBiHtml('Low · Medium · High', '低 · 中 · 高'));
-            expect(normal.replace(/<[^>]+>/g, '')).toContain(lang === 'en' ? 'Low · Medium · High' : lang === 'zh' ? '低 · 中 · 高' : 'Low · Medium · High / 低 · 中 · 高');
-            const incomplete = buildModelQuotaGrid([config('M438', 0.8), { ...config('M427'), quotaInfo: undefined }], activeWindow);
-            expect(incomplete).toContain(tBiHtml('Some quota or reset data is unavailable', '部分配额或重置数据缺失'));
-            expect(incomplete).toContain(tBiHtml('Readings by effort', '各档位读数'));
-        });
 
         it('escapes live labels, tags, unknown IDs and malicious reset values', () => {
             const bad = '"><img src=x onerror=alert(1)>';

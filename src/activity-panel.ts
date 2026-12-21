@@ -3,9 +3,9 @@
 // Merges Activity tracking data with GM precision data into a single view.
 // This module is a content-only builder — the panel itself is managed by webview-panel.ts.
 
-import { tBi, t, tHtml, formatNumber, getLanguage } from './i18n-core';
+import { t, tHtml, formatNumber, getLanguage, escapeHtml } from './i18n-core';
 import { ActivitySummary } from './activity-tracker';
-import { esc, formatDateTimeParts, formatFullDateMinute, formatFullDateTime, formatShortTime as formatTime, tBiHtml } from './webview-helpers';
+import { esc, formatDateTimeParts, formatFullDateMinute, formatFullDateTime, formatShortTime as formatTime } from './webview-helpers';
 import { ICON } from './webview-icons';
 import type { ContextUsage } from './tracker';
 import type { GMSummary, GMModelStats, GMCallEntry, GMSystemContextItem } from './gm-tracker';
@@ -139,20 +139,20 @@ const HTTP_ERROR_PATTERNS: readonly RegExp[] = [
     /\b40[13]\b|unauthorized|permission/i,
     /\b400\b|invalid argument|bad request/i,
 ];
-const HTTP_ERROR_CATALOG = `HTTP 429 — Rate Limited\tHTTP 429 — 触发限流\tToo many requests or temporary quota throttling from the upstream model API; retries usually recover automatically.\t上游模型接口触发请求频率限制或临时配额限流，客户端通常会自动重试恢复。
-HTTP 500 — Server Error\tHTTP 500 — 服务端内部错误\tTransient upstream server failure while processing this call; usually resolved on retry.\t上游推理服务器处理该请求时发生临时内部故障，重试后通常恢复。
-HTTP 503 — Service Unavailable\tHTTP 503 — 服务暂时不可用\tThe upstream model backend is temporarily overloaded or undergoing capacity shedding.\t上游模型服务暂时过载或容量受限，稍后重试一般可恢复。
-HTTP 504 — Gateway Timeout\tHTTP 504 — 网关超时\tThe upstream gateway timed out before the model finished responding.\t等待上游模型返回响应时超出网关时限。
-Auth / Permission Error\t鉴权或权限错误\tUpstream API rejected credentials or account permissions for this request.\t上游接口拒绝了本次请求的身份凭据或账号权限。
-HTTP 400 — Bad Request\tHTTP 400 — 请求参数异常\tThe request payload or parameters were rejected by the model API (e.g. context overflow or malformed tool output).\t请求内容或参数未被模型接口接受（如上下文超限或工具参数格式异常）。`;
+const HTTP_ERROR_CATALOG = `HTTP 429 — Rate Limited\tToo many requests or temporary quota throttling from the upstream model API; retries usually recover automatically.
+HTTP 500 — Server Error\tTransient upstream server failure while processing this call; usually resolved on retry.
+HTTP 503 — Service Unavailable\tThe upstream model backend is temporarily overloaded or undergoing capacity shedding.
+HTTP 504 — Gateway Timeout\tThe upstream gateway timed out before the model finished responding.
+Auth / Permission Error\tUpstream API rejected credentials or account permissions for this request.
+HTTP 400 — Bad Request\tThe request payload or parameters were rejected by the model API (e.g. context overflow or malformed tool output).`;
 const HTTP_ERROR_ROWS = HTTP_ERROR_CATALOG.split('\n').map(l => l.split('\t'));
 
 function explainHttpError(codeOrMessage: string): { title: string; meaning: string } {
     const raw = (codeOrMessage || '').trim();
     for (let i = 0; i < HTTP_ERROR_PATTERNS.length; i++) {
         if (HTTP_ERROR_PATTERNS[i].test(raw)) {
-            const [tEn, tZh, mEn, mZh] = HTTP_ERROR_ROWS[i];
-            return { title: tBi(tEn, tZh), meaning: tBi(mEn, mZh) };
+            const [tEn, mEn] = HTTP_ERROR_ROWS[i];
+            return { title: tEn, meaning: mEn };
         }
     }
     return {
@@ -161,418 +161,418 @@ function explainHttpError(codeOrMessage: string): { title: string; meaning: stri
     };
 }
 
-const TOOL_DESC_CATALOG = `view_file\tView file contents\t查看文件内容
-view_file_outline\tInspect file symbols and outline structure\t查看文件大纲结构
-view_code_item\tInspect a specific class or function definition\t查看代码符号定义
-run_command\tExecute a terminal command\t执行终端命令
-command_status\tCheck status and output of a running command\t检查命令执行状态
-send_command_input\tSend stdin input to a running process\t向进程发送输入
-read_terminal\tRead recent output from a terminal buffer\t读取终端输出
-replace_file_content\tEdit a single contiguous block in a file\t编辑替换文件内容
-multi_replace_file_content\tApply multiple non-adjacent edits to a file\t多处编辑替换文件
-write_to_file\tCreate or overwrite a file\t创建新文件
-find_by_name\tSearch files and directories by filename pattern\t按文件名搜索
-grep_search\tSearch file contents by text or regex\t文件内容搜索
-codebase_search\tSemantic search across the codebase\t语义代码搜索
-list_dir\tList files and subdirectories in a folder\t列出目录内容
-search_web\tSearch the live web for information\t网页搜索
-read_url_content\tFetch and read content from a web URL\t读取网页内容
-generate_image\tGenerate an image asset from a prompt\t生成图片
-browser_subagent\tRun automated browser tasks via a subagent\t浏览器自动化
-view_content_chunk\tRead a specific chunk of a large document\t查看文档分片`;
+const TOOL_DESC_CATALOG = `view_file\tView file contents
+view_file_outline\tInspect file symbols and outline structure
+view_code_item\tInspect a specific class or function definition
+run_command\tExecute a terminal command
+command_status\tCheck status and output of a running command
+send_command_input\tSend stdin input to a running process
+read_terminal\tRead recent output from a terminal buffer
+replace_file_content\tEdit a single contiguous block in a file
+multi_replace_file_content\tApply multiple non-adjacent edits to a file
+write_to_file\tCreate or overwrite a file
+find_by_name\tSearch files and directories by filename pattern
+grep_search\tSearch file contents by text or regex
+codebase_search\tSemantic search across the codebase
+list_dir\tList files and subdirectories in a folder
+search_web\tSearch the live web for information
+read_url_content\tFetch and read content from a web URL
+generate_image\tGenerate an image asset from a prompt
+browser_subagent\tRun automated browser tasks via a subagent
+view_content_chunk\tRead a specific chunk of a large document`;
 
-const TOOL_DESC_ENTRIES: Record<string, readonly [string, string]> = Object.fromEntries(
+const TOOL_DESC_ENTRIES: Record<string, string> = Object.fromEntries(
     TOOL_DESC_CATALOG.split('\n').map(line => {
-        const [k, en, zh] = line.split('\t');
-        return [k, [en, zh] as const];
+        const [k, en] = line.split('\t');
+        return [k, en];
     }),
 );
 
-const ACT_BI_CATALOG = `Context estimated before the request; it may differ from the token counts reported after the response.	请求前估算的上下文用量，可能与回复后报告的 Token 数不同。
-Call Error	调用失败
-The model call failed with an error returned by the upstream service.	本次模型调用因上游服务返回异常而失败。
-Waiting for data... GM and Activity information will appear automatically.	正在等待数据... GM 和活动信息将自动显示。
-Weighted generation speed	加权生成速度
-Visible resp	可见输出
-p50 median	p50 中位数
-End-to-End	端到端
-Average TTFT (valid timed samples)	平均首字延迟（仅有效计时样本）
-Cached	命中缓存
-Uncached	未命中
-Formula: Cache Read ÷ (Fresh + Cache Read + Cache Write)	口径：缓存读取 ÷ (新增 + 缓存读取 + 缓存写入)
-calls	调用
-Speed	生成速度
-Avg TTFT	平均首字
-tokens wasted	浪费 tokens
-retries	重试
-API Errors & Retries	接口报错与重试
-Total failed or auto-retried upstream model calls recorded in GM telemetry.	GM 数据记录到的上游模型接口失败或自动重试总次数。
-Current Conversation Errors	当前对话报错数
-Errors	报错
-GM Model Calls	GM 模型调用次数
-Total LLM API calls captured from Generator Metadata (GM) — Antigravity’s per-call model telemetry.	从生成器元数据（GM 数据）捕获的模型 API 调用总次数，每轮推理或工具循环均计为独立调用。
-Scoped to the active account’s loaded conversations	范围：当前账号已加载对话的实测汇总
-Cache Read Tokens	缓存读取 Token
-Cumulative prompt tokens served directly from upstream prompt cache instead of re-prefilling.	累计直接从上游提示词缓存读取、无需重新计算的输入 Token 总量。
-Lower latency and discounted API reference cost	可显著降低首字延迟并享受缓存折扣价
-GM Call Credits	GM 调用积分
-Internal per-call credit units reported by Generator Metadata across recorded calls (distinct from Account AI Credits balance).	由 GM 单次调用元数据上报的调用积分累计值（区别于账号侧栏的 Google AI 积分余额）。
-Fresh Input Tokens	新增输入 Token
-Cumulative non-cached input tokens sent to models across recorded GM conversations.	所有已记录 GM 对话中累计发送给模型的新增（非缓存读取）输入 Token。
-Excludes Cache Read tokens shown separately	不含单独展示的缓存读取 Token
-Output Tokens	输出 Token
-Cumulative output tokens generated by models across recorded GM conversations (includes thinking tokens).	所有已记录 GM 对话中模型累计生成的输出 Token 总量（含思考 Token）。
-Calls	调用
-In	输入
-Out	输出
-Cache	缓存
-Credits	积分
-Input Tokens	输入 Token
-Fresh (non-cached) input tokens sent to models across all loaded conversations.	全部已加载对话中累计发送给模型的新增（非缓存读取）输入 Token。
-Cumulative input tokens consumed across tracked activity steps.	已追踪活动步骤累计消耗的输入 Token。
-Source: GM Data (account-scoped)	来源：GM 数据（按当前账号过滤）
-Source: Activity step telemetry	来源：活动步骤遥测
-Total output tokens generated by models across all loaded conversations (including thinking tokens).	全部已加载对话中模型生成的输出 Token 总量（含思考 Token）。
-Cumulative output tokens generated across tracked activity steps.	已追踪活动步骤累计生成的输出 Token。
-Tool Output Tokens	工具输出 Token
-Tokens returned by tool invocations (file reads, terminal output, searches) and fed back into the model context.	文件读取、终端执行、代码搜索等工具返回并注入模型上下文的 Token 总量。
-Tool Out	工具输出
-Thresholds: ≥70% Warm · 10%–70% Partial · <10% Cold (Cache Read ÷ [Fresh + Cache Read + Cache Write])	判定阈值：≥70% 热缓存 · 10%–70% 部分命中 · <10% 冷启动（缓存读取 ÷ [新增输入 + 缓存读取 + 缓存写入]）
-Cold Start	冷启动
-Reflects real server-side Prompt Cache reuse (<10% hit): almost the entire prefix had to be re-read fresh — normal on a first turn, after >5m idle expiry, or right after switching models.	反映服务端真实提示词缓存（Prompt Cache）复用率低于 10%：绝大部分历史前缀需从头重读——在首轮对话、静置超过 5 分钟缓存过期或刚切换模型时属正常现象。
-Cold	冷启动
-Partial Cache Hit	部分命中
-Reflects real server-side Prompt Cache reuse (10%–70% hit): part of the history prefix was reused, while edits, new tool outputs, or compaction caused the rest to be re-prefilled.	反映服务端真实提示词缓存复用率在 10%–70% 之间：部分历史前缀成功复用，其余因新增内容、工具输出或上下文压缩而重新预填充。
-Partial	部分
-Partial Start	部分命中
-Warm Start	热缓存启动
-Reflects real server-side Prompt Cache reuse (≥70% hit): most of the conversation prefix was served directly from cache for faster first token and lower API reference cost.	反映服务端真实提示词缓存复用率 ≥70%：大部分历史前缀直接命中热缓存，首字响应更快、API 参考费用更低。
-Warm	热缓存
-Net Context Growth (+Δ)	上下文净增量 (+Δ)
-Formula: current totalPrompt − previous totalPrompt	计算口径：本次总提示词 Token − 上次总提示词 Token
-Context Compaction / Rewind	上下文显著下降（压缩或回退）
-Highlighted when context drop exceeds compaction threshold	当单步降幅超过压缩阈值时高亮标出
-Net Context Shrinkage (−Δ)	上下文净减少 (−Δ)
-Confirmed	已实证
-Token-Weighted Speed (Ratio of Sums)	按 Token 加权的平均速度（和之比）
-Sums total output tokens divided by total measured duration across valid timed calls (model-call level, excluding tool execution).	用所有有效计时模型调用的总输出 Token 除以总实测耗时（模型调用级，不含工具执行）。
-Weighted Avg	加权平均
-Streaming decode speed excluding TTFT wait.	不含首字等待（TTFT）的纯流式解码速度。
-Formula: totalOutputTokens ÷ (totalTTFT + totalStreamingSeconds)	计算公式：总输出 Token ÷（首字延迟 + 流式耗时）
-Speed metric mode	速度口径切换
-Streaming	流式
-Latest Call Speed	最近一次速度
-Decode speed of the most recent valid timed model call.	最近一次有效计时模型调用的流式生成速度。
-Latest	最近
-Median Speed (p50)	中位数速度 p50
-50th-percentile speed: half of valid calls streamed faster than this value and half slower.	第 50 百分位速度：一半有效调用快于该值、一半慢于该值，比平均值更抗极端波动。
-Median p50	中位数 p50
-Speed Range	速度波动范围
-Lowest and highest streaming speeds observed across valid timed calls.	所有有效计时调用中观测到的最低与最高流式生成速度。
-Range	范围
-Visible Response Speed	可见输出速度
-Net rate of visible reply tokens delivered to you, excluding internal thinking tokens.	剔除模型内部思考 Token 后，实际呈现在回复正文中的可见输出速度。
-Formula: (outputTokens − thinkingTokens) ÷ streamingSeconds	计算公式：(总输出 Token − 思考 Token) ÷ 流式耗时
-No timed streaming samples yet.	暂无有效流式耗时样本。
-Cached and uncached calls averaged the exact same time-to-first-token (TTFT).	命中缓存与未命中缓存的平均首字延迟相同。
-Cached vs Uncached TTFT Delta	缓存首字延迟变化幅度
-All timed calls cached	全部计时调用均已命中缓存
-No cached TTFT samples yet	暂无命中缓存的首字延迟样本
-No valid TTFT samples yet	暂无有效首字延迟样本
-Median TTFT (p50)	首字延迟中位数 p50
-50th percentile first-token latency: typical wait time for a normal call.	第 50 百分位首字延迟，代表大多数正常调用的典型等待时间。
-95th Percentile TTFT (p95)	95 分位慢尾首字延迟 p95
-95% of calls responded faster than this; reflects worst-case slow-tail wait times.	95% 的调用首字延迟低于该值，用于衡量偶发卡顿或长上下文预填充的慢尾耗时。
-Average Stream Duration	平均流式耗时
-Average time spent streaming output tokens after the first token arrives (excludes TTFT).	收到首个 Token 之后持续流式输出内容的平均耗时（不含首字延迟）。
-Avg Stream	平均流耗时
-Generation Speed & TTFT	生成速度与首字延迟
-Cached vs Uncached TTFT	首字延迟缓存对比
-Warm (Cached)	热缓存（命中）
-Warming	预热中
-No data	无数据
-The latest call hit the upstream prompt cache, reusing previously prefilled context.	最近一次调用已命中上游提示词热缓存，直接复用了已预填充的历史上下文。
-The latest call wrote new entries into the prompt cache (cache creation > 0) so upcoming turns can hit it.	最近一次调用正在写入新的提示词缓存（缓存写入 > 0），后续轮次即可开始命中。
-Provider telemetry reported 0 cache read tokens (measured cache miss), distinct from the local 5m idle TTL timer.	服务端实测缓存读取为 0（实测缓存未命中），与本地 5 分钟空闲 TTL 计时预测区分显示。
-No prompt cache telemetry has been recorded for recent calls yet.	最近调用暂未记录到提示词缓存相关数据。
-Latest Prompt Cache State (Provider-Observed)	最新提示词缓存状态（服务端实测）
-Warm = cacheRead > 0 · Warming = cacheWrite > 0 · Cold = measured cache miss	口径：热缓存（缓存读取 > 0）· 预热中（缓存写入 > 0）· 实测缓存未命中（均为 0）
-Idle timer unknown	空闲计时未知
-Local 5m idle timer (<180s warm, ≥180s cooling, ≥300s cold); separate from provider reuse %.	本地 5 分钟空闲计时推算（<180s 热、≥180s 即将过期、≥300s 冷启动），与服务端实测复用率区分。
-Additive prompt semantics: Total Prompt = Fresh Input + Cache Read + Cache Write	累加提示词口径：总提示词 = 新增输入 + 缓存读取 + 缓存写入
-Cache Read	缓存读取
-Fresh Input	新增输入
-Cache Write	缓存写入
-Cache Reuse Ratio	缓存复用率
-Share of cache read tokens relative to total cache activity (reads + writes).	缓存读取量占总缓存操作（读取 + 写入）的比例，越高代表写入后的缓存被多次复用。
-Formula: Cache Read ÷ (Cache Read + Cache Write)	计算公式：缓存读取 ÷ (缓存读取 + 缓存写入)
-Reuse	复用
-Additive Prompt Total	提示词总 Token
-Total prompt volume sent across calls (Fresh Input + Cache Read + Cache Write).	所有调用发送的提示词总规模（新增输入 + 缓存读取 + 缓存写入）。
-prompt tokens	提示词 tokens
-Token-weighted hit rate	按 Token 加权命中率
-Last-Turn vs Session Cache	上轮 vs 会话缓存
-Compares the cache hit rate of the latest turn against the cumulative session average so sudden cache drops stand out immediately.	将最近一轮的缓存命中率与整个会话累计均值对比，方便第一时间发现缓存突然失效。
-Last-Turn / Session Cache	上轮 / 会话缓存
-Session	会话
-Prompt Cache Efficiency & Savings	首字延迟与提示词缓存
-Call Hit Ratio	命中调用
-Estimated Cache Savings	缓存预计节省
-Tokens served from cache and their estimated USD reference discount compared to paying full input pricing.	由提示词缓存命中的 Token 数量，以及按公开 API 标价折算相比全价输入节省的参考费用。
-USD shown only for priced models (never fabricated for unpriced models)	仅对已定价模型显示金额，未定价模型不伪造 $0.00
-Est. Cache Savings	缓存节省
-Model Calls (Generator Metadata)	模型调用（生成器元数据）
-Per-call token, latency, prompt cache, and model execution records emitted directly by Antigravity’s local model runner.	由 Antigravity 模型执行层直接上报的逐次模型调用精确数据，包含真实 Token、首字延迟、生成速度与缓存命中明细。
-More accurate than estimated step counts; scoped to the active account	比步骤估算更精确，仅统计当前登录账号
-Speed & First-Token Cache	生成速度与首字延迟缓存
-Actual model reported in Generator Metadata for this call.	本次调用在 GM 元数据中记录的实际执行模型。
-Thinking Token Share	思考 Token 占比
-Thinking is a subset of Output (excluded from visible reply)	思考 Token 属于总输出的子集（不含在可见正文中）
-Think	思考
-Estimated via Base Model	按底座估算
-Switch between Mapped Base and Strict Mode in Usage & Cost tab	可在「用量与费用」页切换「按底座估算」或「严格模式」
-Unpriced Call	未定价调用
-No verified public API rate (or call timestamp for a dated cutover) matched this call, so no dollar figure is guessed.	该调用未匹配到核实公开单价（或缺少调价日期），因此诚实显示未定价而不伪造金额。
-Add a custom price in the Usage & Cost tab to estimate this model	可在「用量与费用」页填写自定义价格后重新估算
-Unpriced	未定价
-Short Sample Suppressed	短样本保护（已隐藏瞬时速度）
-OK	成功
-Error	失败
-Auto-Retried Call	自动重试后成功
-Errors & Retries	错误与重试
-Slow TTFT	高首字延迟
-High Cost	高费用
-High Context	高上下文
-Non-200 & Truncated	非 200 / 截断
-Filter model calls by anomaly	按异常类型筛选模型调用
-Net Context Delta (Net Δ)	上下文净增量 (Net Δ)
-Net change in total prompt tokens compared to the previous call in the same conversation.	相比同一对话上一次调用，总提示词上下文 Token 的净增减量。
-Positive = grew · Large negative = compaction or rewind	正数表示上下文增长 · 大幅负数通常代表自动压缩或回退
-Prompt Cache Hit Rate	提示词缓存命中率
-Percentage of total prompt tokens served from cache on this call, with Warm/Partial/Cold start tag.	本次调用直接命中提示词缓存的比例，并附带热缓存 / 部分 / 冷启动状态标签。
-Warm ≥70% · Partial 10%–70% · Cold <10%	阈值：热缓存 ≥70% · 部分 10%–70% · 冷启动 <10%
-API Reference Cost	API 参考费用
-Estimated single-call cost at public per-1M API rates (not subscription billing).	按公开 API 每百万 Token 单价折算的单次估算参考费用（非订阅实际扣费）。
-Time to First Token (TTFT)	首字延迟 (TTFT)
-Wait time from request dispatch until the first streamed output token arrives.	发出请求后等待模型吐出第一个 Token 的耗时。
-Model-Call Latency (TTFT + Stream)	模型调用总耗时（首字延迟 + 流式）
-Measured model-call duration combining TTFT plus streaming time (excludes tool execution).	实测模型调用耗时，由首字延迟与流式输出耗时组成（不含工具执行耗时）。
-Recent model calls time scope	最近模型调用时间范围
-Today / Active Cycle	今日 / 当前周期
-Recent All (Cross-Day)	近期全部（含跨日）
-Show Recent All →	查看近期全部 →
-Recent Model Calls	最近模型调用明细
-Recent model calls table	最近模型调用明细表
-Time	时间
-Actual Model	实际模型
-Input	输入
-Net Δ	净增量 Δ
-Output	输出
-Cache Hit	缓存命中率
-Cost	费用
-Total	总耗时
-Speed	速度
-Status	状态
-Turn Diagnostics	轮次诊断
-Last-Turn Cache	上轮缓存
-Session Cache	会话缓存
-Turn diagnostics table	轮次诊断表
-Turn	轮次
-Model	模型
-Net prompt token change compared to the previous turn.	相比上一轮总提示词上下文的净增减量。
-TTFT	首字耗时
-Account Model Errors	该账号此模型报错数
-Shown when the Errors toggle above is enabled	开启上方「报错」开关后显示
-Visible Response Speed	可见正文速度
-Net output speed excluding internal thinking tokens.	剔除思考 Token 后的可见正文输出速度。
-resp	可见
-cached	命中缓存
-Cache Hit	缓存命中
-Toggle Per-Account Error Counts	切换账号报错次数显示
-Show or hide the red +N error/retry badges next to each account row inside Model Stats cards.	控制是否在下方各模型卡片的账号行右侧显示红色 +N 报错/重试次数徽章。
-Click to toggle visibility	点击切换显示或隐藏
-Model Stats	模型统计
-Checkpoint-Only Model	仅含检查点记录
-This model appeared only in saved conversation checkpoints, with no live reasoning or tool steps in the current timeline.	该模型目前仅出现在历史检查点快照中，在当前活动时间线里没有实时推理或工具步骤。
-Checkpoint-only model	仅含检查点记录
-Aggregated GM telemetry and per-account call counts for this model.	此模型的 GM 实测性能指标与按账号拆分的今日调用汇总。
-Recent Activity	最近操作
-No recent activity for the current conversation yet.	当前对话暂时还没有可显示的最近操作。
-Timeline is scoped to the currently active conversation.	下方时间线仅展示当前选中对话的步骤记录。
-Timeline Legend	时间线图例
-Click to pin & scroll legend	点击可钉住并滚动查看完整图例
-Step Basics	步骤基础
-Token Metrics	Token 指标
-cache	缓存
-Cache read	缓存读取
-in	输入
-Input tokens	输入 tokens
-out	输出
-Output tokens	输出 tokens
-Estimated context 142k	估算上下文 142k
-credits	积分
-GM call credits	GM 调用积分
-Performance	性能
-TTFT	首字延迟
-Stream	流式
-Estimated Context	估算上下文
-Estimated context	估算上下文
-Model recorded for this timeline step.	此时间线步骤记录的执行模型。
-AI actions (no user anchor)	AI 动作（缺少用户锚点）
-AI Actions Without User Anchor	缺少用户锚点的 AI 动作
-These AI reasoning or tool steps occurred before the oldest user message still retained in the recent-steps buffer, or were triggered autonomously without a direct user message.	这些推理或工具步骤早于最近操作缓存中保留的最早一条用户消息，或由后台/定时任务自主触发而没有对应的用户提问锚点。
-Grouping fallback when no preceding USER_INPUT step is present	当步骤窗口前部缺少用户输入步骤时的自动分组
-Estimated Context Growth	估算上下文增长趋势
-Estimated context growth	估算上下文增长
-Per-Call	每次调用
-Conversations	对话分布
-Active Account Share	当前账号贡献积分
-Tool invoked by the agent across recorded conversations.	智能体在已记录对话中调用的工具。
-Current Conversation Calls	当前对话调用次数
-Tool discovered in the agent prompt catalog (built-in or MCP tool).	在智能体提示词工具目录中发现的内置或 MCP 工具。
-Available in prompt tool catalog (not yet called)	已注册到工具目录（尚未调用）
-Tool Catalog	工具目录
-Clear Catalog	清空目录
-Tool Call Ranking	工具调用排行
-Unique Tools	工具种类
-Total	合计
-this session	本对话
-Error Types	错误种类
-Error Log	报错日志
-credits used	积分消耗
-calls with retries	含重试调用
-types	种
-entries	条
-Copy all errors	复制全部错误
-Error Details	错误详情
-Original User Prompt	原始用户提示词
-System Prompt Structure	系统提示词结构
-Temperature	采样温度
-Controls output randomness: 0 is deterministic, higher values increase variation.	控制输出随机性：0 更确定稳定，越高则越具多样性。
-temperature	温度
-firstTemperature	初始温度
-Top-K Sampling	Top-K 采样
-Restricts each token step to the K highest-probability candidates.	限制每一步只从概率最高的 K 个候选词中采样。
-topK	Top K
-Top-P (Nucleus) Sampling	Top-P 核采样
-Samples from the smallest token set whose cumulative probability reaches P.	从累计概率达到 P 的最小候选集合中采样。
-topP	Top P
-maxOutputTokens	最大输出 tokens
-stopPatterns	停止词
-estimated usage	估算用量
-estimated peak	估算峰值
-Sampling temperature sent to the model: 0 is focused/deterministic, 1.0+ is more varied.	发送给模型的采样温度参数：0 更聚焦确定，1.0 及以上更具创造性与变化。
-Generation Config	生成配置
-Token Composition	Token 组成
-total	总计
-Latest estimated context token distribution	最新估算上下文 Token 分布
-Context Intelligence	上下文情报
-Waiting for AI response — context data will populate automatically after the first model call in this session.	等待 AI 回复中 — 上下文数据将在本次会话的首次模型调用后自动填充。
-Model DNA	模型 DNA
-Observed runtime profile of active models: prompt sections, sampling parameters (temperature/topK/topP), and estimated token composition.	当前活跃模型的运行时特征画像：包含系统提示词结构、采样参数（温度 / topK / topP）及估算 Token 分布。
-expired	已过期
-Unknown	未知
-Quota Pool Reset Time	配额池重置时间
-Today's Ledger	今日累计
-Real-time incremental recording. Data is preserved even if the IDE clears conversation history.	实时增量记录。即使 IDE 清除对话历史，数据也不会丢失。
-Settled (Quota Reset)	已结算（配额重置）
-Usage windows automatically snapshotted when a 5-hour quota pool reset today, kept separate from the active cycle until midnight Calendar archival.	今日配额重置时自动冻结保存的用量窗口，与当前新周期分开统计，并在午夜统一归档到日历。
-Settled Quota Cycles	已结算周期数
-Merged into Calendar history at midnight rollover	跨日午夜自动归档进日历历史
-Settled by quota reset. Will be archived to the calendar at midnight.	已在配额重置后结算，将于午夜归档到日历。
-Model sharing this quota reset pool.	共享同一配额重置窗口的模型。
-Pool Remaining Quota	配额池剩余比例
-Remaining quota percentage has not been reported for this pool yet.	本地服务尚未上报此配额池的剩余百分比。
-Idle Pool	未使用
-No quota has been consumed in this pool yet (100% remaining), so no countdown timer is running.	此配额池尚未产生消耗（剩余 100%），暂未触发重置倒计时。
-Trigger: all models in pool report remainingFraction = 1.0	口径：池内所有模型剩余配额均为 100%
-Idle	未使用
-Quota Ready	已就绪
-The previous quota reset timestamp has elapsed — this pool is refreshed and ready to use.	上一轮配额重置时间已到，该配额池已恢复满额可随时使用。
-Trigger: resetTime ≤ now on a previously used pool	口径：曾有消耗的配额池已过重置时刻
-Ready	已就绪
-Cached Snapshot	已缓存快照
-Saved locally from when this account was last signed in; live quota updates resume when you switch back to it.	该账号当前未登录，此处显示的是上次在线时保存在本地的快照信息。
-Cached	已缓存
-Active Account	当前在线账号
-Currently signed-in Antigravity account being polled live.	当前已登录且正在实时轮询配额与数据的 Antigravity 账号。
-Active	在线
-Cached Account	已缓存账号
-Previously signed-in account cached locally so you can track its reset timers while using another account.	此前登录过并缓存在本地的账号快照，方便切号期间继续查看其重置倒计时。
-Remove Cached Account	移除缓存账号
-Deletes only the local cached snapshot for this inactive account; it does not sign out or affect your Google account.	仅从本地缓存列表中移除此非活跃账号快照，不会退出登录或影响账号本身。
-Remove	移除
-Not reported	未上报
-Estimated Subscription Renewal	订阅到期倒计时
-Edit billing day in the Account tab	可在「账号」页修改每月账单日
-Expires today	今日到期
-Account Status	账号状态
-Token-weighted output generation speed across valid timed streaming calls.	所有有效流式耗时样本按 Token 加权计算的模型生成速度。
-No timed streaming samples yet	暂无有效流式耗时样本
-Generation Speed	生成速度
-Average time to first token (TTFT) from sending a request until the first streamed token arrives.	发送请求后到收到首个返回 Token 的平均等待时间（首字延迟 TTFT）。
-Average TTFT	平均首字延迟
-Share of total prompt tokens served from prompt cache instead of fresh prefill.	全部提示词 Token 中由缓存读取直接命中、无需重新计算的比例。
-No prompt token data yet	暂无提示词 Token 数据
-Call Error ({0})	调用错误（{0}）
-{0} of the total errors occurred inside the currently active conversation.	全部报错中有 {0} 次发生在当前选中的对话内。
-Total prompt grew by {0} tokens compared with the previous call in this conversation.	相比本对话上一次调用，总提示词上下文净增加了 {0} tokens。
-Total prompt shrank by {0} tokens — usually triggered by automatic context compaction, checkpoint summarization, or conversation rewind.	总提示词上下文大幅减少 {0} tokens，通常由自动压缩、检查点摘要或对话回退触发。
-Total prompt decreased by {0} tokens compared with the previous call.	相比上一次调用，总提示词上下文减少了 {0} tokens。
-{0}/{1} calls with valid timing	{0}/{1} 次调用含有效计时样本
-Measured model-call phases only: TTFT {0} ({1}%) + Streaming {2} ({3}%). Tool execution is excluded.	仅展示实测模型调用阶段：首字延迟 {0}（{1}%）+ 流式生成 {2}（{3}%），不含工具执行耗时。
-Cached calls had {0}% lower time-to-first-token (TTFT) than uncached calls.	命中提示词缓存时，首字延迟（TTFT）比未命中缓存时快 {0}%。
-Cached calls averaged {0}% slower TTFT than uncached calls in this sample (often caused by larger prompts or upstream jitter).	当前样本中命中缓存的平均首字延迟比未命中慢 {0}%（通常因上下文更长或服务端抖动导致）。
-Cached {0} vs Uncached {1} · Formula: (cached − uncached) ÷ uncached	命中 {0} vs 未命中 {1} · 口径：(命中 − 未命中) ÷ 未命中
-{0} tokens ({1}%) served from upstream prompt cache.	共 {0} tokens（占 {1}%）直接从提示词缓存读取。
-{0} tokens ({1}%) sent as uncached fresh prompt input.	共 {0} tokens（占 {1}%）作为未缓存的新增输入发送。
-{0} tokens ({1}%) written to initialize or refresh prompt cache.	共 {0} tokens（占 {1}%）写入以创建或刷新提示词缓存。
-Local: {0} · UTC: {1}	本地时间：{0} · UTC：{1}
-Session: {0}	所属会话：{0}
-Requested {0} · Responded by {1}	请求模型：{0} · 实际响应：{1}
-Responded by {0}	实际响应模型：{0}
-{0} of {1} output tokens ({2}%) were internal reasoning tokens.	本次 {1} 个输出 Token 中，有 {0} 个（{2}%）用于内部思考。
-Estimated via base model: {0} public API reference rates.	按底座模型估算：{0} 的公开 API 参考单价。
-Output was too short (<16 tokens or <0.3s stream) for a reliable tok/s reading. Raw estimate: {0}.	本次输出过短（<16 tokens 或 <0.3s 流式耗时），直接换算 tok/s 易产生失真尖峰。原始估算：{0}。
-Noise gate: requires ≥16 output tokens and ≥0.3s stream · Observed {0} tok in {1}	过滤门槛：需 ≥16 输出 Token 且流式耗时 ≥0.3s · 本次实测 {0} tok / {1}
-Retry ×{0}	重试 ×{0}
-This request succeeded after {0} automatic {1} following transient upstream errors.	请求遇到临时上游异常，经客户端自动重试 {0} 次后成功完成。
-No model calls recorded today yet ({0} cross-day {1} hidden).	今日暂无模型调用记录（已隐藏 {0} 条跨日历史调用）。
-{0} {1} recorded today for {2} on {3}.	账号 {2} 今日在 {3} 上共记录到 {0} 次报错或重试。
-{0}×	{0} 次
-{0} checkpoint {1}	共 {0} 个检查点快照
-{0} {1}	{0} 次报错
-Turn {0}	第 {0} 轮
-{0} calls · {1} → {2}	共 {0} 次调用 · {1} → {2}
-{0} of the {1} GM credits in this conversation belong to the currently active account.	本对话共 {1} 积分，其中 {0} 积分归属于当前活跃账号。
-{0} recorded GM {1} in this conversation.	此对话共包含 {0} 次已记录的 GM 模型调用。
-{0} total {1}	累计调用 {0} 次
-{0} of the {1} total calls to {2} happened in the currently active conversation.	工具 {2} 的 {1} 次总调用中，有 {0} 次来自当前选中的对话。
-{0} conversations	{0} 个对话
-Called {0} {1}	已调用 {0} 次
-{0} {1}	{0} 次调用
-{0} total ({1} in current conversation)	总计 {0} 次（其中当前对话 {1} 次）
-{0} occurrences recorded	累计发生 {0} 次
-Checkpoint {0}	检查点 {0}
-Step {0}	步骤 {0}
-Temperature (T={0})	采样温度（T={0}）
-topK={0} · topP={1} · maxOut={2}	topK={0} · topP={1} · 最大输出={2}
-{0} profile {1} inside	内含 {0} 张特征卡片
-Time remaining until this model’s active quota pool resets ({0}).	距离此模型所属配额池下次重置的剩余时间（{0}）。
-Each cycle represents one completed quota-reset window finalized today ({0} total).	每个周期对应今日一次配额重置前完成结算的用量分段（共 {0} 个）。
-{0} models in pool	该配额池共 {0} 个模型
-{0} More Models in Pool	此配额池另外 {0} 个模型
-Total {0} models share this reset timer	共 {0} 个模型共享此配额窗口
-{0}% Remaining	剩余配额 {0}%
-Lowest remaining quota across the {0} models sharing this pool.	该配额池内 {0} 个共享模型中当前的最低剩余配额。
-Resets at {0} · ≥50% green / 21–49% amber / ≤20% red	重置时间：{0} · ≥50% 充裕 / 21–49% 偏低 / ≤20% 紧缺
-Last seen: {0}	上次同步：{0}
-Calculated locally from your saved monthly billing day (day {0} of each month) — not fetched from Google billing.	根据你在本地设置的每月账单日（每月 {0} 日）推算，并非从 Google 账单服务器读取。
-{0}d until expiry	{0} 天后到期`;
+const ACT_BI_CATALOG = `Context estimated before the request; it may differ from the token counts reported after the response.
+Call Error
+The model call failed with an error returned by the upstream service.
+Waiting for data... GM and Activity information will appear automatically.
+Weighted generation speed
+Visible resp
+p50 median
+End-to-End
+Average TTFT (valid timed samples)
+Cached
+Uncached
+Formula: Cache Read ÷ (Fresh + Cache Read + Cache Write)
+calls
+Speed
+Avg TTFT
+tokens wasted
+retries
+API Errors & Retries
+Total failed or auto-retried upstream model calls recorded in GM telemetry.
+Current Conversation Errors
+Errors
+GM Model Calls
+Total LLM API calls captured from Generator Metadata (GM) — Antigravity’s per-call model telemetry.
+Scoped to the active account’s loaded conversations
+Cache Read Tokens
+Cumulative prompt tokens served directly from upstream prompt cache instead of re-prefilling.
+Lower latency and discounted API reference cost
+GM Call Credits
+Internal per-call credit units reported by Generator Metadata across recorded calls (distinct from Account AI Credits balance).
+Fresh Input Tokens
+Cumulative non-cached input tokens sent to models across recorded GM conversations.
+Excludes Cache Read tokens shown separately
+Output Tokens
+Cumulative output tokens generated by models across recorded GM conversations (includes thinking tokens).
+Calls
+In
+Out
+Cache
+Credits
+Input Tokens
+Fresh (non-cached) input tokens sent to models across all loaded conversations.
+Cumulative input tokens consumed across tracked activity steps.
+Source: GM Data (account-scoped)
+Source: Activity step telemetry
+Total output tokens generated by models across all loaded conversations (including thinking tokens).
+Cumulative output tokens generated across tracked activity steps.
+Tool Output Tokens
+Tokens returned by tool invocations (file reads, terminal output, searches) and fed back into the model context.
+Tool Out
+Thresholds: ≥70% Warm · 10%–70% Partial · <10% Cold (Cache Read ÷ [Fresh + Cache Read + Cache Write])
+Cold Start
+Reflects real server-side Prompt Cache reuse (<10% hit): almost the entire prefix had to be re-read fresh — normal on a first turn, after >5m idle expiry, or right after switching models.
+Cold
+Partial Cache Hit
+Reflects real server-side Prompt Cache reuse (10%–70% hit): part of the history prefix was reused, while edits, new tool outputs, or compaction caused the rest to be re-prefilled.
+Partial
+Partial Start
+Warm Start
+Reflects real server-side Prompt Cache reuse (≥70% hit): most of the conversation prefix was served directly from cache for faster first token and lower API reference cost.
+Warm
+Net Context Growth (+Δ)
+Formula: current totalPrompt − previous totalPrompt
+Context Compaction / Rewind
+Highlighted when context drop exceeds compaction threshold
+Net Context Shrinkage (−Δ)
+Confirmed
+Token-Weighted Speed (Ratio of Sums)
+Sums total output tokens divided by total measured duration across valid timed calls (model-call level, excluding tool execution).
+Weighted Avg
+Streaming decode speed excluding TTFT wait.
+Formula: totalOutputTokens ÷ (totalTTFT + totalStreamingSeconds)
+Speed metric mode
+Streaming
+Latest Call Speed
+Decode speed of the most recent valid timed model call.
+Latest
+Median Speed (p50)
+50th-percentile speed: half of valid calls streamed faster than this value and half slower.
+Median p50
+Speed Range
+Lowest and highest streaming speeds observed across valid timed calls.
+Range
+Visible Response Speed
+Net rate of visible reply tokens delivered to you, excluding internal thinking tokens.
+Formula: (outputTokens − thinkingTokens) ÷ streamingSeconds
+No timed streaming samples yet.
+Cached and uncached calls averaged the exact same time-to-first-token (TTFT).
+Cached vs Uncached TTFT Delta
+All timed calls cached
+No cached TTFT samples yet
+No valid TTFT samples yet
+Median TTFT (p50)
+50th percentile first-token latency: typical wait time for a normal call.
+95th Percentile TTFT (p95)
+95% of calls responded faster than this; reflects worst-case slow-tail wait times.
+Average Stream Duration
+Average time spent streaming output tokens after the first token arrives (excludes TTFT).
+Avg Stream
+Generation Speed & TTFT
+Cached vs Uncached TTFT
+Warm (Cached)
+Warming
+No data
+The latest call hit the upstream prompt cache, reusing previously prefilled context.
+The latest call wrote new entries into the prompt cache (cache creation > 0) so upcoming turns can hit it.
+Provider telemetry reported 0 cache read tokens (measured cache miss), distinct from the local 5m idle TTL timer.
+No prompt cache telemetry has been recorded for recent calls yet.
+Latest Prompt Cache State (Provider-Observed)
+Warm = cacheRead > 0 · Warming = cacheWrite > 0 · Cold = measured cache miss
+Idle timer unknown
+Local 5m idle timer (<180s warm, ≥180s cooling, ≥300s cold); separate from provider reuse %.
+Additive prompt semantics: Total Prompt = Fresh Input + Cache Read + Cache Write
+Cache Read
+Fresh Input
+Cache Write
+Cache Reuse Ratio
+Share of cache read tokens relative to total cache activity (reads + writes).
+Formula: Cache Read ÷ (Cache Read + Cache Write)
+Reuse
+Additive Prompt Total
+Total prompt volume sent across calls (Fresh Input + Cache Read + Cache Write).
+prompt tokens
+Token-weighted hit rate
+Last-Turn vs Session Cache
+Compares the cache hit rate of the latest turn against the cumulative session average so sudden cache drops stand out immediately.
+Last-Turn / Session Cache
+Session
+Prompt Cache Efficiency & Savings
+Call Hit Ratio
+Estimated Cache Savings
+Tokens served from cache and their estimated USD reference discount compared to paying full input pricing.
+USD shown only for priced models (never fabricated for unpriced models)
+Est. Cache Savings
+Model Calls (Generator Metadata)
+Per-call token, latency, prompt cache, and model execution records emitted directly by Antigravity’s local model runner.
+More accurate than estimated step counts; scoped to the active account
+Speed & First-Token Cache
+Actual model reported in Generator Metadata for this call.
+Thinking Token Share
+Thinking is a subset of Output (excluded from visible reply)
+Think
+Estimated via Base Model
+Switch between Mapped Base and Strict Mode in Usage & Cost tab
+Unpriced Call
+No verified public API rate (or call timestamp for a dated cutover) matched this call, so no dollar figure is guessed.
+Add a custom price in the Usage & Cost tab to estimate this model
+Unpriced
+Short Sample Suppressed
+OK
+Error
+Auto-Retried Call
+Errors & Retries
+Slow TTFT
+High Cost
+High Context
+Non-200 & Truncated
+Filter model calls by anomaly
+Net Context Delta (Net Δ)
+Net change in total prompt tokens compared to the previous call in the same conversation.
+Positive = grew · Large negative = compaction or rewind
+Prompt Cache Hit Rate
+Percentage of total prompt tokens served from cache on this call, with Warm/Partial/Cold start tag.
+Warm ≥70% · Partial 10%–70% · Cold <10%
+API Reference Cost
+Estimated single-call cost at public per-1M API rates (not subscription billing).
+Time to First Token (TTFT)
+Wait time from request dispatch until the first streamed output token arrives.
+Model-Call Latency (TTFT + Stream)
+Measured model-call duration combining TTFT plus streaming time (excludes tool execution).
+Recent model calls time scope
+Today / Active Cycle
+Recent All (Cross-Day)
+Show Recent All →
+Recent Model Calls
+Recent model calls table
+Time
+Actual Model
+Input
+Net Δ
+Output
+Cache Hit
+Cost
+Total
+Speed
+Status
+Turn Diagnostics
+Last-Turn Cache
+Session Cache
+Turn diagnostics table
+Turn
+Model
+Net prompt token change compared to the previous turn.
+TTFT
+Account Model Errors
+Shown when the Errors toggle above is enabled
+Visible Response Speed
+Net output speed excluding internal thinking tokens.
+resp
+cached
+Cache Hit
+Toggle Per-Account Error Counts
+Show or hide the red +N error/retry badges next to each account row inside Model Stats cards.
+Click to toggle visibility
+Model Stats
+Checkpoint-Only Model
+This model appeared only in saved conversation checkpoints, with no live reasoning or tool steps in the current timeline.
+Checkpoint-only model
+Aggregated GM telemetry and per-account call counts for this model.
+Recent Activity
+No recent activity for the current conversation yet.
+Timeline is scoped to the currently active conversation.
+Timeline Legend
+Click to pin & scroll legend
+Step Basics
+Token Metrics
+cache
+Cache read
+in
+Input tokens
+out
+Output tokens
+Estimated context 142k
+credits
+GM call credits
+Performance
+TTFT
+Stream
+Estimated Context
+Estimated context
+Model recorded for this timeline step.
+AI actions (no user anchor)
+AI Actions Without User Anchor
+These AI reasoning or tool steps occurred before the oldest user message still retained in the recent-steps buffer, or were triggered autonomously without a direct user message.
+Grouping fallback when no preceding USER_INPUT step is present
+Estimated Context Growth
+Estimated context growth
+Per-Call
+Conversations
+Active Account Share
+Tool invoked by the agent across recorded conversations.
+Current Conversation Calls
+Tool discovered in the agent prompt catalog (built-in or MCP tool).
+Available in prompt tool catalog (not yet called)
+Tool Catalog
+Clear Catalog
+Tool Call Ranking
+Unique Tools
+Total
+this session
+Error Types
+Error Log
+credits used
+calls with retries
+types
+entries
+Copy all errors
+Error Details
+Original User Prompt
+System Prompt Structure
+Temperature
+Controls output randomness: 0 is deterministic, higher values increase variation.
+temperature
+firstTemperature
+Top-K Sampling
+Restricts each token step to the K highest-probability candidates.
+topK
+Top-P (Nucleus) Sampling
+Samples from the smallest token set whose cumulative probability reaches P.
+topP
+maxOutputTokens
+stopPatterns
+estimated usage
+estimated peak
+Sampling temperature sent to the model: 0 is focused/deterministic, 1.0+ is more varied.
+Generation Config
+Token Composition
+total
+Latest estimated context token distribution
+Context Intelligence
+Waiting for AI response — context data will populate automatically after the first model call in this session.
+Model DNA
+Observed runtime profile of active models: prompt sections, sampling parameters (temperature/topK/topP), and estimated token composition.
+expired
+Unknown
+Quota Pool Reset Time
+Today's Ledger
+Real-time incremental recording. Data is preserved even if the IDE clears conversation history.
+Settled (Quota Reset)
+Usage windows automatically snapshotted when a 5-hour quota pool reset today, kept separate from the active cycle until midnight Calendar archival.
+Settled Quota Cycles
+Merged into Calendar history at midnight rollover
+Settled by quota reset. Will be archived to the calendar at midnight.
+Model sharing this quota reset pool.
+Pool Remaining Quota
+Remaining quota percentage has not been reported for this pool yet.
+Idle Pool
+No quota has been consumed in this pool yet (100% remaining), so no countdown timer is running.
+Trigger: all models in pool report remainingFraction = 1.0
+Idle
+Quota Ready
+The previous quota reset timestamp has elapsed — this pool is refreshed and ready to use.
+Trigger: resetTime ≤ now on a previously used pool
+Ready
+Cached Snapshot
+Saved locally from when this account was last signed in; live quota updates resume when you switch back to it.
+Cached
+Active Account
+Currently signed-in Antigravity account being polled live.
+Active
+Cached Account
+Previously signed-in account cached locally so you can track its reset timers while using another account.
+Remove Cached Account
+Deletes only the local cached snapshot for this inactive account; it does not sign out or affect your Google account.
+Remove
+Not reported
+Estimated Subscription Renewal
+Edit billing day in the Account tab
+Expires today
+Account Status
+Token-weighted output generation speed across valid timed streaming calls.
+No timed streaming samples yet
+Generation Speed
+Average time to first token (TTFT) from sending a request until the first streamed token arrives.
+Average TTFT
+Share of total prompt tokens served from prompt cache instead of fresh prefill.
+No prompt token data yet
+Call Error ({0})
+{0} of the total errors occurred inside the currently active conversation.
+Total prompt grew by {0} tokens compared with the previous call in this conversation.
+Total prompt shrank by {0} tokens — usually triggered by automatic context compaction, checkpoint summarization, or conversation rewind.
+Total prompt decreased by {0} tokens compared with the previous call.
+{0}/{1} calls with valid timing
+Measured model-call phases only: TTFT {0} ({1}%) + Streaming {2} ({3}%). Tool execution is excluded.
+Cached calls had {0}% lower time-to-first-token (TTFT) than uncached calls.
+Cached calls averaged {0}% slower TTFT than uncached calls in this sample (often caused by larger prompts or upstream jitter).
+Cached {0} vs Uncached {1} · Formula: (cached − uncached) ÷ uncached
+{0} tokens ({1}%) served from upstream prompt cache.
+{0} tokens ({1}%) sent as uncached fresh prompt input.
+{0} tokens ({1}%) written to initialize or refresh prompt cache.
+Local: {0} · UTC: {1}
+Session: {0}
+Requested {0} · Responded by {1}
+Responded by {0}
+{0} of {1} output tokens ({2}%) were internal reasoning tokens.
+Estimated via base model: {0} public API reference rates.
+Output was too short (<16 tokens or <0.3s stream) for a reliable tok/s reading. Raw estimate: {0}.
+Noise gate: requires ≥16 output tokens and ≥0.3s stream · Observed {0} tok in {1}
+Retry ×{0}
+This request succeeded after {0} automatic {1} following transient upstream errors.
+No model calls recorded today yet ({0} cross-day {1} hidden).
+{0} {1} recorded today for {2} on {3}.
+{0}×
+{0} checkpoint {1}
+{0} {1}
+Turn {0}
+{0} calls · {1} → {2}
+{0} of the {1} GM credits in this conversation belong to the currently active account.
+{0} recorded GM {1} in this conversation.
+{0} total {1}
+{0} of the {1} total calls to {2} happened in the currently active conversation.
+{0} conversations
+Called {0} {1}
+{0} {1}
+{0} total ({1} in current conversation)
+{0} occurrences recorded
+Checkpoint {0}
+Step {0}
+Temperature (T={0})
+topK={0} · topP={1} · maxOut={2}
+{0} profile {1} inside
+Time remaining until this model’s active quota pool resets ({0}).
+Each cycle represents one completed quota-reset window finalized today ({0} total).
+{0} models in pool
+{0} More Models in Pool
+Total {0} models share this reset timer
+{0}% Remaining
+Lowest remaining quota across the {0} models sharing this pool.
+Resets at {0} · ≥50% green / 21–49% amber / ≤20% red
+Last seen: {0}
+Calculated locally from your saved monthly billing day (day {0} of each month) — not fetched from Google billing.
+{0}d until expiry`;
 const ACT_BI_ROWS = ACT_BI_CATALOG.split("\n").map(line => line.split("\t"));
 const fmt_actBi = (s: string, a: Array<string | number | undefined>): string => a.length ? s.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)] ?? '')) : s;
-const actBi = (idx: number, ...a: Array<string | number | undefined>): string => tBi(fmt_actBi(ACT_BI_ROWS[idx][0], a), fmt_actBi(ACT_BI_ROWS[idx][1], a));
-const actBiHtml = (idx: number, ...a: Array<string | number | undefined>): string => tBiHtml(fmt_actBi(ACT_BI_ROWS[idx][0], a), fmt_actBi(ACT_BI_ROWS[idx][1], a));
+const actBi = (idx: number, ...a: Array<string | number | undefined>): string => fmt_actBi(ACT_BI_ROWS[idx][0], a);
+const actBiHtml = (idx: number, ...a: Array<string | number | undefined>): string => escapeHtml(fmt_actBi(ACT_BI_ROWS[idx][0], a));
 
 const ACT_TPL_CATALOG = "<p class=\"empty-msg\">\u001f</p>\u001e<div class=\"act-col\">\u001f</div>\u001e<span class=\"act-stat-sub\">\u001f/\u001f</span>\u001e <span class=\"err-delta\" \u001f>+\u001f</span>\u001e<div class=\"act-summary-bar\">\u001f \u001f \u001f \u001f \u001f \u001f \u001f</div>\u001e<div class=\"act-summary-bar\">\u001f \u001f \u001f \u001f \u001f \u001f \u001f \u001f</div>\u001e<span class=\"turn-start-pill is-\u001f\u001f\" data-turn-start=\"\u001f\" \u001f>\u001f</span>\u001e<span class=\"rc-delta rc-delta-pos\" data-delta-tokens=\"\u001f\" \u001f>+\u001f</span>\u001e<span class=\"\u001f\" data-delta-tokens=\"\u001f\" \u001f>−\u001f</span>\u001e<span class=\"telemetry-miss-chip\u001f\" data-cache-miss-cause=\"\u001f\" data-cause-confidence=\"\u001f\">\u001f\u001f</span>\u001e<span class=\"telemetry-pill\" data-speed-coverage=\"\u001f/\u001f\" \u001f tabindex=\"0\"><span>\u001f: \u001f/\u001f \u001f</span></span>\u001e<span class=\"telemetry-pill\" data-speed-coverage=\"0/\u001f\" \u001f tabindex=\"0\"><span>\u001f</span></span>\u001e<span class=\"telemetry-hero-meta\" \u001f tabindex=\"0\"><span>\u001f \u001f</span></span>\u001e<div class=\"telemetry-speed-switch\" role=\"group\" aria-label=\"\u001f\" data-setting-switch=\"speedMetricMode\" data-speed-metric-mode=\"\u001f\"> <button type=\"button\" class=\"telemetry-mode-btn\u001f\" data-action=\"setOverviewSetting\" data-setting-key=\"speedMetricMode\" data-setting-value=\"decode\" aria-pressed=\"\u001f\">\u001f</button> <button type=\"button\" class=\"telemetry-mode-btn\u001f\" data-action=\"setOverviewSetting\" data-setting-key=\"speedMetricMode\" data-setting-value=\"e2e\" aria-pressed=\"\u001f\">\u001f</button></div><p class=\"telemetry-scope-hint\" data-speed-scope=\"model_call\">\u001f</p>\u001e<div class=\"phase-bar-wrap\" data-phase-source=\"\u001f\" data-phase-scope=\"\u001f\" \u001f tabindex=\"0\"><div class=\"phase-bar-head\"><span>\u001f</span><span>\u001f \u001f% · \u001f \u001f%</span></div><div class=\"phase-bar-track\"><span class=\"phase-seg-ttft\" style=\"width:\u001f%\"></span><span class=\"phase-seg-stream\" style=\"width:\u001f%\"></span></div></div>\u001e<div class=\"telemetry-subitem\" \u001f><span class=\"telemetry-sub-label\">\u001f</span><span class=\"telemetry-sub-val\">\u001f</span></div>\u001e<div class=\"telemetry-subitem\" \u001f tabindex=\"0\"><span class=\"telemetry-sub-label\">\u001f</span><span class=\"telemetry-sub-val\">\u001f</span></div>\u001e<div class=\"telemetry-subgrid\">\u001f</div>\u001e<p class=\"telemetry-empty-note\">\u001f</p>\u001e<span class=\"telemetry-delta-pill \u001f\" \u001f tabindex=\"0\">\u001f\u001f%</span>\u001e<div class=\"telemetry-ttft-row\"><div class=\"telemetry-ttft-row-head\"><span class=\"telemetry-ttft-label\">\u001f</span><span class=\"telemetry-ttft-val\">\u001f<span class=\"telemetry-sample-n\">(n=\u001f)</span></span></div><div class=\"telemetry-bar-track\"><span class=\"telemetry-bar-fill \u001f\" style=\"width:\u001f%\"></span></div></div>\u001e<div class=\"telemetry-ttft-rows\">\u001f\u001f</div>\u001e<div class=\"telemetry-ttft-rows\">\u001f<p class=\"telemetry-single-note\">\u001f</p></div>\u001e<p class=\"telemetry-single-note\"><span>\u001f \u001f–\u001f</span></p>\u001e<p class=\"telemetry-single-note\">\u001f</p>\u001e<p class=\"telemetry-ttft-foot\">\u001f</p>\u001e<div class=\"telemetry-ledger-card telemetry-card-speed\" data-speed-mode=\"\u001f\"><div class=\"telemetry-card-head\"><span class=\"telemetry-card-title-wrap\">\u001f<h3 class=\"telemetry-card-title\">\u001f</h3></span> \u001f</div><div class=\"telemetry-hero-row\"\u001f> <span class=\"telemetry-hero-val\u001f\">\u001f</span> \u001f</div>\u001f \u001f \u001f<div class=\"telemetry-ttft-block\"><div class=\"telemetry-subhead\"><span class=\"telemetry-subhead-title\">\u001f</span> \u001f</div>\u001f \u001f</div></div>\u001e<span class=\"telemetry-warmth-badge is-\u001f\" data-cache-source=\"provider_measured\" \u001f tabindex=\"0\"><span>\u001f</span></span>\u001e<div class=\"telemetry-ledger-row\"><span class=\"telemetry-ledger-key\">\u001f</span><span class=\"telemetry-ledger-val-group\">\u001f</span></div>\u001e<span class=\"telemetry-cache-seg telemetry-cache-seg-read\" style=\"width:\u001f%\" \u001f tabindex=\"0\"></span>\u001e<span class=\"telemetry-cache-seg telemetry-cache-seg-fresh\" style=\"width:\u001f%\" \u001f tabindex=\"0\"></span>\u001e<span class=\"telemetry-cache-seg telemetry-cache-seg-write\" style=\"width:\u001f%\" \u001f tabindex=\"0\"></span>\u001e<span class=\"telemetry-ledger-sub\" \u001f><span>· \u001f \u001f</span></span>\u001e<span class=\"telemetry-savings-usd\">· \u001f</span>\u001e<span class=\"telemetry-hero-meta\" \u001f><span>\u001f \u001f</span></span>\u001e<span class=\"telemetry-hero-meta\"><span>\u001f</span></span>\u001e<div class=\"telemetry-ledger-row\" data-turn-cache-comparison=\"true\"><span class=\"telemetry-ledger-key\" \u001f>\u001f</span> <span class=\"telemetry-ledger-val-group\"><b>\u001f</b> \u001f<span class=\"telemetry-ledger-sub\">· \u001f \u001f</span></span></div>\u001e<div class=\"telemetry-ledger-card telemetry-card-cache\"><div class=\"telemetry-card-head\"><span class=\"telemetry-card-title-wrap\">\u001f<h3 class=\"telemetry-card-title\">\u001f</h3></span> \u001f</div><div class=\"telemetry-hero-row\"><span class=\"telemetry-hero-val\u001f\" data-cache-source=\"provider_measured\">\u001f</span> \u001f</div><div class=\"telemetry-cache-bar-wrap\"><div class=\"telemetry-cache-bar-track\">\u001f\u001f\u001f</div><div class=\"telemetry-cache-legend\"><span class=\"telemetry-legend-item\"><span class=\"telemetry-legend-dot telemetry-legend-dot-read\"></span><span>\u001f</span></span> <span class=\"telemetry-legend-item\"><span class=\"telemetry-legend-dot telemetry-legend-dot-fresh\"></span><span>\u001f</span></span> \u001f</div></div><div class=\"telemetry-ledger-rows\">\u001f \u001f<div class=\"telemetry-ledger-row\"><span class=\"telemetry-ledger-key\">\u001f</span> <span class=\"telemetry-ledger-val-group\"><b>\u001f</b><span class=\"telemetry-ledger-sub\"><span>\u001f \u001f</span>\u001f</span></span></div><div class=\"telemetry-ledger-row\"><span class=\"telemetry-ledger-key\">\u001f</span> <span class=\"telemetry-ledger-val-group\"><span><b>\u001f / \u001f</b> \u001f</span>\u001f</span></div><div class=\"telemetry-ledger-row\"><span class=\"telemetry-ledger-key\" \u001f>\u001f</span> <span class=\"telemetry-ledger-val-group\">\u001f</span></div></div></div>\u001e<section class=\"telemetry-ledger-section\" id=\"telemetryLedgerSection\"><h2 class=\"act-section-title\">\u001f<span>\u001f</span> <span class=\"act-badge\" \u001f tabindex=\"0\">\u001f</span></h2><div class=\"telemetry-ledger-grid\">\u001f \u001f</div></section>\u001e<time class=\"rc-time\" datetime=\"\u001f\"><span class=\"rc-date\">\u001f</span> <span class=\"rc-hms\">\u001f</span></time>\u001e<span class=\"rc-role-wrap\"><span>\u001f</span>\u001f</span>\u001e\u001f<span class=\"rc-sub\" \u001f>(\u001f \u001f%)</span>\u001e<span class=\"rc-cost-val\"\u001f>\u001f</span>\u001e<span class=\"rc-unpriced\" \u001f tabindex=\"0\">\u001f</span>\u001e<span class=\"phase-bar-inline\" data-phase-source=\"\u001f\" data-phase-scope=\"\u001f\"><span class=\"phase-seg-ttft\" style=\"width:\u001f%\"></span><span class=\"phase-seg-stream\" style=\"width:\u001f%\"></span></span>\u001e<span class=\"rc-muted\" data-speed-state=\"waiting\">\u001f</span>\u001e<span class=\"rc-short-sample\" data-short-sample=\"true\" \u001f tabindex=\"0\">\u001f</span>\u001e<tr data-gm-anomalies=\"\u001f\" data-has-anomaly=\"\u001f\" data-rc-scope-row=\"\u001f\"\u001f><td class=\"rc-muted rc-time-cell\"\u001f>\u001f</td><td class=\"rc-model-cell\" \u001f>\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td class=\"rc-num\">\u001f</td><td><span class=\"rc-status \u001f\"\u001f><span class=\"rc-status-dot\" aria-hidden=\"true\"></span><span>\u001f</span></span></td></tr>\u001e<button type=\"button\" class=\"gm-anomaly-pill\u001f\u001f\" data-action=\"gmFilterAnomaly\" data-anomaly-kind=\"\u001f\" aria-pressed=\"\u001f\"><span>\u001f</span><span class=\"gm-anomaly-count\">\u001f</span></button>\u001e<div class=\"rc-scope-bar\" data-rc-scope-bar=\"true\" role=\"group\" aria-label=\"\u001f\"> <label for=\"rcScopeTodayRadio\" class=\"rc-scope-pill\u001f\" data-action=\"toggleRecentCallsScope\" data-rc-scope-value=\"today\"> <span>\u001f</span> <span class=\"rc-scope-pill-count\">\u001f</span> </label> <label for=\"rcScopeAllRadio\" class=\"rc-scope-pill\u001f\" data-action=\"toggleRecentCallsScope\" data-rc-scope-value=\"all\"> <span>\u001f</span> <span class=\"rc-scope-pill-count\">\u001f</span> </label></div>\u001e<details class=\"recent-calls-card\" id=\"recentCallsLedger\" data-rc-scope=\"\u001f\" data-rc-today-count=\"\u001f\" data-rc-all-count=\"\u001f\" open><summary class=\"recent-calls-summary\"><span class=\"recent-calls-title\">\u001f<span>\u001f</span></span> <span class=\"recent-calls-count\">\u001f</span></summary><input type=\"radio\" name=\"rcScopeMode\" id=\"rcScopeTodayRadio\" class=\"sr-only rc-scope-radio\" value=\"today\"\u001f> <input type=\"radio\" name=\"rcScopeMode\" id=\"rcScopeAllRadio\" class=\"sr-only rc-scope-radio\" value=\"all\"\u001f> \u001f \u001f<div class=\"recent-calls-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"\u001f\"><table class=\"recent-calls-table\"><thead><tr><th>\u001f</th><th>\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th>\u001f</th></tr></thead><tbody>\u001f</tbody></table></div>\u001f</details>\u001e<details class=\"recent-calls-card\" id=\"turnDiagnosticsLedger\" open><summary class=\"recent-calls-summary\"><span class=\"recent-calls-title\"><span>\u001f</span> \u001f</span> <span class=\"recent-calls-count\">\u001f \u001f · \u001f \u001f</span></summary><div class=\"recent-calls-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"\u001f\"><table class=\"recent-calls-table\"><thead><tr><th>\u001f</th><th>\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\" \u001f>\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\">\u001f</th><th class=\"rc-num\">\u001f</th></tr></thead><tbody>\u001f</tbody></table></div></details>\u001e<div class=\"act-card-row act-card-row-cost\"><span>\u001f <span>\u001f</span></span><span class=\"val val-cost\">\u001f</span></div>\u001e<span class=\"gm-account-err\" \u001f>+\u001f</span>\u001e<div class=\"gm-account-row\u001f\"><span class=\"gm-account-label\">\u001f \u001f</span><span class=\"gm-account-count\">\u001f\u001f</span></div>\u001e<span class=\"val val-speed act-card-val-stack\"><span>\u001f</span>\u001f</span>\u001e<span class=\"val val-speed\">\u001f</span>\u001e<span class=\"act-card-sub\"><span>\u001f \u001f</span></span>\u001e<span class=\"val val-time act-card-val-stack\"><span>\u001f</span>\u001f</span>\u001e<span class=\"val val-time\">\u001f</span>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-time\">\u001f</span></div>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-out\">\u001f</span></div>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-cache\">\u001f</span></div>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-cache-write\">\u001f</span></div>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-credits\">\u001f <span class=\"act-credit-calls\"><span>(\u001f)</span></span></span></div>\u001e<div class=\"act-card-row\"><span>\u001f <span>\u001f</span></span><span class=\"val val-hit\"><span>\u001f</span><span class=\"act-credit-calls\">· \u001f/\u001f</span></span></div>\u001e<button type=\"button\" class=\"model-stats-err-toggle is-off\" id=\"modelStatsErrToggle\" \u001f>\u001f <span>\u001f</span></button>\u001e<h2 id=\"gm-recent-activity\" class=\"act-section-title\">\u001f<span>\u001f</span></h2><p class=\"empty-msg\">\u001f</p>\u001e<div class=\"act-tl-help-group-label\">\u001f</div>\u001e<div class=\"act-tl-help-row\"><div class=\"act-tl-help-sample\">\u001f</div><div class=\"act-tl-help-desc\">\u001f</div></div>\u001e<span class=\"act-tl-gm-tag act-tl-gm-cache\"><span>176k \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-in\"><span>1.3k \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-out\"><span>117 \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-ctx\"><span>\u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-credit\"><span>9 \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-ttft\"><span>\u001f 1.20s</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-stream\"><span>\u001f 2.50s</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-cache-hit\"><span>\u001f 82.0%</span></span>\u001e<h2 id=\"gm-recent-activity\" class=\"act-section-title\"><svg class=\"act-icon act-icon-good\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><polyline points=\"12 6 12 12 16 14\"/></svg><span>\u001f</span>\u001f\u001f</h2>\u001f<div class=\"act-timeline\" tabindex=\"0\">\u001e<span class=\"act-tl-dur\">\u001f</span>\u001e<span class=\"act-tl-user\">\"\u001f\"</span>\u001e<span class=\"act-tl-tool-name\">\u001f</span><span class=\"act-tl-detail\">\u001f</span>\u001e<span class=\"act-tl-tool-name\">\u001f</span>\u001e<span class=\"act-tl-ai-preview\">\u001f</span>\u001e<span class=\"act-tl-detail\">\u001f</span>\u001e<span class=\"act-tl-step-idx\">#\u001f</span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-cost\">\u001f$\u001f</span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-cache\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-cache-hit\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-in\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-out\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-ctx\" \u001f>\u001f \u001f</span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-retry\"><span>\u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-credit\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-tool\">\u001f<span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-speed\">\u001f</span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-ttft\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-tag act-tl-gm-stream\"><span>\u001f \u001f</span></span>\u001e<span class=\"act-tl-gm-status\">\u001f</span>\u001e\u001f<span class=\"act-tl-gm\">\u001f</span>\u001e<span class=\"seg-chip seg-chip-retry\"><span>\u001f</span></span>\u001e<span class=\"seg-chip seg-chip-credits\"><span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-tools\">\u001f<span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-tools\">\u001f<span>\u001f</span></span>\u001e<span class=\"seg-chip seg-chip-calls\"><span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-speed\">\u001f</span>\u001e<span class=\"seg-chip seg-chip-ttft\"><span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-cost\">$\u001f</span>\u001e<span class=\"seg-chip seg-chip-cache-hit\"><span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-cache\"><span>\u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-tok\"><span>\u001f \u001f · \u001f \u001f</span></span>\u001e<span class=\"seg-chip seg-chip-ctx\" \u001f>\u001f \u001f</span>\u001e<span class=\"seg-chips\">\u001f</span>\u001e<details class=\"act-tl-turn\" id=\"turn-\u001f\"\u001f>\u001e<span class=\"act-tl-turn-text\"\u001f>\u001f</span>\u001e<line class=\"act-trend-grid\" x1=\"\u001f\" y1=\"\u001f\" x2=\"\u001f\" y2=\"\u001f\" />\u001e<h2 class=\"act-section-title\">\u001f <span class=\"act-badge\">\u001f</span></h2><div class=\"act-trend-container\" \u001f tabindex=\"0\"><svg class=\"act-trend-svg\" viewBox=\"0 0 \u001f \u001f\" preserveAspectRatio=\"none\">\u001f<polygon class=\"act-trend-area\" points=\"\u001f\"/><polyline class=\"act-trend-line\" points=\"\u001f\" fill=\"none\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/></svg><div class=\"act-trend-labels\"><span>\u001f</span><span>\u001f \u001f</span><span>\u001f</span></div></div>\u001e<h2 class=\"act-section-title\"><span>\u001f</span></h2><div class=\"act-conv-list\" tabindex=\"0\">\u001e<span class=\"act-conv-meta-chip act-conv-credits\"><b>\u001f</b> <span>\u001f</span>\u001f</span>\u001e<div class=\"act-conv-item\" \u001f> <span class=\"act-conv-title-chip\">\u001f</span><div class=\"act-conv-meta\"><span class=\"act-conv-meta-chip\">\u001f <b>\u001f</b></span> \u001f \u001f</div></div>\u001e<li class=\"tool-rank-row\"><span class=\"tool-rank-idx\">\u001f</span> <span class=\"tool-rank-name\" \u001f>\u001f</span> <span class=\"tool-rank-bar-wrap\"><span class=\"tool-rank-bar\" style=\"width:\u001f%\"></span></span> <span class=\"tool-rank-count\">\u001f\u001f</span></li>\u001e<span class=\"tool-cat-chip\" \u001f tabindex=\"0\"><span class=\"tool-cat-chip-text\">\u001f</span></span>\u001e<details class=\"tool-cat-section\" id=\"toolCatSection\"><summary class=\"tool-cat-header\">\u001f <span>\u001f</span> <span class=\"act-badge\">\u001f</span></summary><div class=\"tool-cat-chips\">\u001f</div><div class=\"tool-cat-footer\"><button class=\"tool-cat-clear-btn\" id=\"clearToolCatalogBtn\"> \u001f <span>\u001f</span> </button></div></details>\u001e<div class=\"tool-rank-section\"><h3 class=\"act-section-title\">\u001f <span>\u001f</span> <span class=\"act-badge\"><span>\u001f</span></span></h3><ul class=\"tool-rank-list\">\u001f<li class=\"tool-rank-summary\"><span>\u001f: <b>\u001f</b></span> <span>\u001f: <b>\u001f</b></span> \u001f</li></ul>\u001f</div>\u001e<span class=\"err-delta\"> +\u001f</span>\u001e<span class=\"gm-err-tag \u001f\" \u001f tabindex=\"0\">\u001f ×\u001f\u001f</span>\u001e <span class=\"err-delta\">+\u001f \u001f</span>\u001e<span class=\"gm-ue-time\">\u001f</span>\u001e<details class=\"gm-err-expand gm-ue-row\" id=\"\u001f-\u001f\"><summary class=\"gm-ue-summary\"><span class=\"gm-ue-idx\">#\u001f</span> <span class=\"gm-err-tag \u001f gm-ue-code\">\u001f</span> \u001f <span class=\"gm-ue-msg-preview\">\u001f</span></summary><div class=\"gm-err-msg gm-err-msg-full gm-ue-full\">\u001f</div></details>\u001e<details class=\"gm-ue-section\" id=\"ue-catalog\"><summary class=\"gm-ue-header\">\u001f <span>\u001f</span> <span class=\"act-badge\"><span>\u001f \u001f</span></span></summary><div class=\"gm-ue-list\">\u001f</div></details>\u001e<details class=\"gm-ue-section\" id=\"err-log\" open><summary class=\"gm-ue-header\">\u001f <span>\u001f</span> <span class=\"act-badge\"><span>\u001f \u001f</span></span></summary><div class=\"gm-ue-list\">\u001f</div></details>\u001e<div class=\"gm-ue-section\"><div class=\"gm-ue-list\">\u001f</div></div>\u001e<div class=\"gm-err-overhead\">\u001f</div>\u001e<button type=\"button\" class=\"gm-ue-copy-btn\" id=\"copyAllErrors\" aria-label=\"\u001f\"><span class=\"gm-ue-tooltip\" aria-hidden=\"true\">\u001f</span>\u001f</button>\u001e<div class=\"gm-err-codes\">\u001f</div>\u001e<div class=\"ci-raw-header\">\u001f</div><div class=\"ci-raw-content\">\u001f</div>\u001e<div class=\"ci-raw-content\">\u001f</div>\u001e<span class=\"cp-card-num \u001f\">#\u001f</span>\u001e<span class=\"ci-icon \u001f\">\u001f</span>\u001e<span class=\"cp-card-chip cp-card-chip-step\">\u001f</span>\u001e<span class=\"cp-card-chip cp-card-chip-tok\">\u001f tokens</span>\u001e<span class=\"ci-dna-chip\">\u001f</span>\u001e<span class=\"cp-card-chip cp-card-chip-step\"><span>\u001f \u001f</span></span>\u001e<div class=\"ci-cfg-row\"><span class=\"ci-cfg-label\">\u001f</span><span class=\"ci-cfg-val\">\u001f</span></div>\u001e<div class=\"ci-cap-box\"><div class=\"ci-cfg-row\"><span class=\"ci-cfg-label\" \u001f>\u001f</span> <span class=\"ci-cfg-val\">\u001f / \u001f</span></div><div class=\"ci-cap-track\"><div class=\"ci-cap-fill\" style=\"width:\u001f%;background:\u001f\"></div></div><div class=\"ci-cap-meta\">\u001f% \u001f · \u001f \u001f</div></div>\u001e<span class=\"cp-card-chip cp-card-chip-step\" \u001f>\u001f \u001f</span>\u001e<span class=\"ci-dna-chip\">\u001f <b>\u001f</b></span>\u001e<div class=\"ci-dna-chips ci-bd-children\">\u001f</div>\u001e<div class=\"ci-bd-item\"><div class=\"ci-cfg-row\"><span class=\"ci-bd-label-wrap\"><span class=\"ci-bd-dot\" style=\"background:\u001f\"></span><span class=\"ci-cfg-label\">\u001f</span></span> <span class=\"ci-cfg-val\">\u001f (\u001f%)</span></div><div class=\"ci-bd-track\"><div class=\"ci-bd-fill\" style=\"width:\u001f%;background:\u001f\"></div></div>\u001f</div>\u001e<details class=\"cp-card\" id=\"ciDna-tb\" data-ci-type=\"dna_tokens\"><summary class=\"cp-card-header\"><span class=\"ci-icon ci-tone-accent\">\u001f</span> <span class=\"ci-title-label\">\u001f</span> <span class=\"cp-card-chip cp-card-chip-tok\"><span>\u001f \u001f</span></span></summary><div class=\"cp-card-body is-structured\"><div class=\"ci-model-sub\">\u001f</div>\u001f</div></details>\u001e<details class=\"ci-section\" id=\"ciSection\"><summary class=\"ci-section-header\">\u001f<span>\u001f</span></summary><div class=\"cp-viewer\"><div class=\"ci-empty\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4M12 8h.01\"/></svg>\u001f</div></div></details>\u001e<details class=\"ci-section\" id=\"ciSection\"><summary class=\"ci-section-header\">\u001f<span>\u001f</span> <span class=\"ci-badges\">\u001f</span></summary><div class=\"cp-viewer\" tabindex=\"0\">\u001f</div></details>\u001e<span class=\"pending-model-chip ledger-model-chip\">\u001f <b>\u001f</b>\u001f</span>\u001e<span class=\"ledger-acct-email\">\u001f</span>\u001e<span class=\"pending-stat\">\u001f <b>\u001f</b></span>\u001e<span class=\"pending-stat pending-stat-cost\">\u001f <b>$\u001f</b></span>\u001e<div class=\"pending-archive-panel today-ledger-panel\"><div class=\"pending-archive-header today-ledger-header\">\u001f <span>\u001f</span> <span class=\"pending-archive-count\">\u001f \u001f</span></div>\u001f<div class=\"ledger-acct-cards\">\u001f</div><div class=\"pending-archive-note\">\u001f</div></div>\u001e<span class=\"pending-model-chip settled-model-chip\">\u001f <b>\u001f</b></span>\u001e<span class=\"acct-quota-wrap\" \u001f tabindex=\"0\"><span class=\"acct-quota-bar\"></span><span class=\"acct-quota-pct is-unknown\">—</span></span>\u001e<span class=\"acct-quota-wrap\" \u001f tabindex=\"0\"><span class=\"acct-quota-bar\"><span class=\"acct-quota-fill \u001f\" style=\"width:\u001f%\"></span></span><span class=\"acct-quota-pct\u001f\">\u001f%</span></span>\u001e<div class=\"acct-pool-row acct-pool-idle\"><div class=\"acct-pool-models\">\u001f\u001f</div><span class=\"acct-reset-countdown acct-reset-idle\" \u001f tabindex=\"0\">\u001f</span></div>\u001e<div class=\"acct-pool-row\"><div class=\"acct-pool-models\">\u001f\u001f</div><span class=\"acct-reset-countdown acct-reset-countdown-expired\" \u001f tabindex=\"0\">\u001f</span></div>\u001e<div class=\"acct-pool-row\"><div class=\"acct-pool-models\">\u001f\u001f</div><span class=\"acct-reset-countdown\u001f\">\u001f</span> \u001f</div>\u001e<div class=\"acct-pools\">\u001f</div>\u001e<div class=\"acct-reset\"><span class=\"acct-tag-cached\" \u001f tabindex=\"0\">\u001f</span></div>\u001e<span class=\"acct-credit-unknown\">\u001f</span>\u001e<span class=\"acct-credit-chip\"><span>\u001f</span> \u001f</span>\u001e<div class=\"acct-credits\">\u001f</div>\u001e<span class=\"acct-credit-chip acct-expiry-chip is-today\" \u001f tabindex=\"0\"><span>\u001f</span></span>\u001e<span class=\"acct-credit-chip acct-expiry-chip\" \u001f tabindex=\"0\"><span>\u001f</span></span>\u001e<div class=\"acct-panel\"><div class=\"acct-panel-header\">\u001f <span>\u001f</span> <span class=\"acct-panel-count\">(\u001f)</span></div>\u001f</div>";
 const ACT_TPL_ROWS = ACT_TPL_CATALOG.split("\x1e").map(r => r.split("\x1f"));
@@ -584,8 +584,7 @@ const actTpl = (idx: number, ...v: unknown[]): string => {
 };
 
 function getLocalizedToolDesc(toolName: string): string {
-    const entry = Object.hasOwn(TOOL_DESC_ENTRIES, toolName) ? TOOL_DESC_ENTRIES[toolName] : undefined;
-    return entry ? tBi(entry[0], entry[1]) : '';
+    return Object.hasOwn(TOOL_DESC_ENTRIES, toolName) ? TOOL_DESC_ENTRIES[toolName] : '';
 }
 
 // ─── Account Snapshot Re-Exports (Extracted to webview-account-popover.ts) ───
@@ -2803,42 +2802,6 @@ export function getGMDataTabStyles(): string {
     .ci-badge.ci-tone-cache { background: var(--ed-surface); border-color: var(--ed-border-strong); color: var(--ed-chart-cache); }
     .ci-badge.ci-tone-thinking { background: var(--ed-surface); border-color: var(--ed-border-strong); color: var(--ed-chart-thinking); }
     .ci-badge.ci-tone-neutral { background: var(--ed-surface); border-color: var(--ed-border); color: var(--ed-ink-secondary); }
-    body .tab-pane :is(
-        .model-stats-err-toggle:not(.is-off),
-        .act-tl-gm-in,
-        .act-tl-gm-out,
-        .act-tl-gm-speed,
-        .act-tl-gm-ttft,
-        .act-tl-gm-stream,
-        .act-tl-gm-cache,
-        .act-tl-gm-cache-hit,
-        .act-tl-gm-cost,
-        .act-tl-gm-credit,
-        .act-tl-gm-retry,
-        .act-tl-gm-ctx,
-        .seg-chip-calls,
-        .seg-chip-speed,
-        .seg-chip-ttft,
-        .seg-chip-cache,
-        .seg-chip-cache-hit,
-        .seg-chip-credits,
-        .seg-chip-cost,
-        .seg-chip-ctx,
-        .seg-chip-retry,
-        .telemetry-warmth-badge.is-warm,
-        .telemetry-warmth-badge.is-warming,
-        .telemetry-delta-pill.is-faster,
-        .act-conv-credits,
-        .cp-card-chip-tok,
-        .ci-badge.ci-tone-accent,
-        .ci-badge.ci-tone-good,
-        .ci-badge.ci-tone-warn,
-        .ci-badge.ci-tone-cache,
-        .ci-badge.ci-tone-thinking,
-        .err-delta
-    ) :is(.bi-sep, .bi-zh) {
-        color: inherit;
-    }
 
     .ci-dna-chips {
         display: flex;
@@ -3789,23 +3752,23 @@ function buildTelemetryLedgerSection(
         ttftDeltaHtml = actTpl(19, deltaCls, deltaTip, sign, roundedDelta);
     }
 
-    const renderTtftTrack = (labelEn: string, labelZh: string, sec: number, n: number, fillCls: string, pct: number): string =>
-        actTpl(20, tBiHtml(labelEn, labelZh), esc(formatLatency(sec)), n, fillCls, pct);
+    const renderTtftTrack = (labelEn: string, sec: number, n: number, fillCls: string, pct: number): string =>
+        actTpl(20, escapeHtml(labelEn), esc(formatLatency(sec)), n, fillCls, pct);
     let ttftTracksHtml = '';
     if (o.cachedAvgTtftSeconds !== null && o.uncachedAvgTtftSeconds !== null) {
         const maxTtft = Math.max(o.cachedAvgTtftSeconds, o.uncachedAvgTtftSeconds);
         const cPct = maxTtft > 0 ? Math.max(4, Math.round((o.cachedAvgTtftSeconds / maxTtft) * 100)) : 0;
         const uPct = maxTtft > 0 ? Math.max(4, Math.round((o.uncachedAvgTtftSeconds / maxTtft) * 100)) : 0;
-        ttftTracksHtml = actTpl(21, renderTtftTrack('Cached TTFT', '命中缓存', o.cachedAvgTtftSeconds, o.cachedTtftCount, 'telemetry-bar-fill-cache', cPct), renderTtftTrack('Uncached TTFT', '未命中缓存', o.uncachedAvgTtftSeconds, o.uncachedTtftCount, 'telemetry-bar-fill-uncached', uPct));
+        ttftTracksHtml = actTpl(21, renderTtftTrack('Cached TTFT', o.cachedAvgTtftSeconds, o.cachedTtftCount, 'telemetry-bar-fill-cache', cPct), renderTtftTrack('Uncached TTFT', o.uncachedAvgTtftSeconds, o.uncachedTtftCount, 'telemetry-bar-fill-uncached', uPct));
     } else if (o.cachedAvgTtftSeconds !== null) {
-        ttftTracksHtml = actTpl(22, renderTtftTrack('Cached TTFT', '命中缓存', o.cachedAvgTtftSeconds, o.cachedTtftCount, 'telemetry-bar-fill-cache', 100), actBiHtml(88));
+        ttftTracksHtml = actTpl(22, renderTtftTrack('Cached TTFT', o.cachedAvgTtftSeconds, o.cachedTtftCount, 'telemetry-bar-fill-cache', 100), actBiHtml(88));
     } else if (o.uncachedAvgTtftSeconds !== null) {
-        ttftTracksHtml = actTpl(22, renderTtftTrack('Uncached TTFT', '未命中缓存', o.uncachedAvgTtftSeconds, o.uncachedTtftCount, 'telemetry-bar-fill-uncached', 100), actBiHtml(89));
+        ttftTracksHtml = actTpl(22, renderTtftTrack('Uncached TTFT', o.uncachedAvgTtftSeconds, o.uncachedTtftCount, 'telemetry-bar-fill-uncached', 100), actBiHtml(89));
     } else if (o.avgTtftSeconds !== null) {
         const rangeNote = o.minTtftSeconds !== null && o.maxTtftSeconds !== null && o.ttftSampleCount >= 2
             ? actTpl(23, actBiHtml(81), esc(formatLatency(o.minTtftSeconds)), esc(formatLatency(o.maxTtftSeconds)))
             : '';
-        ttftTracksHtml = actTpl(21, renderTtftTrack('Avg TTFT', '平均首字延迟', o.avgTtftSeconds, o.ttftSampleCount, 'telemetry-bar-fill-avg', 100), rangeNote);
+        ttftTracksHtml = actTpl(21, renderTtftTrack('Avg TTFT', o.avgTtftSeconds, o.ttftSampleCount, 'telemetry-bar-fill-avg', 100), rangeNote);
     } else {
         ttftTracksHtml = actTpl(24, actBiHtml(90));
     }
@@ -3974,7 +3937,7 @@ function buildTelemetryLedgerSection(
                 ), actBiHtml(125), esc(lastPctStr), startPill, actBiHtml(126), esc(sessionPctStr));
     })();
 
-    const rightCard = actTpl(37, cacheIcon, actBiHtml(127), warmthBadge, cacheHeroCls, esc(formatCachePercent(o.tokenCacheHitRate)), cacheHeroMeta, segRead, segFresh, segWrite, actBiHtml(112), actBiHtml(113), cacheWriteLegend, ttlRowHtml, lastTurnCacheRowHtml, actBiHtml(112), fmt(o.totalCacheReadTokens), actBiHtml(113), fmt(o.totalFreshInputTokens), cacheWriteSub, actBiHtml(128), o.cachedCallCount, o.totalCalls, tBiHtml(o.totalCalls === 1 ? 'call' : 'calls', '调用'), reuseSub, richTipAttrs(
+    const rightCard = actTpl(37, cacheIcon, actBiHtml(127), warmthBadge, cacheHeroCls, esc(formatCachePercent(o.tokenCacheHitRate)), cacheHeroMeta, segRead, segFresh, segWrite, actBiHtml(112), actBiHtml(113), cacheWriteLegend, ttlRowHtml, lastTurnCacheRowHtml, actBiHtml(112), fmt(o.totalCacheReadTokens), actBiHtml(113), fmt(o.totalFreshInputTokens), cacheWriteSub, actBiHtml(128), o.cachedCallCount, o.totalCalls, escapeHtml(o.totalCalls === 1 ? 'call' : 'calls'), reuseSub, richTipAttrs(
                     'gm-tel-cache-savings',
                     actBi(129),
                     actBi(130),
@@ -4708,9 +4671,9 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
         <template id="gmTimelineLegendTpl">${[
             actTpl(68, actBiHtml(213)),
             ...([
-                ['<span class="act-tl-time">2026-12-04 08:20:00</span>', 'Timestamp', '步骤时间'],
-                ['<span class="act-tl-step-idx">#115</span>', 'Step index', '步骤索引'],
-            ] as const).map(([s, e, z]) => actTpl(69, s, tBiHtml(e, z))),
+                ['<span class="act-tl-time">2026-12-04 08:20:00</span>', 'Timestamp'],
+                ['<span class="act-tl-step-idx">#115</span>', 'Step index'],
+            ] as const).map(([s, e]) => actTpl(69, s, escapeHtml(e))),
             '<div class="act-tl-help-divider"></div>',
             actTpl(68, actBiHtml(214)),
             ...([
@@ -4723,12 +4686,12 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
             '<div class="act-tl-help-divider"></div>',
             actTpl(68, actBiHtml(224)),
             ...([
-                ['<span class="act-tl-gm-tag act-tl-gm-speed">64.2 tok/s</span>', 'Generation speed', '生成速度'],
-                [actTpl(75, actBiHtml(225)), 'Time to first token', '首字延迟'],
-                [actTpl(76, actBiHtml(226)), 'Streaming decode time', '流式生成耗时'],
-                [actTpl(77, actBiHtml(37)), 'Prompt cache hit rate', '提示词缓存命中率'],
-                ['<span class="act-tl-dur">538ms</span>', 'Duration', '耗时'],
-            ] as const).map(([s, e, z]) => actTpl(69, s, tBiHtml(e, z))),
+                ['<span class="act-tl-gm-tag act-tl-gm-speed">64.2 tok/s</span>', 'Generation speed'],
+                [actTpl(75, actBiHtml(225)), 'Time to first token'],
+                [actTpl(76, actBiHtml(226)), 'Streaming decode time'],
+                [actTpl(77, actBiHtml(37)), 'Prompt cache hit rate'],
+                ['<span class="act-tl-dur">538ms</span>', 'Duration'],
+            ] as const).map(([s, e]) => actTpl(69, s, escapeHtml(e))),
         ].join('')}</template>
     </div>`;
 
@@ -4806,14 +4769,14 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
                 statusParts.push(actTpl(92, actBiHtml(353, e.gmRetries, e.gmRetries === 1 ? 'error' : 'errors')));
             }
             if (e.gmCredits && e.gmCredits > 0) {
-                statusParts.push(actTpl(93, e.gmCredits, tBiHtml(e.gmCredits === 1 ? 'credit' : 'credits', '积分')));
+                statusParts.push(actTpl(93, e.gmCredits, escapeHtml(e.gmCredits === 1 ? 'credit' : 'credits')));
             }
             if (e.detail) {
                 const toolMatch = e.detail.match(/\u2192\s*(\d+)\s*/);
                 if (toolMatch) {
                     const count = parseInt(toolMatch[1], 10);
                     if (count > 0) {
-                        statusParts.push(actTpl(94, ACT_SVG_WRENCH, count, tBiHtml(count === 1 ? 'tool' : 'tools', '工具')));
+                        statusParts.push(actTpl(94, ACT_SVG_WRENCH, count, escapeHtml(count === 1 ? 'tool' : 'tools')));
                     }
                 }
             }
@@ -4963,11 +4926,11 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
             chips.push(actTpl(101, stats.totalCredits.toFixed(1), actBiHtml(222)));
         }
         if (stats.toolNames > 0) {
-            chips.push(actTpl(102, ACT_SVG_WRENCH, stats.toolNames, tBiHtml(stats.toolNames === 1 ? 'tool' : 'tools', '工具')));
+            chips.push(actTpl(102, ACT_SVG_WRENCH, stats.toolNames, escapeHtml(stats.toolNames === 1 ? 'tool' : 'tools')));
         } else if (stats.toolCount > 0) {
             chips.push(actTpl(103, ACT_SVG_WRENCH, stats.toolCount));
         }
-        if (stats.reasoningCount > 0) { chips.push(actTpl(104, stats.reasoningCount, tBiHtml(stats.reasoningCount === 1 ? 'call' : 'calls', '调用'))); }
+        if (stats.reasoningCount > 0) { chips.push(actTpl(104, stats.reasoningCount, escapeHtml(stats.reasoningCount === 1 ? 'call' : 'calls'))); }
         if (stats.turnSpeed !== null) {
             chips.push(actTpl(105, esc(formatSpeed(stats.turnSpeed))));
         }
@@ -5246,7 +5209,7 @@ function buildErrorDetailsSection(s: GMSummary, currentCascadeId?: string): stri
     if (uniqueErrors.length > 0) {
         const catalogIcon = ICON.file;
         const rows = uniqueErrors.map((entry, i) => buildErrorRow(entry, i, 'd-ue')).join('');
-        uniqueErrorCatalog = actTpl(129, catalogIcon, actBiHtml(249), uniqueErrors.length, tBiHtml(uniqueErrors.length === 1 ? 'type' : 'types', '\u79cd'), rows);
+        uniqueErrorCatalog = actTpl(129, catalogIcon, actBiHtml(249), uniqueErrors.length, escapeHtml(uniqueErrors.length === 1 ? 'type' : 'types'), rows);
     }
 
     const recentEntries = s.recentErrorEntries || [];
@@ -5254,7 +5217,7 @@ function buildErrorDetailsSection(s: GMSummary, currentCascadeId?: string): stri
     if (recentEntries.length > 0) {
         const rows = recentEntries.map((entry, i) => buildErrorRow(entry, i, 'd-err')).join('');
         const logIcon = ICON.chart;
-        errorListHtml = actTpl(130, logIcon, actBiHtml(250), recentEntries.length, tBiHtml(recentEntries.length === 1 ? 'entry' : 'entries', '\u6761'), rows);
+        errorListHtml = actTpl(130, logIcon, actBiHtml(250), recentEntries.length, escapeHtml(recentEntries.length === 1 ? 'entry' : 'entries'), rows);
     } else if (recentErrors.length > 0) {
         const rows = recentErrors.slice(0, 20).map((msg, i) =>
             buildErrorRow({ code: 'unknown', message: msg }, i, 'd-err'),
@@ -5387,19 +5350,19 @@ function buildContextIntelViewer(s: GMSummary): string {
         ephemeral: ICON.bolt,
         system_preamble: ICON.windows,
     };
-    const ciCatalog = `checkpoint\tci-tone-warn\tCheckpoint\t检查点\tCheckpoint Summary\t检查点摘要\tCompressed summary snapshot of earlier turns created automatically when context approaches the checkpoint/compaction limit.\t当对话上下文接近检查点或自动压缩上限时，系统自动生成的历史摘要快照。
-context_injection\tci-tone-accent\tContext Injection\t上下文注入\tContext Injection\t上下文注入\tDynamic workspace or editor context automatically injected into the model prompt.\t由宿主自动注入模型提示词的动态工作区或编辑器状态上下文。
-user_info\tci-tone-good\tUser Information\t用户信息\tUser Information\t用户信息\tEnvironment block telling the model your OS, active workspace folders, and artifact directories.\t告知模型操作系统、当前工作区路径与产物目录的环境元信息块。
-user_rules\tci-tone-accent\tUser Rules\t用户规则\tUser Rules\t用户规则\tGlobal and workspace rules (e.g. AGENTS.md) prepended to the prompt.\t附加在提示词前部的全局或项目规则（如 AGENTS.md）。
-mcp_servers\tci-tone-cache\tMCP Servers\tMCP 服务\tMCP Servers\tMCP 服务\tConnected MCP servers and exposed tool/resource schemas.\t已接入的 MCP 服务器及工具/资源清单。
-workflows\tci-tone-thinking\tWorkflows\t工作流\tWorkflows\t工作流\tConfigured slash-command workflows or skills in context.\t注册到上下文中的工作流与技能说明。
-artifacts\tci-tone-thinking\tArtifacts\t产物\tArtifacts\t产物\tPersistent markdown plans, reports, or task checklists.\t关联到会话的持久化 Markdown 方案或报告产物。
-ephemeral\tci-tone-neutral\tEphemeral\t临时\tEphemeral Context\t临时上下文\tShort-lived turn-only reminders (open tabs, cursor state) discarded after the turn.\t仅对单轮生效的瞬时提示（打开文件、光标状态等），不会留存。
-system_preamble\tci-tone-neutral\tSystem Preamble\t系统前导\tSystem Preamble\t系统前导提示词\tBase system instructions, identity, and tool-usage guidelines.\t底层系统指令、身份设定与工具使用规范。`;
+    const ciCatalog = `checkpoint\tci-tone-warn\tCheckpoint\tCheckpoint Summary\tCompressed summary snapshot of earlier turns created automatically when context approaches the checkpoint/compaction limit.
+context_injection\tci-tone-accent\tContext Injection\tContext Injection\tDynamic workspace or editor context automatically injected into the model prompt.
+user_info\tci-tone-good\tUser Information\tUser Information\tEnvironment block telling the model your OS, active workspace folders, and artifact directories.
+user_rules\tci-tone-accent\tUser Rules\tUser Rules\tGlobal and workspace rules (e.g. AGENTS.md) prepended to the prompt.
+mcp_servers\tci-tone-cache\tMCP Servers\tMCP Servers\tConnected MCP servers and exposed tool/resource schemas.
+workflows\tci-tone-thinking\tWorkflows\tWorkflows\tConfigured slash-command workflows or skills in context.
+artifacts\tci-tone-thinking\tArtifacts\tArtifacts\tPersistent markdown plans, reports, or task checklists.
+ephemeral\tci-tone-neutral\tEphemeral\tEphemeral Context\tShort-lived turn-only reminders (open tabs, cursor state) discarded after the turn.
+system_preamble\tci-tone-neutral\tSystem Preamble\tSystem Preamble\tBase system instructions, identity, and tool-usage guidelines.`;
     const typeConfig: Record<string, { icon: string; tone: string; label: string; tipTitle: string; tipBody: string }> = {};
     for (const row of ciCatalog.split('\n')) {
-        const [k, tone, lEn, lZh, tEn, tZh, bEn, bZh] = row.split('\t');
-        typeConfig[k] = { icon: ciIcons[k], tone, label: tBiHtml(lEn, lZh), tipTitle: tBi(tEn, tZh), tipBody: tBi(bEn, bZh) };
+        const [k, tone, lEn, tEn, bEn] = row.split('\t');
+        typeConfig[k] = { icon: ciIcons[k], tone, label: escapeHtml(lEn), tipTitle: tEn, tipBody: bEn };
     }
 
     const contextCards = items.map((item, idx) => {
@@ -5454,8 +5417,8 @@ system_preamble\tci-tone-neutral\tSystem Preamble\t系统前导\tSystem Preamble
                 <summary class="cp-card-header">
                     <span class="ci-icon ci-tone-accent">${promptIcon}</span>
                     <span class="ci-title-label">${actBiHtml(258)}</span>
-                    <span class="cp-card-chip cp-card-chip-tok"><span>${ms.promptSectionTitles.length} ${tBiHtml(ms.promptSectionTitles.length === 1 ? 'section' : 'sections', '区段')}</span></span>
-                    ${ms.toolCount > 0 ? actTpl(142, ms.toolCount, tBiHtml(ms.toolCount === 1 ? 'tool' : 'tools', '工具')) : ''}
+                    <span class="cp-card-chip cp-card-chip-tok"><span>${ms.promptSectionTitles.length} ${escapeHtml(ms.promptSectionTitles.length === 1 ? 'section' : 'sections')}</span></span>
+                    ${ms.toolCount > 0 ? actTpl(142, ms.toolCount, escapeHtml(ms.toolCount === 1 ? 'tool' : 'tools')) : ''}
                 </summary>
                 <div class="cp-card-body is-structured">
                     <div class="ci-model-sub">${esc(modelName)}</div>
@@ -5610,15 +5573,15 @@ function getPlanClass(planName: string): string {
 }
 
 const CREDIT_LABEL_PAIRS: Record<string, readonly [string, string]> = {
-    GOOGLE_ONE_AI: ['Google AI credits', 'Google AI 积分'],
-    GOOGLE_AI: ['Google AI credits', 'Google AI 积分'],
-    GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio 积分'],
+    GOOGLE_ONE_AI: ['Google AI credits', 'Google AI credits'],
+    GOOGLE_AI: ['Google AI credits', 'Google AI credits'],
+    GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio credits'],
 };
 
 function formatCreditLabelHtml(creditType: string): string {
     const key = creditType.trim().toUpperCase().replace(/^CREDIT_TYPE_/, '');
     const mapped = Object.hasOwn(CREDIT_LABEL_PAIRS, key) ? CREDIT_LABEL_PAIRS[key] : undefined;
-    if (mapped) { return tBiHtml(mapped[0], mapped[1]); }
+    if (mapped) { return escapeHtml(mapped[0]); }
     return esc(formatCreditTypeLabel(creditType));
 }
 
@@ -5741,7 +5704,7 @@ function buildTodayLedgerPanel(
         ${totalCost > 0 ? actTpl(155, actBiHtml(181), totalCost < 0.01 ? totalCost.toFixed(4) : totalCost < 1 ? totalCost.toFixed(3) : totalCost.toFixed(2)) : ''}
     </div>` : '';
 
-    return actTpl(156, ledgerIcon, actBiHtml(285), activeBuckets.length, tBiHtml(activeBuckets.length === 1 ? 'account' : 'accounts', '\u4e2a\u8d26\u53f7'), summaryStats, accountCards, actBiHtml(286));
+    return actTpl(156, ledgerIcon, actBiHtml(285), activeBuckets.length, escapeHtml(activeBuckets.length === 1 ? 'account' : 'accounts'), summaryStats, accountCards, actBiHtml(286));
 }
 
 function buildLedgerSettledPanel(entries: LedgerSettledEntry[]): string {
@@ -5784,7 +5747,7 @@ function buildLedgerSettledPanel(entries: LedgerSettledEntry[]): string {
         <div class="pending-archive-header settled-header">
             ${settledIcon}
             <span ${settledTitleTip} tabindex="0">${actBiHtml(287)}</span>
-            <span class="pending-archive-count" ${settledCyclesTip} tabindex="0">${entries.length} ${tBiHtml(entries.length === 1 ? 'cycle' : 'cycles', '个周期')}</span>
+            <span class="pending-archive-count" ${settledCyclesTip} tabindex="0">${entries.length} ${escapeHtml(entries.length === 1 ? 'cycle' : 'cycles')}</span>
         </div>
         <div class="pending-archive-stats">
             <span class="pending-stat">${actBiHtml(34)} <b>${totalCalls}</b></span>

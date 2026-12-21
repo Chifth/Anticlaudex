@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { mountRequestsVirtualizer } from '../src/client/browser/requests-virtualizer';
 import { buildChatHistoryTabContent } from '../src/webview-chat-history-tab';
 import { buildOverviewActivity, summarizeOverviewActivity } from '../src/webview-overview-activity';
@@ -8,7 +8,6 @@ import { dayShift, defaultSessionFilters, selectSessions, type SessionsSource } 
 import { sessionsView } from '../src/webview-sessions-view';
 
 const language = getLanguage();
-afterEach(() => setLanguageInMemory(language));
 const now = new Date(2026, 11, 12, 14, 12).getTime();
 const first = dayShift(now, -6);
 const key = (n: number) => 's:' + n.toString(16).padStart(24, '0');
@@ -28,8 +27,7 @@ function project(requests: RequestLedgerRow[]) {
 }
 
 describe('Overview drill-down', () => {
-    it.each(['zh', 'en'] as const)('provides independent same-range controls and explicit row scope in %s', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as const)('provides independent same-range controls and explicit row scope in %s', lang => {
         const rows = [row(0, 0, first), row(1, 1, now)];
         const html = buildOverviewActivity(rows, now);
         const stats = html.split('class="ova-stats">')[1].split('class="ova-caption"')[0];
@@ -42,9 +40,9 @@ describe('Overview drill-down', () => {
             expect(body).not.toContain('<button');
         }
         expect(actions[3][2]).toContain('1/2');
-        expect(actions[3][2]).toContain(lang === 'zh' ? '1 次未计价' : '1 unpriced');
+        expect(actions[3][2]).toContain('1 unpriced');
         expect(stats).not.toContain(key(0));
-        expect(project(rows).html).toContain(lang === 'zh' ? '>全部请求 →</button>' : '>All requests →</button>');
+        expect(project(rows).html).toContain('>All requests →</button>');
     });
 
     it('matches the exact set of requests and sessions, even with a step-only session and a stale snapshot', () => {

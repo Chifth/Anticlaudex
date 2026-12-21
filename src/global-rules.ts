@@ -78,7 +78,7 @@ export function getGlobalRulesOpaqueHandle(pathOrMask: string): GlobalRulesOpaqu
 export const DEFAULT_GLOBAL_RULES_TEMPLATE = [
     '# Global Rules',
     '',
-    '<!-- Antigravity 全局规则（对所有工作区的所有会话生效）。 -->',
+    '<!-- Antigravity Global Rules (applies to all sessions across workspaces). -->',
     '<!-- Antigravity global rules — applied to every conversation in every workspace. -->',
     '',
 ].join('\n');

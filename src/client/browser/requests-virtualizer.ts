@@ -5,7 +5,7 @@
 // stores strictly opaque handles in lent filters, and purges/re-renders immediately on
 // `privacyMasked` transitions (`TOS-12` / `ISS-024`).
 
-import { getLanguage, isLanguage, setLanguageInMemory, tBi } from '../../i18n-core';
+import { getLanguage } from '../../i18n-core';
 import type { CurrencyInput as CurrencyInputLike } from '../../core/currency';
 import {
     buildRequestPanels,
@@ -160,8 +160,6 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     const canExport = () => !disposed && !reviewScope && !historyState && filtered.length > 0;
 
     function syncLanguage(): void {
-        const lang = doc?.body?.dataset.viewLang || doc?.body?.dataset.lang || page.dataset?.reqLang;
-        if (isLanguage(lang) && getLanguage() !== lang) { setLanguageInMemory(lang); }
     }
 
     const view = (): RequestsTabRenderOptions => ({
@@ -264,7 +262,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             dates.hidden = filter.timeRange !== 'custom';
             const error = $('#reqDateError');
             const invalid = !!(filter.customFrom && filter.customTo && filter.customFrom > filter.customTo);
-            if (error) { error.textContent = invalid ? tBi('Check the date order', '结束日期不能早于开始日期') : ''; }
+            if (error) { error.textContent = invalid ? 'Check the date order' : ''; }
             $('#reqCustomTo')?.setAttribute('aria-invalid', String(invalid));
         }
         const clear = $('#reqResetFiltersBtn');
@@ -273,7 +271,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         if (dir) {
             const asc = filter.sortDir === 'asc';
             dir.textContent = asc ? '↑' : '↓';
-            dir.setAttribute('aria-label', asc ? tBi('Descending', '改为降序') : tBi('Ascending', '改为升序'));
+            dir.setAttribute('aria-label', asc ? 'Descending' : 'Ascending');
         }
         root.querySelectorAll<HTMLElement>('[data-req-s]').forEach(b => {
             b.hidden = b.dataset.reqS === 'stack' && !['tokens', 'cost', 'requests'].includes(metric);
@@ -287,9 +285,8 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             const confirm = doc.createElement('button');
             confirm.type = 'button';
             confirm.id = 'reqConfirmScope';
-            confirm.textContent = tBi('Use current scope', '确认当前范围');
-            notice.replaceChildren(tBi('Scope changed. Choose filters or confirm before export. ',
-                '查看范围已变更，请重新筛选或确认后再导出。'), confirm);
+            confirm.textContent = 'Use current scope';
+            notice.replaceChildren('Scope changed. Choose filters or confirm before export. ', confirm);
         }
         const confirm = $<HTMLButtonElement>('#reqConfirmScope');
         if (confirm) { confirm.disabled = !!historyState || !filtered.length; }
@@ -371,7 +368,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         const row = (polling ? allRows : filtered).find(r => r.id === id);
         if (!row) { return; }
         if (!onOpenWaterfallDrawer) {
-            feedback(tBi('Details unavailable', '当前无法打开详情'));
+            feedback('Details unavailable');
             return;
         }
         const content = buildRequestWaterfallDrawerHtml(row, view());
@@ -437,7 +434,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             } else if (text !== exportFullCsv().csv) { return; }
             const host = row ? doc?.getElementById('reqDrawerFeedback') : $('#reqFeedback');
             if (!host) { return; }
-            const message = tBi('Clipboard blocked. Select and copy below.', '剪贴板不可用，请手动复制下方内容。');
+            const message = 'Clipboard blocked. Select and copy below.';
             const field = doc.createElement('textarea');
             field.readOnly = true;
             field.spellcheck = false;
@@ -446,15 +443,15 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             field.value = text;
             const dismiss = doc.createElement('button');
             dismiss.type = 'button';
-            dismiss.textContent = tBi('Close', '关闭');
+            dismiss.textContent = 'Close';
             dismiss.addEventListener('click', () => { host.replaceChildren(); }, { once: true });
             host.replaceChildren(message, dismiss, field);
             field.focus();
             field.select();
             return;
         }
-        feedback(ok === undefined ? tBi('Copy requested', '已请求复制')
-            : row ? tBi('Copied', '已复制') : tBi(`Copied ${count} rows (USD)`, `已复制 ${count} 条（美元）`), !!row);
+        feedback(ok === undefined ? 'Copy requested'
+            : row ? 'Copied' : `Copied ${count} rows (USD)`, !!row);
     }
 
     function download(): void {
@@ -467,9 +464,8 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             a.href = url;
             a.download = 'requests.csv';
             try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-            feedback(tBi(`Export requested · ${rowCount} rows (USD). If blocked, use Copy CSV.`,
-                `已请求导出 ${rowCount} 条（美元）。若未下载，请用「复制 CSV」。`));
-        } catch { feedback(tBi('Export unavailable. Copy CSV instead.', '无法导出，请使用「复制 CSV」。')); }
+            feedback(`Export requested · ${rowCount} rows (USD). If blocked, use Copy CSV.`);
+        } catch { feedback('Export unavailable. Copy CSV instead.'); }
     }
 
     function onDrawerClick(event: MouseEvent): void {
@@ -681,7 +677,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         render(true);
         const manual = $<HTMLTextAreaElement>('#reqFeedback textarea');
         if (manual && manual.value !== exportFullCsv().csv) {
-            feedback(tBi('Requests changed. Copy again for the current selection.', '请求已更新，请重新复制。'));
+            feedback('Requests changed. Copy again for the current selection.');
         }
         if (activeId && drawer?.dataset.drawerKind === 'request' && !drawer.hidden) {
             if (filtered.some(r => r.id === activeId && r.sessionHandle === activeSession)) { openRow(activeId); }
@@ -782,7 +778,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
             render(true);
             if (activeId && drawer?.dataset.drawerKind === 'request') { openRow(activeId); }
         });
-        observer.observe(doc.body, { attributes: true, attributeFilter: ['data-view-lang', 'data-copy-register', 'data-a11y-pattern', 'data-hide-hover-tips'] });
+        observer.observe(doc.body, { attributes: true, attributeFilter: ['data-copy-register', 'data-a11y-pattern', 'data-hide-hover-tips'] });
         cleanups.push(() => observer.disconnect());
     }
 

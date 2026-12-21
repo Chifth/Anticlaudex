@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { t, tBi, tHtml, getLanguage } from './i18n-core';
+import { t, tHtml, getLanguage, escapeHtml } from './i18n-core';
 import { ContextUsage, TrajectorySummary, getModelDisplayName, normalizeUri } from './tracker';
 import { localizePickerEffortLabel, normalizeModelDisplayName, resolveModelId } from './models';
 import {
@@ -15,7 +15,6 @@ import {
     richTipAttrs,
     sanitizeDurationMs,
     skeletonCard,
-    tBiHtml,
     toSafeTipKey,
 } from './webview-helpers';
 import type { DisplayIdentity } from './core/display-identity';
@@ -23,6 +22,9 @@ import type { RequestLedgerRow } from './webview-requests-tab';
 import { dayShift, defaultSessionFilters, projectSessionCall, selectSessions, stableSession, validSessionTime,
     type SessionItem, type SessionsSource } from './webview-sessions-data';
 import { sessionsView } from './webview-sessions-view';
+import { buildPlansOrchestratorSection } from './webview-plans-section';
+import type { CliDetectionResult } from './providers/plan-cli-runner';
+import type { ProviderQuotaRecommendation, RoadmapSnapshot } from './providers/plan-orchestrator';
 import { TOOL_CATEGORY_PATTERN_IDS, renderPatternSwatchSvgHtml } from './core/svg-print-patterns';
 import { heatmapTexture } from './webview-calendar-tab';
 import type { GMSummary, GMConversationData } from './gm-tracker';
@@ -31,81 +33,81 @@ import { formatCurrencyAmount, resolveCurrencyConfig, type CurrencyInput } from 
 import type { SwarmMemberNode, SwarmTopologySnapshot } from './core/swarm-registry';
 import { renderSwarmRecordedCost, renderSwarmMemberItemHtml, type SwarmMemberLiveRow, type SwarmOverviewDisplayData } from './webview-overview-tab';
 
-const SES_BI_CATALOG = `Unscoped	未分组
-No workspace path	无工作区路径
-Conversation	对话
-Running	运行中
-Finished	已完成
-Idle	空闲
-Cancelled	已取消
-Failed	失败
-Pending	等待中
-Unknown	未知
-Local service status	本地服务状态
-Unknown Status	未知状态
-Unrecognized run state.	暂未上报明确状态。
-Current Workspace	当前工作区
-Filter to sessions recorded in the workspace folder currently open in Antigravity.	筛选出属于当前在 Antigravity 中打开的工作区目录的会话。
-Disabled because no sessions in the catalog match the currently open workspace.	暂无匹配当前打开工作区的历史会话，因此此快捷筛选已禁用。
-Current Repo	当前仓库
-Filter to sessions belonging to the active Git repository.	筛选出属于当前活跃 Git 仓库的全部会话。
-Disabled because no active Git repository or matching repo sessions were detected.	未检测到当前活跃 Git 仓库或对应仓库会话，因此此快捷筛选已禁用。
-Backup Ready	可备份
-Filter to sessions that have local files on disk ready to inspect or back up.	筛选出在本地磁盘上存有可查看或备份文件的会话。
-Disabled because no sessions currently have local Session Records, .pb archives, or recordings on disk.	本地磁盘暂未发现任何会话记录目录、对话存档 (.pb) 或录屏文件，因此已禁用。
-Criteria: has Session Records folder, Archive (.pb), or browser recording locally	判定口径：本地存在会话记录目录、对话存档 (.pb) 或浏览器录屏之一
-Show only sessions that have local Session Records, Archive (.pb), or browser recordings on disk.	仅显示本地磁盘上存在会话记录、对话存档 (.pb) 或录屏文件的会话。
-Matches ~/.gemini/antigravity/{brain,conversations,browser_recordings}	匹配 ~/.gemini/antigravity 下的本地会话产物
-Search sessions	搜索会话
-Search title, folder, repo, model...	搜索标题、文件夹、仓库、模型...
-Session catalog filters	会话目录筛选
-All	全部
-Workspace	工作区
-Repo	仓库
-Session Timestamps	会话时间戳
-Latest model recorded for this session.	该会话最近记录的执行模型。
-Session Records	会话记录
-Local folder holding markdown artifacts, plans, and scratch files created during this conversation.	保存本次对话生成的计划文档、产物与临时分析文件的本地目录。
-Browser Recording	浏览器录屏
-Screen recordings captured when a browser subagent navigated pages during this session.	浏览器子智能体在本次会话中执行网页操作时保存的录屏文件。
-Rec	录屏
-Archive (.pb)	对话存档 (.pb)
-Serialized binary conversation archive (.pb) storing the full turn-by-turn message history locally.	以序列化格式保存在本地的完整对话历史存档文件（.pb）。
-Open Workspace	打开工作区
-Open this session’s recorded project folder in your workspace.	打开此会话关联的项目工作区目录。
-Disabled because this conversation has no local workspace path recorded.	此对话未记录本地工作区路径（例如全局/未分组对话），因此无法打开工作区。
-Unavailable for unscoped sessions	未关联工作区的会话不可用
-Reveal this conversation’s local Session Records folder (artifacts, plans, and scratch files).	在文件管理器中打开此对话的本地会话记录目录（含产物、计划与临时文件）。
-Reveal the serialized conversation archive (.pb) file on disk for inspection or backup.	在文件管理器中定位该会话的本地对话存档（.pb）文件以便查看或备份。
-Disabled because no local .pb conversation archive file was found for this session.	本地未找到此会话对应的 .pb 对话存档文件，因此无法打开。
-Expected under ~/.gemini/antigravity/conversations/	默认路径：~/.gemini/antigravity/conversations/
-Unscoped conversation session	未绑定工作区的对话会话
-Current Session	当前会话
-This is the active conversation currently being monitored.	当前正在监控的活跃对话。
-Current	当前
-This session belongs to the workspace folder currently open in Antigravity.	此会话属于当前在 Antigravity 中打开的工作区目录。
-Matches the workspace folder currently open in Antigravity.	与当前在 Antigravity 中打开的工作区目录一致。
-Sessions in Group	该分组会话数
-Active Running Sessions	正在运行的会话
-Count of sessions with status = Running	统计口径：状态为「运行中」的会话数量
-run	运行
-Orphan	缺少父成员
-Cycle	循环引用
-Conflict	记录冲突
-Stale	清单已过期
-active	活跃
-Waiting for conversation history... the session catalog will appear after the first local service sync.	正在等待对话历史... 首次与本地服务同步后会自动显示会话目录。
-{0} matching sessions	匹配 {0} 个会话
-Created: {0} · Last active: {1}	创建：{0} · 最近活跃：{1}
-Responded by {0}	实际响应模型：{0}
-{0} steps	{0} 步
-Workspace: {0}	工作区：{0}
-Contains {0} {1} recorded under this workspace.	此工作区下共记录了 {0} 个历史对话。
-{0} {1} actively executing in this workspace group right now.	此工作区分组中当前有 {0} 个对话正在活跃执行。`;
+const SES_BI_CATALOG = `Unscoped
+No workspace path
+Conversation
+Running
+Finished
+Idle
+Cancelled
+Failed
+Pending
+Unknown
+Local service status
+Unknown Status
+Unrecognized run state.
+Current Workspace
+Filter to sessions recorded in the workspace folder currently open in Antigravity.
+Disabled because no sessions in the catalog match the currently open workspace.
+Current Repo
+Filter to sessions belonging to the active Git repository.
+Disabled because no active Git repository or matching repo sessions were detected.
+Backup Ready
+Filter to sessions that have local files on disk ready to inspect or back up.
+Disabled because no sessions currently have local Session Records, .pb archives, or recordings on disk.
+Criteria: has Session Records folder, Archive (.pb), or browser recording locally
+Show only sessions that have local Session Records, Archive (.pb), or browser recordings on disk.
+Matches ~/.gemini/antigravity/{brain,conversations,browser_recordings}
+Search sessions
+Search title, folder, repo, model...
+Session catalog filters
+All
+Workspace
+Repo
+Session Timestamps
+Latest model recorded for this session.
+Session Records
+Local folder holding markdown artifacts, plans, and scratch files created during this conversation.
+Browser Recording
+Screen recordings captured when a browser subagent navigated pages during this session.
+Rec
+Archive (.pb)
+Serialized binary conversation archive (.pb) storing the full turn-by-turn message history locally.
+Open Workspace
+Open this session’s recorded project folder in your workspace.
+Disabled because this conversation has no local workspace path recorded.
+Unavailable for unscoped sessions
+Reveal this conversation’s local Session Records folder (artifacts, plans, and scratch files).
+Reveal the serialized conversation archive (.pb) file on disk for inspection or backup.
+Disabled because no local .pb conversation archive file was found for this session.
+Expected under ~/.gemini/antigravity/conversations/
+Unscoped conversation session
+Current Session
+This is the active conversation currently being monitored.
+Current
+This session belongs to the workspace folder currently open in Antigravity.
+Matches the workspace folder currently open in Antigravity.
+Sessions in Group
+Active Running Sessions
+Count of sessions with status = Running
+run
+Orphan
+Cycle
+Conflict
+Stale
+active
+Waiting for conversation history... the session catalog will appear after the first local service sync.
+{0} matching sessions
+Created: {0} · Last active: {1}
+Responded by {0}
+{0} steps
+Workspace: {0}
+Contains {0} {1} recorded under this workspace.
+{0} {1} actively executing in this workspace group right now.`;
 const SES_BI_ROWS = SES_BI_CATALOG.split("\n").map(line => line.split("\t"));
 const fmt_sesBi = (s: string, a: Array<string | number | undefined>): string => a.length ? s.replace(/\{(\d+)\}/g, (_, i) => String(a[Number(i)] ?? '')) : s;
-const sesBi = (idx: number, ...a: Array<string | number | undefined>): string => tBi(fmt_sesBi(SES_BI_ROWS[idx][0], a), fmt_sesBi(SES_BI_ROWS[idx][1], a));
-const sesBiHtml = (idx: number, ...a: Array<string | number | undefined>): string => tBiHtml(fmt_sesBi(SES_BI_ROWS[idx][0], a), fmt_sesBi(SES_BI_ROWS[idx][1], a));
+const sesBi = (idx: number, ...a: Array<string | number | undefined>): string => fmt_sesBi(SES_BI_ROWS[idx][0], a);
+const sesBiHtml = (idx: number, ...a: Array<string | number | undefined>): string => escapeHtml(fmt_sesBi(SES_BI_ROWS[idx][0], a));
 
 export interface SessionCallEntry {
     callId?: string;
@@ -124,7 +126,6 @@ export interface SessionCallEntry {
 export interface SessionTurnToolItem {
     name?: string;
     en?: string;
-    zh?: string;
     category?: string;
     ms?: number | null;
     durationMs?: number | null;
@@ -134,7 +135,6 @@ export interface SessionTurnNode {
     step?: number;
     branch?: string;
     askEn?: string;
-    askZh?: string;
     summary?: string;
     ctxK: number;
     deltaK?: number;
@@ -153,7 +153,6 @@ export interface SessionTurnNode {
 export interface SessionTreeNode {
     id: string;
     title: string;
-    titleZh?: string;
     workspace?: string;
     workspacePath?: string;
     parentId?: string | null;
@@ -266,9 +265,7 @@ export type SessionToolCategoryId =
 export interface SessionToolMixCategoryStat {
     id: SessionToolCategoryId;
     labelEn: string;
-    labelZh: string;
     techLabelEn: string;
-    techLabelZh: string;
     color: string;
     patternId: string;
     calls: number;
@@ -322,6 +319,14 @@ export interface SessionsBentoRenderOptions {
     loadedSkills?: readonly SessionLoadedSkillStat[];
     weeklyToolVolume?: readonly number[];
     weeklyToolMedianMs?: readonly number[];
+    roadmapPlans?: RoadmapSnapshot | null;
+    planRecommendations?: {
+        planner?: readonly ProviderQuotaRecommendation[];
+        implementer?: readonly ProviderQuotaRecommendation[];
+        reviewer?: readonly ProviderQuotaRecommendation[];
+    };
+    planCliStatuses?: readonly CliDetectionResult[] | null;
+    planCliRunnerEnabled?: boolean;
 }
 
 export interface ChatHistoryRenderOptions {
@@ -351,6 +356,14 @@ export interface ChatHistoryRenderOptions {
     loadedSkills?: readonly SessionLoadedSkillStat[];
     weeklyToolVolume?: readonly number[];
     weeklyToolMedianMs?: readonly number[];
+    roadmapPlans?: RoadmapSnapshot | null;
+    planRecommendations?: {
+        planner?: readonly ProviderQuotaRecommendation[];
+        implementer?: readonly ProviderQuotaRecommendation[];
+        reviewer?: readonly ProviderQuotaRecommendation[];
+    };
+    planCliStatuses?: readonly CliDetectionResult[] | null;
+    planCliRunnerEnabled?: boolean;
 }
 
 export const MAX_SESSION_TREE_DEPTH = 16;
@@ -624,9 +637,9 @@ function buildEntries(
         const fallback = workspaceIds.get(workspace) ?? '';
         const workspaceKey = display?.workspaceHandle || fallback;
         const title = display?.sessionLabel || (!projected && trajectory.summary)
-            || tBi('Session', '会话') + ' #' + (idx + 1);
+            || 'Session' + ' #' + (idx + 1);
         const label = display?.workspaceLabel || (!projected && (path.basename(localPath) || trajectory.repositoryName))
-            || (fallback ? tBi('Project', '项目') + ' #' + fallback.slice(6) : sesBi(0));
+            || (fallback ? 'Project' + ' #' + fallback.slice(6) : sesBi(0));
         return {
             cascadeId: trajectory.cascadeId,
             title,
@@ -682,15 +695,15 @@ function renderStatusBadgeLabel(status: string): string {
 }
 
 const STATUS_TIP_TABLE: Record<string, [string, string, string, string, string?, string?]> = {
-    RUNNING: ['Running', '运行中', 'Actively generating or running tools.', '当前正在生成回复或执行工具。'],
-    FINISHED: ['Finished', '已完成', 'Conversation run ended.', '本次对话流程已结束。', 'Contrast with Idle', '区别于「空闲」'],
-    IDLE: ['Idle', '空闲', 'Session is open and ready for your next message.', '会话保持打开，正等待你的下一条消息。', 'Contrast with Finished', '区别于「已完成」'],
-    CANCELLED: ['Cancelled', '已取消', 'Latest run stopped before finishing.', '最近执行在完成前已取消。'],
-    CANCELED: ['Cancelled', '已取消', 'Latest run stopped before finishing.', '最近执行在完成前已取消。'],
-    FAILED: ['Failed', '失败', 'Latest run exited with an error.', '最近执行因异常终止。'],
-    ERROR: ['Failed', '失败', 'Latest run exited with an error.', '最近执行因异常终止。'],
-    PENDING: ['Pending', '等待中', 'Queued to start execution.', '正在排队等待执行。'],
-    QUEUED: ['Pending', '等待中', 'Queued to start execution.', '正在排队等待执行。'],
+    RUNNING: ['Running', 'Running', 'Actively generating or running tools.', 'Actively generating or running tools.'],
+    FINISHED: ['Finished', 'Finished', 'Conversation run ended.', 'Conversation run ended.', 'Contrast with Idle', 'Contrast with Idle'],
+    IDLE: ['Idle', 'Idle', 'Session is open and ready for your next message.', 'Session is open and ready for your next message.', 'Contrast with Finished', 'Contrast with Finished'],
+    CANCELLED: ['Cancelled', 'Cancelled', 'Latest run stopped before finishing.', 'Latest run stopped before finishing.'],
+    CANCELED: ['Cancelled', 'Cancelled', 'Latest run stopped before finishing.', 'Latest run stopped before finishing.'],
+    FAILED: ['Failed', 'Failed', 'Latest run exited with an error.', 'Latest run exited with an error.'],
+    ERROR: ['Failed', 'Failed', 'Latest run exited with an error.', 'Latest run exited with an error.'],
+    PENDING: ['Pending', 'Pending', 'Queued to start execution.', 'Queued to start execution.'],
+    QUEUED: ['Pending', 'Pending', 'Queued to start execution.', 'Queued to start execution.'],
 };
 
 function getStatusBadgeTip(status: string): { title: string; body: string; meta: string } {
@@ -698,9 +711,9 @@ function getStatusBadgeTip(status: string): { title: string; body: string; meta:
     const row = STATUS_TIP_TABLE[key];
     if (row) {
         return {
-            title: tBi(row[0], row[1]),
-            body: tBi(row[2], row[3]),
-            meta: row[4] ? tBi(row[4], row[5]!) : sesBi(10),
+            title: row[0],
+            body: row[2],
+            meta: row[4] ? row[4] : sesBi(10),
         };
     }
     return {
@@ -910,7 +923,7 @@ function renderManagement(entry: HistoryEntry, rowIdx: number, trigger: string):
     const runTip = entry.status === 'RUNNING' ? richTipAttrs(
         'ses-grp-run-' + rowIdx, sesBi(55), sesBi(56),
     ) : '';
-    return `<details class="sx-manage"><summary id="sx-manage-${trigger}" aria-label="${esc(tBi('Manage', '管理') + ' · ' + entry.title)}">${esc(tBi('Manage', '管理'))}</summary>
+    return `<details class="sx-manage"><summary id="sx-manage-${trigger}" aria-label="${esc('Manage' + ' · ' + entry.title)}">${esc('Manage')}</summary>
         <div class="sx-files">
             <div class="ses-row-head" ${runTip}>
                 <h3 class="ses-row-title" ${titleTip}>${entry.titleHtml}</h3>
@@ -1014,7 +1027,7 @@ function renderSwarmHierarchyTree(trajectories: readonly TrajectorySummary[], op
         const isCurrentGroup = g.rows.some(m => m.cascadeId === options?.activeCascadeId || m.cascadeId === options?.inspectedMemberId);
         const cost = overview?.rootId === g.rootId ? renderSwarmRecordedCost(overview, options?.displayCurrency) : '';
         const costLine = cost ? `<span class="swarm-group-cost">${cost}</span>` : '';
-        return `<details class="collapsible ses-swarm-group" id="sessions-swarm-group-${esc(g.rootId)}"${isCurrentGroup || groups.length === 1 ? ' open' : ''}><summary><div class="ses-group-head"><div class="ses-group-labels"><span class="ses-group-title swarm-member-name">${esc(options?.displayIdentities?.get(g.rootId)?.sessionLabel ?? (options?.displayIdentities ? tBi('Collaboration', '协作') : g.title))}</span>${costLine}</div><div class="ses-group-chips"><span class="ses-group-chip">${g.rows.length}</span>${g.activeCount > 0 ? `<span class="ses-group-chip is-run">${g.activeCount} ${sesBiHtml(62)}</span>` : ''}</div></div></summary><ul class="swarm-tree-list">${g.rows.map(r => renderSwarmMemberItemHtml(r, { ...itemOpts, groupId: g.rootId })).join('')}</ul></details>`;
+        return `<details class="collapsible ses-swarm-group" id="sessions-swarm-group-${esc(g.rootId)}"${isCurrentGroup || groups.length === 1 ? ' open' : ''}><summary><div class="ses-group-head"><div class="ses-group-labels"><span class="ses-group-title swarm-member-name">${esc(options?.displayIdentities?.get(g.rootId)?.sessionLabel ?? (options?.displayIdentities ? 'Collaboration' : g.title))}</span>${costLine}</div><div class="ses-group-chips"><span class="ses-group-chip">${g.rows.length}</span>${g.activeCount > 0 ? `<span class="ses-group-chip is-run">${g.activeCount} ${sesBiHtml(62)}</span>` : ''}</div></div></summary><ul class="swarm-tree-list">${g.rows.map(r => renderSwarmMemberItemHtml(r, { ...itemOpts, groupId: g.rootId })).join('')}</ul></details>`;
     }).join('');
     const partialHtml = (overview?.partialCoverage || (overview && (overview.totalMemberCount ?? overview.members.length) >= 20))
         ? `<p class="swarm-partial-note" data-swarm-partial-coverage="true">${tHtml('swarm.partialCoverage')}</p>`
@@ -1381,12 +1394,12 @@ export function buildSessionStaircaseSparklineSvg(
         const r = (p.isComp || p.isRew || i === pts.length - 1) ? 3.3 : 2.2;
         const markerKind = p.isComp ? 'compaction' : p.isRew ? 'rewind' : 'turn';
         const markerPrefix = p.isComp ? '↓ ' : p.isRew ? '↺ ' : '';
-        const aria = `${safeTitle} ${markerPrefix}${tBi(`Turn ${p.turnIdx + 1} (${p.v.toFixed(1)}K)`, `第 ${p.turnIdx + 1} 轮 (${p.v.toFixed(1)}K)`)}`;
-        const tip = `${markerPrefix}${tBi(`Jump to Turn ${p.turnIdx + 1}`, `点击直达第 ${p.turnIdx + 1} 轮`)} (${p.v.toFixed(1)}K)`;
+        const aria = `${safeTitle} ${markerPrefix}${`Turn ${p.turnIdx + 1} (${p.v.toFixed(1)}K)`}`;
+        const tip = `${markerPrefix}${`Jump to Turn ${p.turnIdx + 1}`} (${p.v.toFixed(1)}K)`;
         return `<circle data-spark-key="${esc(optKey)}" data-spark-turn="${p.turnIdx}" data-spark-marker="${markerKind}" tabindex="0" role="button" aria-label="${esc(aria)}" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r}" fill="${fill}" stroke="var(--ed-surface)" stroke-width="1" class="cursor-pointer"><title>${esc(tip)}</title></circle>`;
     }).join('');
 
-    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="shrink-0" data-staircase-sparkline="true" data-turn-count="${n}" role="group" aria-label="${esc(tBi('Turn staircase sparkline (1:1 exact turn nodes)', '对话阶梯增长曲线（节点与轮次 1:1 严格对应）'))}"><path d="${d}" fill="none" stroke="var(--ed-bar)" stroke-width="1.5"></path>${hitNodes}</svg>`;
+    return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="shrink-0" data-staircase-sparkline="true" data-turn-count="${n}" role="group" aria-label="${esc('Turn staircase sparkline (1:1 exact turn nodes)')}"><path d="${d}" fill="none" stroke="var(--ed-bar)" stroke-width="1.5"></path>${hitNodes}</svg>`;
 }
 
 /**
@@ -1404,7 +1417,7 @@ export function buildTurnTrajectoryDrawerHtml(
 ): string {
     const turns = session.turns;
     if (!turns?.length) {
-        return `<p class="empty-msg">${esc(tBi('No recorded turns', '暂无逐轮记录'))}</p>`;
+        return `<p class="empty-msg">${esc('No recorded turns')}</p>`;
     }
     const idx = Math.max(0, Math.min(turns.length - 1, Math.floor(Number(turnIndex) || 0)));
     const cur = turns[idx];
@@ -1414,19 +1427,19 @@ export function buildTurnTrajectoryDrawerHtml(
 
     const safeTitle = mask ? redactPrivacyString(session.title, true, 'Session [Redacted]') : session.title;
     const safeId = mask ? 'sess-****' : session.id;
-    const rawAsk = tBi(cur.askEn || cur.summary || '—', cur.askZh || cur.summary || '—');
+    const rawAsk = cur.askEn || cur.summary || '—';
     const askText = mask ? redactPrivacyString(rawAsk, true, '[Turn summary redacted]') : rawAsk;
     const deltaVal = typeof cur.deltaK === 'number' && Number.isFinite(cur.deltaK) ? cur.deltaK : null;
     const deltaStr = deltaVal === null ? '—' : `${deltaVal >= 0 ? '+' : ''}${deltaVal.toFixed(1)}K`;
     const turnCostDisp = cur.unpriced && (cur.costUsd === null || cur.costUsd === undefined)
-        ? tBi('Unpriced', '未定价')
+        ? 'Unpriced'
         : (typeof cur.costUsd === 'number' && Number.isFinite(cur.costUsd))
             ? `${formatCurrencyAmount(cur.costUsd, currencyCfg, { mode: 'call' })}${cur.unpriced ? '+' : ''}`
             : '—';
     const stepNum = typeof cur.step === 'number' && Number.isFinite(cur.step) ? cur.step : '—';
     const stepHeading = isTech
         ? `Turn ${idx + 1}/${turns.length} · step_index=${stepNum}`
-        : tBi(`Turn ${idx + 1} / ${turns.length} · Step ${stepNum}`, `第 ${idx + 1} / ${turns.length} 轮 · 步骤 ${stepNum}`);
+        : `Turn ${idx + 1} / ${turns.length} · Step ${stepNum}`;
 
     const rollup = options.rollupMetrics;
     const selfCalls = Array.isArray(session.calls) ? session.calls.length : (Number(session.calls) || turns.length);
@@ -1438,14 +1451,14 @@ export function buildTurnTrajectoryDrawerHtml(
         : '';
     const rollupCompareHtml = rollup && rollup.descendants.length > 0
         ? `<div class="card-2 p-2.5 text-xs tnum flex flex-wrap items-center justify-between gap-2" data-turn-self-vs-rollup="true">
-            <span><strong>${esc(tBi('Self:', '仅自身：'))}</strong> ${selfCalls} ${esc(tBi('calls', '次'))} · ${esc(selfCostDisp)}</span>
-            <span><strong>${esc(tBi(`Roll-up (+${rollup.descendants.length} helpers):`, `含子助手 (+${rollup.descendants.length})：`))}${rollup.isPartialRollup ? ' ~' : ''}</strong> ${rollup.calls} ${esc(tBi('calls', '次'))} · ${esc(rollupCostFmt)}</span>
+            <span><strong>${esc('Self:')}</strong> ${selfCalls} ${esc('calls')} · ${esc(selfCostDisp)}</span>
+            <span><strong>${esc(`Roll-up (+${rollup.descendants.length} helpers):`)}${rollup.isPartialRollup ? ' ~' : ''}</strong> ${rollup.calls} ${esc('calls')} · ${esc(rollupCostFmt)}</span>
         </div>`
         : '';
 
     const turnTools: readonly SessionTurnToolItem[] = cur.tools ?? [];
     const toolsHtml = turnTools.map((tl: SessionTurnToolItem, ti: number) => {
-        const rawToolName = tBi(tl.en || tl.name || `Tool #${ti + 1}`, tl.zh || tl.name || tl.en || `工具 #${ti + 1}`);
+        const rawToolName = tl.en || tl.name || `Tool #${ti + 1}`;
         const safeToolName = mask ? '[Redacted]' : rawToolName;
         const msVal = typeof tl.ms === 'number' && Number.isFinite(tl.ms)
             ? Math.round(tl.ms)
@@ -1455,7 +1468,7 @@ export function buildTurnTrajectoryDrawerHtml(
     }).join('');
 
     const railHtml = turns.map((tn, i) => {
-        const rawNodeAsk = tBi(tn.askEn || tn.summary || `Turn ${i + 1}`, tn.askZh || tn.summary || `第 ${i + 1} 轮`);
+        const rawNodeAsk = tn.askEn || tn.summary || `Turn ${i + 1}`;
         const safeNodeAsk = mask ? `[Turn ${i + 1}]` : rawNodeAsk;
         const dVal = typeof tn.deltaK === 'number' && Number.isFinite(tn.deltaK) ? tn.deltaK : null;
         const dStr = dVal === null ? '—' : `${dVal >= 0 ? '+' : ''}${dVal.toFixed(1)}K`;
@@ -1469,35 +1482,35 @@ export function buildTurnTrajectoryDrawerHtml(
     return `<section class="turn-trajectory-drawer space-y-3" data-turn-drawer="true" data-session-id="${esc(safeId)}" data-turn-index="${idx}">
         <header class="space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-soft);color:var(--ed-ink);">${esc(tBi('Turn-by-Turn Trajectory', '对话逐轮回看'))}</span>
-                <span class="text-xs px-1.5 py-0.5 rounded tnum" style="background:var(--ed-surface);border:1px solid var(--ed-border);">${esc(tBi(`Turn ${idx + 1} / ${turns.length}`, `第 ${idx + 1} / ${turns.length} 轮`))}</span>
+                <span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-soft);color:var(--ed-ink);">${esc('Turn-by-Turn Trajectory')}</span>
+                <span class="text-xs px-1.5 py-0.5 rounded tnum" style="background:var(--ed-surface);border:1px solid var(--ed-border);">${esc(`Turn ${idx + 1} / ${turns.length}`)}</span>
             </div>
             <h3 class="text-sm font-semibold">${esc(`${safeTitle} (${safeId})`)}</h3>
         </header>
         ${rollupCompareHtml}
         <div class="flex items-center justify-between gap-2 card-2 p-2.5 text-xs tnum">
-            <button type="button" id="turnPrevBtn" class="btn-outline"${idx === 0 ? ' disabled style="opacity:.45"' : ''}>← ${esc(tBi('Prev', '上一轮'))}</button>
+            <button type="button" id="turnPrevBtn" class="btn-outline"${idx === 0 ? ' disabled style="opacity:.45"' : ''}>← ${esc('Prev')}</button>
             <span class="font-semibold">${esc(stepHeading)}</span>
-            <button type="button" id="turnNextBtn" class="btn-outline"${idx === turns.length - 1 ? ' disabled style="opacity:.45"' : ''}>${esc(tBi('Next', '下一轮'))} →</button>
+            <button type="button" id="turnNextBtn" class="btn-outline"${idx === turns.length - 1 ? ' disabled style="opacity:.45"' : ''}>${esc('Next')} →</button>
         </div>
         <div class="card-2 p-3.5 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-xs font-semibold">${esc(tBi('Turn Goal & Tool Durations', '本轮任务与工具耗时明细'))}</span>
+                <span class="text-xs font-semibold">${esc('Turn Goal & Tool Durations')}</span>
                 ${cur.rewound
-                    ? `<span class="text-xs px-2 py-0.5 rounded font-medium" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">↺ ${esc(tBi('Rewound (excluded from active space, kept in spend)', '已回退记录（不占当前空间，保留历史账单）'))}</span>`
+                    ? `<span class="text-xs px-2 py-0.5 rounded font-medium" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">↺ ${esc('Rewound (excluded from active space, kept in spend)')}</span>`
                     : ''}
             </div>
             <div class="text-sm font-medium">${esc(askText)}</div>
             ${toolsHtml ? `<div class="flex flex-wrap gap-1.5 text-xs tnum">${toolsHtml}</div>` : ''}
             <div class="grid grid-cols-3 gap-2 pt-2 border-t text-xs tnum" style="border-color:var(--ed-border);">
-                <div><span style="color:var(--ed-ink-muted);">${esc(tBi('Context', '当轮空间'))}</span><div class="font-bold">${(Number(cur.ctxK) || 0).toFixed(1)}K</div></div>
-                <div><span style="color:var(--ed-ink-muted);">${esc(tBi('Delta', '空间变化'))}</span><div class="font-bold" style="color:${deltaVal !== null && deltaVal < 0 ? 'var(--ed-good-text)' : 'var(--ed-ink)'};">${esc(deltaStr)}</div></div>
-                <div><span style="color:var(--ed-ink-muted);">${esc(tBi('Turn Cost', '本轮花费'))}</span><div class="font-bold">${esc(turnCostDisp)}</div></div>
+                <div><span style="color:var(--ed-ink-muted);">${esc('Context')}</span><div class="font-bold">${(Number(cur.ctxK) || 0).toFixed(1)}K</div></div>
+                <div><span style="color:var(--ed-ink-muted);">${esc('Delta')}</span><div class="font-bold" style="color:${deltaVal !== null && deltaVal < 0 ? 'var(--ed-good-text)' : 'var(--ed-ink)'};">${esc(deltaStr)}</div></div>
+                <div><span style="color:var(--ed-ink-muted);">${esc('Turn Cost')}</span><div class="font-bold">${esc(turnCostDisp)}</div></div>
             </div>
         </div>
         <div class="print-rail space-y-1.5">${railHtml}</div>
         <div class="pt-2 flex justify-end">
-            <button type="button" id="turnOpenCtxBtn" class="btn-primary" data-cascade-id="${esc(safeId)}"${cur.branch && !mask ? ` data-branch-id="${esc(cur.branch)}"` : ''} data-turn-index="${idx}">${esc(tBi(`Inspect Context at Turn ${idx + 1} →`, `查看第 ${idx + 1} 轮空间构成快照 →`))}</button>
+            <button type="button" id="turnOpenCtxBtn" class="btn-primary" data-cascade-id="${esc(safeId)}"${cur.branch && !mask ? ` data-branch-id="${esc(cur.branch)}"` : ''} data-turn-index="${idx}">${esc(`Inspect Context at Turn ${idx + 1} →`)}</button>
         </div>
     </section>`;
 }
@@ -1748,19 +1761,17 @@ export function computeSessionDepthHistogram(
 const TOOL_CATEGORY_DEFS: ReadonlyArray<{
     id: SessionToolCategoryId;
     labelEn: string;
-    labelZh: string;
     techLabelEn: string;
-    techLabelZh: string;
 }> = [
-    { id: 'read', labelEn: 'Read File', labelZh: '读取文件', techLabelEn: 'Read / View', techLabelZh: 'Read / View' },
-    { id: 'exec', labelEn: 'Run Command', labelZh: '运行命令', techLabelEn: 'Exec / Shell', techLabelZh: 'Exec / Shell' },
-    { id: 'edit', labelEn: 'Edit Code', labelZh: '修改代码', techLabelEn: 'Edit / Patch', techLabelZh: 'Edit / Patch' },
-    { id: 'grep', labelEn: 'Search Text', labelZh: '检索文本', techLabelEn: 'Grep / Search', techLabelZh: 'Grep / Search' },
-    { id: 'write', labelEn: 'Write File', labelZh: '写入文件', techLabelEn: 'Write / Create', techLabelZh: 'Write / Create' },
-    { id: 'glob', labelEn: 'Find Paths', labelZh: '查找路径', techLabelEn: 'Glob / List', techLabelZh: 'Glob / List' },
-    { id: 'subagent', labelEn: 'Delegate Helper', labelZh: '派发子助手', techLabelEn: 'Subagent / Swarm', techLabelZh: 'Subagent / Swarm' },
-    { id: 'mcp', labelEn: 'MCP Tool', labelZh: 'MCP 扩展', techLabelEn: 'MCP / Resource', techLabelZh: 'MCP / Resource' },
-    { id: 'other', labelEn: 'Other Tool', labelZh: '其他工具', techLabelEn: 'Other', techLabelZh: 'Other' },
+    { id: 'read', labelEn: 'Read File', techLabelEn: 'Read / View' },
+    { id: 'exec', labelEn: 'Run Command', techLabelEn: 'Exec / Shell' },
+    { id: 'edit', labelEn: 'Edit Code', techLabelEn: 'Edit / Patch' },
+    { id: 'grep', labelEn: 'Search Text', techLabelEn: 'Grep / Search' },
+    { id: 'write', labelEn: 'Write File', techLabelEn: 'Write / Create' },
+    { id: 'glob', labelEn: 'Find Paths', techLabelEn: 'Glob / List' },
+    { id: 'subagent', labelEn: 'Delegate Helper', techLabelEn: 'Subagent / Swarm' },
+    { id: 'mcp', labelEn: 'MCP Tool', techLabelEn: 'MCP / Resource' },
+    { id: 'other', labelEn: 'Other Tool', techLabelEn: 'Other' },
 ];
 
 export function classifyToolCategory(rawCategory?: string, rawLabel?: string): SessionToolCategoryId {
@@ -1815,7 +1826,7 @@ export function computeToolMixStats(
                 if (typeof tl === 'string') {
                     recordTool(classifyToolCategory(r.toolCat, tl), r.toolDurationMs);
                 } else if (tl) {
-                    const cat = classifyToolCategory(tl.category || r.toolCat, tl.en || tl.zh || tl.name);
+                    const cat = classifyToolCategory(tl.category || r.toolCat, tl.en || tl.name);
                     recordTool(cat, tl.ms ?? tl.durationMs ?? r.toolDurationMs);
                 }
             }
@@ -1829,7 +1840,7 @@ export function computeToolMixStats(
         for (const s of sessions) {
             for (const tn of s?.turns ?? []) {
                 for (const tl of tn?.tools ?? []) {
-                    const cat = classifyToolCategory(tl.category, tl.en || tl.zh || tl.name);
+                    const cat = classifyToolCategory(tl.category, tl.en || tl.name);
                     recordTool(cat, tl.ms ?? tl.durationMs);
                 }
             }
@@ -1981,10 +1992,10 @@ export function buildSpanAdaptiveActivityTrendHtml(
                 : Math.max(1, maxObservedOff + 1);
     const trendMode = spanDays <= 100 ? 'daily-bars' : (spanDays <= 371 ? 'calendar-heatmap' : 'weekly-bars');
     const modeLabel = trendMode === 'daily-bars'
-        ? tBi('Daily Bars (<=100d)', '日柱状图 (<=100天)')
+        ? 'Daily Bars (<=100d)'
         : trendMode === 'calendar-heatmap'
-            ? tBi('Calendar Heatmap (101–371d)', '日历热力图 (101–371天)')
-            : tBi('Weekly Bars (>371d)', '周柱状图 (>371天)');
+            ? 'Calendar Heatmap (101–371d)'
+            : 'Weekly Bars (>371d)';
 
     const cbPatOn = Boolean(options.a11yPatternOverlay);
     const tex = Boolean(options.useTextures || cbPatOn);
@@ -2022,7 +2033,7 @@ export function buildSpanAdaptiveActivityTrendHtml(
             rects += `<rect data-adaptive-bar="${i}" data-day-calls="${v}" x="${bx.toFixed(3)}" y="${by.toFixed(2)}" width="${bw.toFixed(3)}" height="${bh.toFixed(2)}" rx="1" fill="${fillAttr}" stroke="var(--c1)" stroke-width="${strokeW}"><title>${esc(`${dayItems[i].iso}: ${v}`)}</title></rect>`;
         }
         chartHtml = `<div class="space-y-1">
-            <svg viewBox="0 0 ${W} ${H}" data-daily-bar-slots="${dayItems.length}" class="w-full h-auto block" role="img" aria-label="${esc(tBi('Span-adaptive daily activity bar chart', '跨度自适应日活跃柱状图'))}">${rects}</svg>
+            <svg viewBox="0 0 ${W} ${H}" data-daily-bar-slots="${dayItems.length}" class="w-full h-auto block" role="img" aria-label="${esc('Span-adaptive daily activity bar chart')}">${rects}</svg>
             <div class="flex items-center justify-between text-xs tnum px-1" style="color:var(--ed-ink-muted);"><span>${esc(dayItems[0].iso.slice(5))}</span><span>${esc(dayItems[dayItems.length - 1].iso.slice(5))}</span></div>
         </div>`;
     } else if (trendMode === 'calendar-heatmap') {
@@ -2091,23 +2102,23 @@ export function buildSpanAdaptiveActivityTrendHtml(
             const bh = Math.max(2, (v / maxW) * (pH - 2));
             const bx = padL + i * slotW + (slotW - bw) / 2;
             const by = padT + pH - bh;
-            const wLbl = i === weekVals.length - 1 ? tBi('Now', '本周') : `W-${weekVals.length - 1 - i}`;
+            const wLbl = i === weekVals.length - 1 ? 'Now' : `W-${weekVals.length - 1 - i}`;
             rects += `<rect data-adaptive-week-bar="${i}" data-week-calls="${v}" x="${bx.toFixed(3)}" y="${by.toFixed(2)}" width="${bw.toFixed(3)}" height="${bh.toFixed(2)}" rx="1" fill="${fillAttr}" stroke="var(--c2)" stroke-width="${strokeW}"><title>${esc(`${wLbl}: ${v}`)}</title></rect>`;
         }
         chartHtml = `<div class="space-y-1">
-            <div class="overflow-x-auto max-w-full"><svg viewBox="0 0 ${W} ${H}" data-weekly-bar-slots="${totalWeeks}" class="w-full h-auto block" role="img" aria-label="${esc(tBi('Span-adaptive weekly activity bar chart', '跨度自适应周聚合柱状图'))}">${rects}</svg></div>
-            <div class="flex items-center justify-between text-xs tnum px-1" style="color:var(--ed-ink-muted);"><span>W-${totalWeeks - 1}</span><span>${esc(tBi('Now', '本周'))}</span></div>
+            <div class="overflow-x-auto max-w-full"><svg viewBox="0 0 ${W} ${H}" data-weekly-bar-slots="${totalWeeks}" class="w-full h-auto block" role="img" aria-label="${esc('Span-adaptive weekly activity bar chart')}">${rects}</svg></div>
+            <div class="flex items-center justify-between text-xs tnum px-1" style="color:var(--ed-ink-muted);"><span>W-${totalWeeks - 1}</span><span>${esc('Now')}</span></div>
         </div>`;
     }
 
     return `<div class="card-2 p-3 space-y-2" data-adaptive-activity-card="true" data-trend-mode="${trendMode}" data-span-days="${spanDays}">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div class="flex flex-wrap items-center gap-1.5"><span class="font-semibold">${esc(tBi('Span-Adaptive Activity Trend', '自适应跨度活跃趋势'))}</span><span class="px-1.5 py-0.5 rounded border tnum" style="background:var(--ed-surface);border-color:var(--ed-control-border);color:var(--ed-ink-secondary);">${esc(modeLabel)}</span></div>
-            <div class="btn-seg" role="group" aria-label="${esc(tBi('Activity trend time span', '活跃趋势时间跨度'))}">
-                <button type="button" data-sess-span="auto" aria-pressed="${spanOpt === 'auto'}">${esc(tBi('Auto', '自动'))}</button>
-                <button type="button" data-sess-span="90d" aria-pressed="${spanOpt === '90d'}">${esc(tBi('<=100d', '<=100天'))}</button>
-                <button type="button" data-sess-span="371d" aria-pressed="${spanOpt === '371d'}">${esc(tBi('101–371d', '101–371天'))}</button>
-                <button type="button" data-sess-span="540d" aria-pressed="${spanOpt === '540d'}">${esc(tBi('>371d', '>371天'))}</button>
+            <div class="flex flex-wrap items-center gap-1.5"><span class="font-semibold">${esc('Span-Adaptive Activity Trend')}</span><span class="px-1.5 py-0.5 rounded border tnum" style="background:var(--ed-surface);border-color:var(--ed-control-border);color:var(--ed-ink-secondary);">${esc(modeLabel)}</span></div>
+            <div class="btn-seg" role="group" aria-label="${esc('Activity trend time span')}">
+                <button type="button" data-sess-span="auto" aria-pressed="${spanOpt === 'auto'}">${esc('Auto')}</button>
+                <button type="button" data-sess-span="90d" aria-pressed="${spanOpt === '90d'}">${esc('<=100d')}</button>
+                <button type="button" data-sess-span="371d" aria-pressed="${spanOpt === '371d'}">${esc('101–371d')}</button>
+                <button type="button" data-sess-span="540d" aria-pressed="${spanOpt === '540d'}">${esc('>371d')}</button>
             </div>
         </div>
         ${chartHtml}
@@ -2213,7 +2224,7 @@ export function buildSessionsActivityBentoHtml(
     const spendDisp = isZeroSessions
         ? formatCurrencyAmount(0, currencyCfg, { mode: 'standard' })
         : (!hasPriced && hasUnpriced)
-            ? tBi('Unpriced', '未定价')
+            ? 'Unpriced'
             : (!hasPriced ? '—' : `${formatCurrencyAmount(effUsd, currencyCfg, { mode: 'standard' })}${hasUnpriced ? '+' : ''}`);
 
     const isSurcharge = hasPriced && effUsd > listUsd + 1e-12 && listUsd > 0;
@@ -2221,28 +2232,28 @@ export function buildSessionsActivityBentoHtml(
     const savedUsd = hasPriced && listUsd > effUsd + 1e-12 ? (listUsd - effUsd) : 0;
     const savedPctStr = hasPriced && listUsd > 0 && savedUsd > 1e-12 ? ((savedUsd / listUsd) * 100).toFixed(1) : '0.0';
     const savedLineText = isZeroSessions
-        ? tBi(`Cache saved ${formatCurrencyAmount(0, currencyCfg)}`, `缓存净省 ${formatCurrencyAmount(0, currencyCfg)}`)
+        ? `Cache saved ${formatCurrencyAmount(0, currencyCfg)}`
         : !hasPriced
             ? '—'
             : isSurcharge
-                ? tBi(`Net cache write +${surchargePctStr}%`, `缓存写入净投入 +${surchargePctStr}%`)
-                : tBi(`Cache saved ${formatCurrencyAmount(savedUsd, currencyCfg)} (${savedPctStr}%)`, `缓存净省 ${formatCurrencyAmount(savedUsd, currencyCfg)} (${savedPctStr}%)`);
+                ? `Net cache write +${surchargePctStr}%`
+                : `Cache saved ${formatCurrencyAmount(savedUsd, currencyCfg)} (${savedPctStr}%)`;
     const savedLineTone = isSurcharge ? 'var(--ed-warn-text)' : (hasPriced ? 'var(--ed-good-text)' : 'var(--ed-ink-muted)');
     const reuseDisp = eligPrompt > 0 ? `${((eligCr / eligPrompt) * 100).toFixed(1)}%` : '—';
 
     const kpiGridHtml = `<div data-bento-kpi-grid="6" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2 vp-grid-kpi text-xs tnum">
-        <div data-bento-kpi="sessions" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc(tBi('Total Sessions', '会话总数'))}</div><strong class="text-base">${actStats.sessionCount}</strong><div style="color:var(--ed-ink-muted);">${esc(tBi(`Median ${formatCompactTokens(medSessTok)} · P90 ${formatCompactTokens(p90SessTok)}`, `中位 ${formatCompactTokens(medSessTok)} · P90 ${formatCompactTokens(p90SessTok)}`))}</div></div>
-        <div data-bento-kpi="tokens" class="card-2 p-2.5"><div class="flex items-center justify-between gap-1" style="color:var(--ed-ink-muted);"><span>${esc(isTech ? tBi('Total Tokens', '总累计 Token') : tBi('Total Volume', '总累计词元'))}</span><button type="button" data-bento-cache-tog="true" class="underline cursor-pointer" style="color:var(--ed-ink-secondary);">${esc(includeCache ? tBi('Incl. cache', '含缓存') : tBi('Excl. cache', '不含缓存'))}</button></div><strong class="text-base">${esc(formatCompactTokens(shownTok))}</strong><div style="color:var(--ed-ink-muted);">${esc(includeCache ? tBi(`Excl. cache ${formatCompactTokens(exclCacheTok)}`, `不含缓存 ${formatCompactTokens(exclCacheTok)}`) : tBi(`Incl. cache ${formatCompactTokens(inclCacheTok)}`, `含缓存 ${formatCompactTokens(inclCacheTok)}`))}</div></div>
-        <div data-bento-kpi="spend" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc(tBi('Total Est. Spend (1×)', '总参考花费 (1×)'))}</div><strong class="text-base">${esc(spendDisp)}</strong><div style="color:${savedLineTone};">${esc(savedLineText)}</div></div>
-        <div data-bento-kpi="cache" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc(tBi('Overall Cache Reuse', '整体缓存复用率'))}</div><strong class="text-base" style="color:${reuseDisp === '—' ? 'var(--ed-ink-muted)' : 'var(--ed-good-text)'};">${esc(reuseDisp)}</strong><div style="color:var(--ed-ink-muted);">${esc(isZeroSessions ? tBi('No samples', '暂无样本') : tBi('Warm prefix reuse', '前缀缓存复用'))}</div></div>
-        <div data-bento-kpi="focus" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc(tBi('Active Focus Time', '实际专注时长'))}</div><strong class="text-base">${esc(actStats.focusLabel)}</strong><div style="color:var(--ed-ink-muted);">${esc(tBi(`Med ${actStats.medTurns}t · gaps <5m`, `中位 ${actStats.medTurns} 轮 · 间隔<5m`))}</div></div>
-        <div data-bento-kpi="workspaces" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc(tBi('Active Workspaces', '活跃工作区数'))}</div><strong class="text-base">${actStats.workspaceCount}</strong><div style="color:var(--ed-ink-muted);">${esc(tBi(`Helpers ${actStats.helperOffloadPct.toFixed(1)}%`, `子助手分担 ${actStats.helperOffloadPct.toFixed(1)}%`))}</div></div>
+        <div data-bento-kpi="sessions" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc('Total Sessions')}</div><strong class="text-base">${actStats.sessionCount}</strong><div style="color:var(--ed-ink-muted);">${esc(`Median ${formatCompactTokens(medSessTok)} · P90 ${formatCompactTokens(p90SessTok)}`)}</div></div>
+        <div data-bento-kpi="tokens" class="card-2 p-2.5"><div class="flex items-center justify-between gap-1" style="color:var(--ed-ink-muted);"><span>${esc(isTech ? 'Total Tokens' : 'Total Volume')}</span><button type="button" data-bento-cache-tog="true" class="underline cursor-pointer" style="color:var(--ed-ink-secondary);">${esc(includeCache ? 'Incl. cache' : 'Excl. cache')}</button></div><strong class="text-base">${esc(formatCompactTokens(shownTok))}</strong><div style="color:var(--ed-ink-muted);">${esc(includeCache ? `Excl. cache ${formatCompactTokens(exclCacheTok)}` : `Incl. cache ${formatCompactTokens(inclCacheTok)}`)}</div></div>
+        <div data-bento-kpi="spend" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc('Total Est. Spend (1×)')}</div><strong class="text-base">${esc(spendDisp)}</strong><div style="color:${savedLineTone};">${esc(savedLineText)}</div></div>
+        <div data-bento-kpi="cache" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc('Overall Cache Reuse')}</div><strong class="text-base" style="color:${reuseDisp === '—' ? 'var(--ed-ink-muted)' : 'var(--ed-good-text)'};">${esc(reuseDisp)}</strong><div style="color:var(--ed-ink-muted);">${esc(isZeroSessions ? 'No samples' : 'Warm prefix reuse')}</div></div>
+        <div data-bento-kpi="focus" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc('Active Focus Time')}</div><strong class="text-base">${esc(actStats.focusLabel)}</strong><div style="color:var(--ed-ink-muted);">${esc(`Med ${actStats.medTurns}t · gaps <5m`)}</div></div>
+        <div data-bento-kpi="workspaces" class="card-2 p-2.5"><div style="color:var(--ed-ink-muted);">${esc('Active Workspaces')}</div><strong class="text-base">${actStats.workspaceCount}</strong><div style="color:var(--ed-ink-muted);">${esc(`Helpers ${actStats.helperOffloadPct.toFixed(1)}%`)}</div></div>
     </div>`;
 
     if (isZeroSessions) {
         return `<section class="sessions-bento space-y-3" data-sessions-bento="true">
             <div class="conclusion-bar flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span><strong>${esc(tBi('Takeaway: ', '结论：'))}</strong>${esc(tBi('No conversation history in 0-session empty state (all 6 headline metrics honestly show zero).', '当前暂无会话历史记录（下方 6 项核心指标均诚实归零）。'))}</span>
+                <span><strong>${esc('Takeaway: ')}</strong>${esc('No conversation history in 0-session empty state (all 6 headline metrics honestly show zero).')}</span>
             </div>
             ${kpiGridHtml}
         </section>`;
@@ -2291,12 +2302,8 @@ export function buildSessionsActivityBentoHtml(
         }
     }
 
-    const lang = getLanguage();
-    const isZh = lang === 'zh';
-    const daysShort = isZh ? ['一', '二', '三', '四', '五', '六', '日'] : ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-    const daysFull = isZh
-        ? ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日']
-        : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const daysShort = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+    const daysFull = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 
     let heatCells = '';
     for (let r = 0; r < 7; r++) {
@@ -2307,12 +2314,12 @@ export function buildSessionsActivityBentoHtml(
             const lvl = cnt <= 0 ? 0 : ratio <= 0.25 ? 1 : ratio <= 0.50 ? 2 : ratio <= 0.75 ? 3 : 4;
             const borderStyle = lvl > 0 ? 'border:1px solid var(--h-stroke);' : 'border:1px dashed var(--ed-control-border);';
             const hrStr = `${String(c).padStart(2, '0')}:00`;
-            heatCells += `<div class="h-3.5 rounded-[2px] flex items-center justify-center overflow-hidden cal-lvl-${lvl}" data-bento-heat-lvl="${lvl}" data-dow="${r}" data-hour="${c}" style="--sx-heat:var(--h${lvl});${borderStyle}" role="img" aria-label="${esc(`${daysFull[r]} ${hrStr} — ${tBi('Activity level', '活跃等级')} ${lvl} (${cnt})`)}">${heatmapTexture(lvl)}</div>`;
+            heatCells += `<div class="h-3.5 rounded-[2px] flex items-center justify-center overflow-hidden cal-lvl-${lvl}" data-bento-heat-lvl="${lvl}" data-dow="${r}" data-hour="${c}" style="--sx-heat:var(--h${lvl});${borderStyle}" role="img" aria-label="${esc(`${daysFull[r]} ${hrStr} — ${'Activity level'} ${lvl} (${cnt})`)}">${heatmapTexture(lvl)}</div>`;
         }
     }
 
     const peakLabel = matrixMax > 0
-        ? tBi(`Peak: ${daysFull[peakDow]} ${String(peakHour).padStart(2, '0')}:00`, `峰值：${daysFull[peakDow]} ${String(peakHour).padStart(2, '0')}:00`)
+        ? `Peak: ${daysFull[peakDow]} ${String(peakHour).padStart(2, '0')}:00`
         : '—';
 
     // Session Depth Histogram HTML
@@ -2346,7 +2353,7 @@ export function buildSessionsActivityBentoHtml(
     const dedupedSkills = dedupeLoadedSkills(options.loadedSkills ?? [], mask).slice(0, 5);
     const skillsHtml = dedupedSkills.length > 0
         ? dedupedSkills.map(sk => `<span class="px-2 py-0.5 rounded border mono" data-loaded-skill="${esc(sk.slug)}" style="background:var(--ed-surface);border-color:var(--ed-control-border);">${esc(sk.slug)} · <strong>${sk.calls}×</strong> (${sk.tokensK.toFixed(1)}K)</span>`).join('')
-        : `<span style="color:var(--ed-ink-muted);">${esc(tBi('No on-demand skills recorded yet', '暂未记录按需技能加载'))}</span>`;
+        : `<span style="color:var(--ed-ink-muted);">${esc('No on-demand skills recorded yet')}</span>`;
 
     // 9-Category Tool Mix SVG + Cumulative & Median Latency Cards
     const toolSegments = layoutGappedSvgSegments(
@@ -2362,9 +2369,9 @@ export function buildSessionsActivityBentoHtml(
     );
     const toolBarRects = toolSegments.map(sg => {
         const tc = sg.tc;
-        const lbl = isTech ? tBi(tc.techLabelEn, tc.techLabelZh) : tBi(tc.labelEn, tc.labelZh);
+        const lbl = isTech ? tc.techLabelEn : tc.labelEn;
         const durTip = tc.measuredCount > 0
-            ? `${tBi('Total', '累计')} ${formatToolDurationMs(tc.totalMs)} · ${tBi('Med', '中位')} ${formatToolDurationMs(tc.medMs)}`
+            ? `${'Total'} ${formatToolDurationMs(tc.totalMs)} · ${'Med'} ${formatToolDurationMs(tc.medMs)}`
             : '—';
         return `<rect x="${sg.x.toFixed(2)}" y="0" width="${sg.w.toFixed(2)}" height="11" fill="${sg.fill}" stroke="${sg.stroke}" stroke-width="${sg.strokeW}"><title>${esc(`${lbl} ${tc.pct}% (${durTip})`)}</title></rect>`;
     }).join('');
@@ -2374,10 +2381,10 @@ export function buildSessionsActivityBentoHtml(
             patternId: TOOL_CATEGORY_PATTERN_IDS[index], fallbackFill: tc.color, usePattern: tex,
             widthPx: 10, heightPx: 10, className: 'shrink-0',
         });
-        const lbl = isTech ? tBi(tc.techLabelEn, tc.techLabelZh) : tBi(tc.labelEn, tc.labelZh);
+        const lbl = isTech ? tc.techLabelEn : tc.labelEn;
         const durStr = (tc.calls === 0 || tc.measuredCount === 0)
             ? '—'
-            : `${tBi('Total', '累计')} ${formatToolDurationMs(tc.totalMs)} · ${tBi('Med', '中位')} ${formatToolDurationMs(tc.medMs)}`;
+            : `${'Total'} ${formatToolDurationMs(tc.totalMs)} · ${'Med'} ${formatToolDurationMs(tc.medMs)}`;
         const isTop = tc.id === toolMix.topCategory.id && tc.calls > 0;
         return `<div data-tool-cat="${esc(tc.id)}" class="flex flex-wrap items-center justify-between gap-1 px-2 py-1 rounded border" style="background:var(--ed-surface);border-color:${isTop ? 'var(--ed-chrome-fill)' : 'var(--ed-control-border)'};"><span class="flex items-center gap-1.5 min-w-0">${swatch}<span class="truncate">${esc(lbl)}</span></span><span class="shrink-0"><strong>${tc.pct}%</strong> <span style="color:var(--ed-ink-muted);">· ${esc(durStr)}</span></span></div>`;
     }).join('');
@@ -2387,24 +2394,24 @@ export function buildSessionsActivityBentoHtml(
         ${buildSpanAdaptiveActivityTrendHtml(sessions, options)}
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-3 vp-grid-2">
             <div class="card-2 p-3 space-y-2" data-bento-7x24="true">
-                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc(tBi('7×24 Active Hours', '一周各时段活跃分布 (7×24)'))}</span><span class="tnum font-medium">${esc(peakLabel)}</span></div>
+                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc('7×24 Active Hours')}</span><span class="tnum font-medium">${esc(peakLabel)}</span></div>
                 <div class="grid gap-[2px]" style="grid-template-columns: 20px repeat(24, minmax(0, 1fr));">${heatCells}</div>
                 <div class="flex justify-between text-xs tnum pl-5" style="color:var(--ed-ink-muted);"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>23:00</span></div>
             </div>
             <div class="card-2 p-3 space-y-2" data-sess-histogram-card="true" data-hist-total="${shapeData.total}">
                 <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span class="font-semibold">${esc(tBi(`Session Depth Histogram (${shapeData.total} sessions)`, `会话深度分布直方图 (共 ${shapeData.total} 个会话)`))}</span>
-                    <div class="btn-seg" role="group" aria-label="${esc(tBi('Session histogram dimension', '会话直方图维度'))}">
-                        <button type="button" data-shape="messages" aria-pressed="${shapeMetric === 'messages'}">${esc(tBi('Turns', '轮次'))}</button>
-                        <button type="button" data-shape="length" aria-pressed="${shapeMetric === 'length'}">${esc(tBi('Focus Time', '专注时长'))}</button>
-                        <button type="button" data-shape="tools" aria-pressed="${shapeMetric === 'tools'}">${esc(tBi('Tools', '工具数'))}</button>
+                    <span class="font-semibold">${esc(`Session Depth Histogram (${shapeData.total} sessions)`)}</span>
+                    <div class="btn-seg" role="group" aria-label="${esc('Session histogram dimension')}">
+                        <button type="button" data-shape="messages" aria-pressed="${shapeMetric === 'messages'}">${esc('Turns')}</button>
+                        <button type="button" data-shape="length" aria-pressed="${shapeMetric === 'length'}">${esc('Focus Time')}</button>
+                        <button type="button" data-shape="tools" aria-pressed="${shapeMetric === 'tools'}">${esc('Tools')}</button>
                     </div>
                 </div>
                 <div class="h-28 flex items-end gap-2 pt-3">${histBarsHtml}</div>
             </div>
             <div class="card-2 p-3 space-y-2" data-bento-16w-tools="true">
-                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc(tBi('16-Week Tool Volume & Median Latency', '16 周工具调用量与中位耗时趋势'))}</span></div>
-                <svg viewBox="0 0 356 96" class="w-full h-auto block" role="img" aria-label="${esc(tBi('16-week tool volume and duration chart', '16 周工具调用与耗时双曲线'))}">
+                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc('16-Week Tool Volume & Median Latency')}</span></div>
+                <svg viewBox="0 0 356 96" class="w-full h-auto block" role="img" aria-label="${esc('16-week tool volume and duration chart')}">
                     <line x1="24" y1="92" x2="336" y2="92" stroke="var(--ed-border)"></line>
                     ${wkFc.area ? `<path d="${wkFc.area}" fill="var(--c1)" fill-opacity="0.15"></path>` : ''}
                     ${wkFc.line ? `<path d="${wkFc.line}" fill="none" stroke="var(--c1)" stroke-width="2"></path>` : ''}
@@ -2412,17 +2419,17 @@ export function buildSessionsActivityBentoHtml(
                 </svg>
                 <div class="flex items-center justify-between gap-2 text-xs tnum" style="color:var(--ed-ink-muted);">
                     <span>W-${wkVol.length - 1}</span>
-                    <span class="text-center">${esc(tBi('Solid: Calls · Dashed: Median ms', '实线：调用量 · 虚线：中位毫秒'))}</span>
-                    <span>${esc(tBi('Now', '本周'))}</span>
+                    <span class="text-center">${esc('Solid: Calls · Dashed: Median ms')}</span>
+                    <span>${esc('Now')}</span>
                 </div>
                 <div class="pt-2 border-t space-y-1 text-xs tnum" style="border-color:var(--ed-border);" data-top-loaded-skills="true">
-                    <div class="flex items-center justify-between"><span class="font-semibold">${esc(tBi('Top On-Demand Loaded Skills', '高频按需加载技能排行'))}</span><span style="color:var(--ed-ink-muted);">${esc(isTech ? tBi('realpath dedup', 'realpath 软链去重') : tBi('Deduplicated paths', '按真实路径去重'))}</span></div>
+                    <div class="flex items-center justify-between"><span class="font-semibold">${esc('Top On-Demand Loaded Skills')}</span><span style="color:var(--ed-ink-muted);">${esc(isTech ? 'realpath dedup' : 'Deduplicated paths')}</span></div>
                     <div class="flex flex-wrap gap-1.5">${skillsHtml}</div>
                 </div>
             </div>
             <div class="card-2 p-3 space-y-2.5" data-bento-tool-mix="true">
-                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc(tBi('9-Category Tool Mix, Cumulative & Median Latency', '9 类工具调用构成与累计/中位耗时'))}</span><span class="tnum" style="color:var(--ed-ink-muted);">${toolMix.totalCalls.toLocaleString()} ${esc(tBi('calls', '次调用'))}</span></div>
-                <svg viewBox="0 0 300 11" preserveAspectRatio="none" class="w-full block rounded-sm" style="height:11px;border:1px solid var(--ed-control-border);" role="img" aria-label="${esc(tBi('9-category tool mix bar', '9 类工具占比条'))}">${toolBarRects}</svg>
+                <div class="flex items-center justify-between text-xs"><span class="font-semibold">${esc('9-Category Tool Mix, Cumulative & Median Latency')}</span><span class="tnum" style="color:var(--ed-ink-muted);">${toolMix.totalCalls.toLocaleString()} ${esc('calls')}</span></div>
+                <svg viewBox="0 0 300 11" preserveAspectRatio="none" class="w-full block rounded-sm" style="height:11px;border:1px solid var(--ed-control-border);" role="img" aria-label="${esc('9-category tool mix bar')}">${toolBarRects}</svg>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs tnum">${toolCardsHtml}</div>
             </div>
         </div>
@@ -2476,12 +2483,12 @@ export function buildSessionsV2TreeHtml(
         const optKey = `s:${idxHint + 1}`;
         const killed = isKilledWorkerNode(node);
         const stateChip = killed
-            ? `<span class="text-xs px-1.5 py-0.5 rounded border" data-worker-state="killed" style="background:var(--ed-surface);border-color:var(--ed-control-border);color:var(--ed-ink-muted);">${esc(tBi('Killed · Billed kept', '已结束回收'))}</span>`
+            ? `<span class="text-xs px-1.5 py-0.5 rounded border" data-worker-state="killed" style="background:var(--ed-surface);border-color:var(--ed-control-border);color:var(--ed-ink-muted);">${esc('Killed · Billed kept')}</span>`
             : (node.workerState === 'waiting'
-                ? `<span class="text-xs px-1.5 py-0.5 rounded" data-worker-state="waiting" style="background:var(--ed-surface);color:var(--ed-ink-secondary);">${esc(tBi('Waiting', '待命'))}</span>`
+                ? `<span class="text-xs px-1.5 py-0.5 rounded" data-worker-state="waiting" style="background:var(--ed-surface);color:var(--ed-ink-secondary);">${esc('Waiting')}</span>`
                 : '');
         const partialBadge = (showRollup && subRollup.isPartialRollup)
-            ? `<span class="text-xs px-1.5 py-0.5 rounded" data-partial-rollup="true" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">${esc(tBi('~Partial Roll-up', '~部分汇总'))}</span>`
+            ? `<span class="text-xs px-1.5 py-0.5 rounded" data-partial-rollup="true" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">${esc('~Partial Roll-up')}</span>`
             : '';
         const cacheStr = (node.cacheTelemetryAvailable !== false && typeof node.cacheHit === 'number' && Number.isFinite(node.cacheHit))
             ? `${node.cacheHit.toFixed(1)}%`
@@ -2498,21 +2505,21 @@ export function buildSessionsV2TreeHtml(
                         ${stateChip}
                         ${partialBadge}
                         ${node.model ? `<span class="text-xs px-1.5 py-0.5 rounded mono" style="background:var(--ed-surface);border:1px solid var(--ed-border);color:var(--ed-ink-muted);">${esc(node.model)}</span>` : ''}
-                        ${node.hasRewind ? `<span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">↺ ${esc(isTech ? tBi('Branch Rewind', 'Rewind 分支') : tBi('Rewound', '含回退记录'))}</span>` : ''}
-                        ${node.hasCompaction ? `<span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-good-soft);color:var(--ed-good-text);">↓ ${esc(isTech ? tBi('Compacted', 'Checkpoint 压缩') : tBi('Auto-Compacted', '已自动精简'))}</span>` : ''}
-                        ${rawPct >= 100 ? `<span class="hanko-alert">${esc(tBi(`Overflow ${rawPct.toFixed(1)}%`, `已超上限 ${rawPct.toFixed(1)}%`))}</span>` : ''}
+                        ${node.hasRewind ? `<span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-warn-soft);color:var(--ed-warn-text);">↺ ${esc(isTech ? 'Branch Rewind' : 'Rewound')}</span>` : ''}
+                        ${node.hasCompaction ? `<span class="text-xs px-1.5 py-0.5 rounded font-medium" style="background:var(--ed-good-soft);color:var(--ed-good-text);">↓ ${esc(isTech ? 'Compacted' : 'Auto-Compacted')}</span>` : ''}
+                        ${rawPct >= 100 ? `<span class="hanko-alert">${esc(`Overflow ${rawPct.toFixed(1)}%`)}</span>` : ''}
                     </div>
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tnum" style="color:var(--ed-ink-muted);">
-                        <span>${dispCalls} ${esc(tBi('calls', '次回复'))}</span>
-                        <span>${esc(showRollup ? tBi('Subtree Billed ', '递归计费合计 ') : tBi('Billed Volume ', '累计计费用量 '))}<strong style="color:var(--ed-ink);">${esc(dispBilledStr)}</strong></span>
-                        <span data-single-window-fill="${pctDisp}">${esc(tBi('Window Fill ', '单窗口占比 '))}<strong style="color:${pctTone};">${esc(pctDisp)}% (${usedK.toFixed(0)}K/${cap}K)</strong></span>
-                        <span>${esc(tBi('Cache ', '复用 '))}${esc(cacheStr)}</span>
-                        <span>${esc(showRollup ? tBi('Total Cost ', '合计花费 ') : tBi('Cost ', '花费 '))}<strong style="color:var(--ed-ink);">${esc(dispCost)}</strong></span>
+                        <span>${dispCalls} ${esc('calls')}</span>
+                        <span>${esc(showRollup ? 'Subtree Billed ' : 'Billed Volume ')}<strong style="color:var(--ed-ink);">${esc(dispBilledStr)}</strong></span>
+                        <span data-single-window-fill="${pctDisp}">${esc('Window Fill ')}<strong style="color:${pctTone};">${esc(pctDisp)}% (${usedK.toFixed(0)}K/${cap}K)</strong></span>
+                        <span>${esc('Cache ')}${esc(cacheStr)}</span>
+                        <span>${esc(showRollup ? 'Total Cost ' : 'Cost ')}<strong style="color:var(--ed-ink);">${esc(dispCost)}</strong></span>
                     </div>
                 </div>
                 <div class="flex items-center gap-2.5 shrink-0">
                     ${sparkSvg}
-                    <span class="text-xs font-medium underline" style="color:var(--ed-ink);">${esc(tBi('Turns →', '逐轮回看 →'))}</span>
+                    <span class="text-xs font-medium underline" style="color:var(--ed-ink);">${esc('Turns →')}</span>
                 </div>
             </div>
         </div>`;
@@ -2530,23 +2537,20 @@ export function buildSessionsV2TreeHtml(
     const highPct = (((highestFill.usedK || 0) / Math.max(1, highestFill.capK || 512)) * 100).toFixed(1);
     const safeHighTitle = mask ? 'Session #1' : highestFill.title;
     const topRollupCostFmt = `${formatCurrencyAmount(topRollup.costUsd, currencyCfg)}${topRollup.unpricedCalls > 0 ? '+' : ''}`;
-    const takeawayMsg = tBi(
-        `Main chat recursively rolled up ${topRollup.descendants.length} helpers: ${(topRollup.billedTokensK / 1000).toFixed(2)}M cumulative billed tokens (${topRollupCostFmt}); highest window fill is "${safeHighTitle}" (${highPct}%).`,
-        `主对话递归汇总 ${topRollup.descendants.length} 个子助手累计计费用量 ${(topRollup.billedTokensK / 1000).toFixed(2)}M、合计花费 ${topRollupCostFmt}；当前窗口水位最高对话为「${safeHighTitle}」（${highPct}%）。`,
-    );
+    const takeawayMsg = `Main chat recursively rolled up ${topRollup.descendants.length} helpers: ${(topRollup.billedTokensK / 1000).toFixed(2)}M cumulative billed tokens (${topRollupCostFmt}); highest window fill is "${safeHighTitle}" (${highPct}%).`;
 
     const controlsHtml = `<div class="conclusion-bar flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span class="flex items-center gap-2 min-w-[200px] flex-1"><span class="w-2 h-2 rounded-full shrink-0" style="background:var(--ed-good);"></span><span><strong>${esc(tBi('Takeaway: ', '结论：'))}</strong>${esc(takeawayMsg)}</span></span>
-        <button type="button" id="sessInspectBusiestBtn" class="btn-outline font-semibold shrink-0">${esc(tBi('Inspect Highest-Fill Session →', '定位最高水位对话 →'))}</button>
+        <span class="flex items-center gap-2 min-w-[200px] flex-1"><span class="w-2 h-2 rounded-full shrink-0" style="background:var(--ed-good);"></span><span><strong>${esc('Takeaway: ')}</strong>${esc(takeawayMsg)}</span></span>
+        <button type="button" id="sessInspectBusiestBtn" class="btn-outline font-semibold shrink-0">${esc('Inspect Highest-Fill Session →')}</button>
     </div>
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="btn-seg" role="group" aria-label="${esc(tBi('Sessions subview', '会话页视图'))}">
-            <button type="button" data-sv="tree" aria-pressed="${subview === 'tree'}">${esc(isTech ? tBi('Session Tree', '会话树 (Session Tree)') : tBi('Conversation Tree', '会话列表树'))}</button>
-            <button type="button" data-sv="bento" aria-pressed="${subview === 'bento'}">${esc(isTech ? tBi('Activity Bento', '行为洞察 (Activity Bento)') : tBi('Usage Patterns', '习惯与工具洞察'))}</button>
+        <div class="btn-seg" role="group" aria-label="${esc('Sessions subview')}">
+            <button type="button" data-sv="tree" aria-pressed="${subview === 'tree'}">${esc(isTech ? 'Session Tree' : 'Conversation Tree')}</button>
+            <button type="button" data-sv="bento" aria-pressed="${subview === 'bento'}">${esc(isTech ? 'Activity Bento' : 'Usage Patterns')}</button>
         </div>
-        <div class="btn-seg" role="group" aria-label="${esc(tBi('Aggregation scope', '汇总范围'))}">
-            <button type="button" data-rollup="1" aria-pressed="${rollupOn}">${esc(isTech ? tBi('Recursive Roll-up', '递归子图汇总 (Roll-up)') : tBi('With Parallel Helpers', '含并行助手合计'))}</button>
-            <button type="button" data-rollup="0" aria-pressed="${!rollupOn}">${esc(isTech ? tBi('Self Only', '仅自身 (Self)') : tBi('This Chat Only', '仅当前对话'))}</button>
+        <div class="btn-seg" role="group" aria-label="${esc('Aggregation scope')}">
+            <button type="button" data-rollup="1" aria-pressed="${rollupOn}">${esc(isTech ? 'Recursive Roll-up' : 'With Parallel Helpers')}</button>
+            <button type="button" data-rollup="0" aria-pressed="${!rollupOn}">${esc(isTech ? 'Self Only' : 'This Chat Only')}</button>
         </div>
     </div>`;
 
@@ -2576,10 +2580,14 @@ function projectSessions(
         const display = displayIdentities?.get(entry.cascadeId) ?? requestIdentity.get(entry.cascadeId);
         const key = display?.sessionHandle || requestHandles.get(entry.cascadeId) || 'local-' + (byKey.size + 1);
         const current = usage?.cascadeId === entry.cascadeId ? usage : undefined;
+        const provider: SessionItem['provider'] = entry.cascadeId.startsWith('claude:')
+            ? 'claude-code'
+            : (entry.cascadeId.startsWith('codex:') ? 'codex' : 'antigravity');
         const item: SessionItem = {
             key, title: display?.sessionLabel || entry.title, project: display?.workspaceLabel || entry.workspaceLabel,
             workspace: display?.workspaceHandle || entry.workspaceKey,
             attributed: display?.workspaceAttributed ?? entry.attributed,
+            provider,
             current: entry.isCurrentSession, running: entry.status === 'RUNNING',
             here: entry.isCurrentWorkspace, repo: entry.isCurrentRepo, saved: entry.hasPb || entry.hasBrain || entry.hasRecording,
             updated: validSessionTime(Date.parse(entry.lastModifiedTime)) ?? validSessionTime(Date.parse(entry.createdTime)),
@@ -2592,9 +2600,34 @@ function projectSessions(
         byKey.set(key,item);
         management.set(key,entry);
     }
+    const childKeysByParent = new Map<string, string[]>();
     for (const [cid, item] of byCascade) {
         const parent = swarmTopology?.nodesById.get(cid)?.directParentId || byId.get(cid)?.parentCascadeId;
-        if (parent && parent !== cid) { item.parent = byCascade.get(parent)?.key; }
+        if (parent && parent !== cid) {
+            const parentKey = byCascade.get(parent)?.key;
+            if (parentKey) {
+                item.parent = parentKey;
+                const list = childKeysByParent.get(parentKey) ?? [];
+                if (!list.includes(item.key)) { list.push(item.key); }
+                childKeysByParent.set(parentKey, list);
+            }
+        }
+    }
+    const sessionKeyByRawId: Record<string, string> = {};
+    for (const [cid, item] of byCascade) {
+        sessionKeyByRawId[cid] = item.key;
+    }
+    const planById = new Map((options.roadmapPlans?.plans ?? []).map(p => [p.id, p]));
+    const plansBySessionId = options.roadmapPlans?.plansBySessionId ?? {};
+    for (const [cid, item] of byCascade) {
+        const kids = childKeysByParent.get(item.key);
+        if (kids?.length) { item.childKeys = kids; }
+        const matchedPlans = [...new Set([...(plansBySessionId[cid] ?? []), ...(plansBySessionId[item.key] ?? [])])];
+        if (matchedPlans.length) {
+            item.linkedPlanIds = matchedPlans;
+            const firstPlan = planById.get(matchedPlans[0]);
+            if (firstPlan) { item.taskStatus = firstPlan.status; }
+        }
     }
 
     // A saved call can outlive the host's trajectory index. Such sessions can be
@@ -2608,7 +2641,7 @@ function projectSessions(
         if (stableSession(handle) && exact && exact.key !== handle) { continue; }
         if (!item && stableSession(handle)) {
             item = {
-                key: handle, title: row.display?.sessionLabel || tBi('Session','会话') + ' #' + handle.slice(2,8).toUpperCase(),
+                key: handle, title: row.display?.sessionLabel || 'Session' + ' #' + handle.slice(2,8).toUpperCase(),
                 project: row.display?.workspaceLabel || sesBi(0), workspace: row.display?.workspaceHandle || '',
                 attributed: row.display?.workspaceAttributed ?? false,
                 updated: null, model: '', saved: false, here: false, current: false, running: false, repo: false, calls: [],
@@ -2639,7 +2672,7 @@ function projectSessions(
         technical: options.copyRegister === 'technical',
         today: dayShift(validSessionTime(Date.parse((options.anchorDate || '') + 'T12:00:00')) ?? Date.now()),
     };
-    return { source, management };
+    return { source, management, sessionKeyByRawId };
 }
 
 function sessionsHeader(): string {
@@ -2692,23 +2725,33 @@ function renderSessions(
     const header = sessionsHeader();
     const swarm = renderSwarmHierarchyTree(trajectories, options);
     const entries = buildEntries(trajectories, currentUsage, gmSummary, gmConversations, currentWorkspaceUri, antigravityRootOverride, options);
-    const { source, management } = projectSessions(entries, trajectories, currentUsage, options);
+    const { source, management, sessionKeyByRawId } = projectSessions(entries, trajectories, currentUsage, options);
+    const plansHtml = (options.roadmapPlans !== undefined || options.planRecommendations !== undefined)
+        ? buildPlansOrchestratorSection({
+            roadmapPlans: options.roadmapPlans,
+            recommendations: options.planRecommendations,
+            cliStatuses: options.planCliStatuses,
+            cliRunnerEnabled: options.planCliRunnerEnabled,
+            sessionKeyByRawId,
+            privacyMasked: options.privacyMasked,
+        })
+        : '';
     const notice = options.historyNotice ? `<p role="status" data-sx-notice>${esc(options.historyNotice)}</p>`
         : source.items.length && options.requests?.some(r => r.source === 'history')
-            ? `<small>${tBiHtml('Local history across accounts · Est. costs only', '含跨账号本机历史 · 费用为估算')}</small>` : '';
+            ? `<small>${'Local history across accounts · Est. costs only'}</small>` : '';
     if (!source.items.length) {
-        const empty = options.requests ? tBi('No visible sessions. Open a session, then refresh.', '暂无可见会话。打开会话后刷新。') : sesBiHtml(63);
+        const empty = options.requests ? 'No visible sessions. Open a session, then refresh.' : sesBiHtml(63);
         const checkingSkel = options.historyNotice && /Verifying|正在核验/.test(options.historyNotice)
-            ? `<div class="acm-skel-grid" style="margin-top:10px">${skeletonCard(4, tBi('Loading sessions…', '正在加载会话…'))}${skeletonCard(4)}</div>`
+            ? `<div class="acm-skel-grid" style="margin-top:10px">${skeletonCard(4, 'Loading sessions…')}${skeletonCard(4)}</div>`
             : '';
-        return header + tree + swarm + (notice ? notice + checkingSkel : (tree ? '' : `<p class="empty-msg">${empty}</p>`));
+        return header + plansHtml + tree + swarm + (notice ? notice + checkingSkel : (tree ? '' : `<p class="empty-msg">${empty}</p>`));
     }
 
     const view = sessionsView(source);
     const filters = defaultSessionFilters();
     const selected = selectSessions(source, filters);
     const analytics = view.analytics(selected, filters, { metric: 'tokens', top: 'tokens', histogram: 'requests' }, false);
-    const allRequests = esc(tBi('All requests','全部请求'));
+    const allRequests = esc('All requests');
     const list = selected.results.map((result,index) => {
         const { item } = result;
         const entry = management.get(item.key);
@@ -2719,12 +2762,13 @@ function renderSessions(
         return `<article class="sx-row" data-history-row="true" data-session-handle="${key}" data-workspace-handle="${esc(item.workspace)}" data-recordable="${item.saved}" data-current="${item.current}">
             <button type="button" id="sx-open-${trigger}" class="sx-open" data-sx-open="${key}">${view.line(result)}</button>
             ${requests}${entry ? renderManagement(entry,index,trigger) : ''}
+            <div class="sx-hotlinks" data-sx-hotlinks>${view.hotlinks(result)}</div>
         </article>`;
     }).join('');
     // JSON in an inert text node. Escaping the two HTML tokenizer delimiters
     // also prevents a title from terminating the template or decoding entities.
     const data = JSON.stringify(source).replace(/</g,'\\u003c').replace(/&/g,'\\u0026');
-    return `${header}${tree}<section data-sessions-v2="true" class="sx">
+    return `${header}${plansHtml}${tree}<section data-sessions-v2="true" class="sx">
         <template data-sx-source>${data}</template>${view.controls()}${notice}
         <div data-sx-analytics>${analytics}</div>
         <section data-sx-inline hidden></section>

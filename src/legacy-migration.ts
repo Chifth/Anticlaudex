@@ -19,7 +19,6 @@ import type { DailyStoreState } from './daily-store';
 /** Result of attempting legacy data extraction */
 export interface LegacyMigrationData {
     dailyStoreState?: DailyStoreState;
-    displayLanguage?: string;
 }
 
 export type LegacyMigrationStatus = 'not_found' | 'imported' | 'empty' | 'failed';
@@ -36,17 +35,6 @@ export interface LegacyMigrationResult {
  * being overwritten when legacy migration completes in the background.
  */
 export interface LegacyMigrationSettingsGuard {
-    /**
-     * Snapshot the current `displayLanguage` value BEFORE extraction starts and re-check
-     * right BEFORE `importLegacyData()` runs. If the value changed while extraction was
-     * in flight, `displayLanguage` is omitted from the imported payload.
-     */
-    getCurrentDisplayLanguage?: () => string | undefined | null;
-    /**
-     * Explicit predicate indicating the user already configured or modified `displayLanguage`.
-     * When true at import time, `displayLanguage` is skipped while calendar records still import.
-     */
-    isDisplayLanguageModified?: () => boolean;
     /**
      * Generic per-field predicate indicating a setting key was modified during activation.
      */
@@ -76,28 +64,8 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
         && typeof (value as PromiseLike<T>).then === 'function';
 }
 
-interface CapturedSettingsSnapshot {
-    hasInitialDisplayLanguage: boolean;
-    initialDisplayLanguage: string | undefined | null;
-}
-
-function captureSettingsSnapshot(guard?: LegacyMigrationSettingsGuard): CapturedSettingsSnapshot {
-    if (!guard?.getCurrentDisplayLanguage) {
-        return { hasInitialDisplayLanguage: false, initialDisplayLanguage: undefined };
-    }
-    try {
-        return {
-            hasInitialDisplayLanguage: true,
-            initialDisplayLanguage: guard.getCurrentDisplayLanguage(),
-        };
-    } catch {
-        return { hasInitialDisplayLanguage: false, initialDisplayLanguage: undefined };
-    }
-}
-
 function filterProtectedLegacyData(
     data: LegacyMigrationData,
-    snapshot: CapturedSettingsSnapshot,
     guard: LegacyMigrationSettingsGuard | undefined,
     log: (msg: string) => void,
 ): LegacyMigrationData {
@@ -115,44 +83,19 @@ function filterProtectedLegacyData(
         }
     }
 
-    if (data.displayLanguage !== undefined) {
-        let modifiedDuringActivation = false;
-        if (snapshot.hasInitialDisplayLanguage && guard.getCurrentDisplayLanguage) {
-            try {
-                const currentLang = guard.getCurrentDisplayLanguage();
-                if (currentLang !== snapshot.initialDisplayLanguage) {
-                    modifiedDuringActivation = true;
-                }
-            } catch {
-                // Fail safe: if we cannot read current setting after an async flight, do not overwrite.
-                modifiedDuringActivation = true;
-            }
-        }
-        const explicitlyProtected = Boolean(
-            guard.isDisplayLanguageModified?.()
-            || guard.isSettingModified?.('displayLanguage'),
-        );
-        if (modifiedDuringActivation || explicitlyProtected) {
-            log('Legacy migration: skipped displayLanguage to preserve user-modified setting');
-        } else {
-            filtered.displayLanguage = data.displayLanguage;
-        }
-    }
-
     return filtered;
 }
 
 function hasImportableLegacyFields(data: LegacyMigrationData): boolean {
-    return data.dailyStoreState !== undefined || data.displayLanguage !== undefined;
+    return data.dailyStoreState !== undefined;
 }
 
 function applyLegacyMigrationResultSync(
     result: LegacyMigrationResult,
     options: LegacyMigrationRunnerOptions,
-    snapshot: CapturedSettingsSnapshot,
 ): LegacyMigrationResult {
     if (result.status === 'imported' && result.data) {
-        const safeData = filterProtectedLegacyData(result.data, snapshot, options.settingsGuard, options.log);
+        const safeData = filterProtectedLegacyData(result.data, options.settingsGuard, options.log);
         if (hasImportableLegacyFields(safeData)) {
             void options.importLegacyData(safeData);
         }
@@ -180,8 +123,6 @@ export async function runLegacyMigrationOnceAsync(
         return null;
     }
 
-    const snapshot = captureSettingsSnapshot(options.settingsGuard);
-
     let result: LegacyMigrationResult;
     try {
         result = await options.extractLegacyData();
@@ -192,7 +133,7 @@ export async function runLegacyMigrationOnceAsync(
     }
 
     if (result.status === 'imported' && result.data) {
-        const safeData = filterProtectedLegacyData(result.data, snapshot, options.settingsGuard, options.log);
+        const safeData = filterProtectedLegacyData(result.data, options.settingsGuard, options.log);
         try {
             if (hasImportableLegacyFields(safeData)) {
                 await options.importLegacyData(safeData);
@@ -226,14 +167,13 @@ export function runLegacyMigrationOnce(options: LegacyMigrationRunnerOptions): L
         return null;
     }
 
-    const snapshot = captureSettingsSnapshot(options.settingsGuard);
 
     const extracted = options.extractLegacyData();
     if (isPromiseLike<LegacyMigrationResult>(extracted)) {
         void Promise.resolve(extracted)
             .then(async (result) => {
                 if (result.status === 'imported' && result.data) {
-                    const safeData = filterProtectedLegacyData(result.data, snapshot, options.settingsGuard, options.log);
+                    const safeData = filterProtectedLegacyData(result.data, options.settingsGuard, options.log);
                     if (hasImportableLegacyFields(safeData)) {
                         await options.importLegacyData(safeData);
                     }
@@ -253,7 +193,7 @@ export function runLegacyMigrationOnce(options: LegacyMigrationRunnerOptions): L
         return null;
     }
 
-    return applyLegacyMigrationResultSync(extracted, options, snapshot);
+    return applyLegacyMigrationResultSync(extracted, options);
 }
 
 function buildOldAntigravityDbCandidatePath(): string {
@@ -305,7 +245,7 @@ export async function extractLegacyDataAsync(
     if (!dbPath) { return { status: 'not_found' }; }
     await new Promise<void>(resolve => setImmediate(resolve));
     const read = readSqliteRows(dbPath, db => db.prepare(
-        "SELECT json_extract(CAST(value AS TEXT), '$.dailyStoreState') AS daily, json_extract(CAST(value AS TEXT), '$.displayLanguage') AS language FROM ItemTable WHERE key = ? LIMIT 1",
+        "SELECT json_extract(CAST(value AS TEXT), '$.dailyStoreState') AS daily FROM ItemTable WHERE key = ? LIMIT 1",
     ).all('AGI-is-going-to-arrive.antigravity-context-monitor').map(row => {
         const data: LegacyMigrationData = {};
         if (typeof row.daily === 'string') {
@@ -313,7 +253,6 @@ export async function extractLegacyDataAsync(
             if (!daily || typeof daily !== 'object' || Array.isArray(daily)) { throw new Error('Invalid daily store'); }
             data.dailyStoreState = daily;
         }
-        if (typeof row.language === 'string' && row.language) { data.displayLanguage = row.language; }
         return data;
     }), { appSupportDir: options.appSupportDir, sqliteOpen: options.sqliteOpen });
     if (read.sqliteLineageStatus === 'degraded_fallback') {

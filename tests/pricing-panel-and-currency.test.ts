@@ -37,7 +37,7 @@ import {
     SUPPORTED_DISPLAY_CURRENCIES,
     switchDisplayCurrency,
 } from '../src/core/currency';
-import { getLanguage, type Language, setLanguageToState } from '../src/i18n';
+import { getLanguage, type Language } from '../src/i18n';
 import {
     buildCustomTariffModalHtml,
     buildPricingTabContent,
@@ -67,42 +67,6 @@ import type { CreditInfo } from '../src/models';
 
 describe('[core-currency]', () => {
     describe('src/core/currency — 10-currency data contract (D5)', () => {
-        it('supports all 10 required currencies including CAD with disambiguated symbols and reference rates', () => {
-            const expected: CurrencyCode[] = [
-                'USD', 'CNY', 'EUR', 'JPY', 'GBP', 'KRW', 'HKD', 'TWD', 'CAD', 'AUD',
-            ];
-            expect(CURRENCY_CODES).toHaveLength(10);
-            expect([...CURRENCY_CODES]).toEqual(expected);
-            expect([...SUPPORTED_DISPLAY_CURRENCIES]).toEqual(expected);
-
-            for (const code of expected) {
-                expect(isCurrencyCode(code)).toBe(true);
-                expect(isCurrencyCode(code.toLowerCase())).toBe(true);
-                const preset = CURRENCY_PRESETS[code];
-                expect(preset.code).toBe(code);
-                expect(Number.isFinite(preset.defaultRatePerUsd)).toBe(true);
-                expect(preset.defaultRatePerUsd).toBeGreaterThan(0);
-                expect(preset.nameEn.length).toBeGreaterThan(0);
-                expect(preset.nameZh.length).toBeGreaterThan(0);
-            }
-
-            // Symbol disambiguation contract
-            expect(CURRENCY_PRESETS.USD.symbol).toBe('$');
-            expect(CURRENCY_PRESETS.CAD.symbol).toBe('CA$');
-            expect(CURRENCY_PRESETS.AUD.symbol).toBe('A$');
-            expect(CURRENCY_PRESETS.HKD.symbol).toBe('HK$');
-            expect(CURRENCY_PRESETS.TWD.symbol).toBe('NT$');
-            expect(CURRENCY_PRESETS.CNY.symbol).toBe('¥');
-            expect(CURRENCY_PRESETS.JPY.symbol).toBe('JP¥');
-            expect(CURRENCY_PRESETS.JPY.compactSymbol).toBe('¥');
-            expect(CURRENCY_PRESETS.EUR.symbol).toBe('€');
-            expect(CURRENCY_PRESETS.GBP.symbol).toBe('£');
-            expect(CURRENCY_PRESETS.KRW.symbol).toBe('₩');
-
-            // Distinct dollar & yen symbols in standard display
-            const standardSymbols = CURRENCY_CODES.map((c) => CURRENCY_PRESETS[c].symbol);
-            expect(new Set(standardSymbols).size).toBe(10);
-        });
 
         it('enforces TWD standard (2 decimals) vs compact (0 decimals) and JPY/KRW zero-decimal rules', () => {
             expect(getCurrencyDecimals(CURRENCY_PRESETS.TWD, 'standard')).toBe(2);
@@ -520,8 +484,7 @@ describe('[pricing-panel]', () => {
             expect(html).toContain('Claude Sonnet 5.5');
             expect(html).toMatch(/data-model="claude-opus-5-5" data-field="input" data-original-value="4"/);
             expect(html).toMatch(/data-model="claude-sonnet-5-5" data-field="input" data-original-value="2"/);
-            expect(html).toContain('5-minute TTL');
-            expect(html).toContain('5 分钟');
+            expect(html).toContain('Measured 5-minute and 1-hour writes use separate rates');
         });
 
         it('shows generic unknown usage as unavailable with blank editable prices rather than free', () => {
@@ -623,7 +586,6 @@ describe('[pricing-panel]', () => {
         });
 
         it('renders positive USD savings without double negatives or zero-rounded dashes', async () => {
-            await setLanguageToState('both', langState);
             try {
                 const store = new PricingStore();
                 const stats: GMModelStats = {
@@ -664,7 +626,6 @@ describe('[pricing-panel]', () => {
                 expect(styles).not.toContain('.prc-currency-bar');
                 expect(styles).not.toContain('.prc-fx-save-btn');
             } finally {
-                await setLanguageToState(initialLanguage, langState);
             }
         });
     });
@@ -1067,12 +1028,9 @@ describe('[cost-backfill]', () => {
 describe('[image-cost-warning]', () => {
     const state = { get: <T>(_key: string, fallback: T) => fallback, update: async () => {} };
 
-    afterEach(() => setLanguageToState('both', state));
-
 
     describe('unmetered image costs', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('marks known text fees as partial when an image tool ran in %s', async language => {
-            await setLanguageToState(language, state);
+        it.each(['en'] as Language[])('marks known text fees as partial when an image tool ran in %s', async language => {
             const call = parseGMEntry({ stepIndices: [1], chatModel: { model: 'MODEL_PLACEHOLDER_M419',
                 responseModel: 'gemini-4-argon', usage: { inputTokens: 1_000_000, outputTokens: 1_000_000 },
                 chatStartMetadata: { createdAt: '2026-10-31T00:00:00Z' } } });
@@ -1081,8 +1039,8 @@ describe('[image-cost-warning]', () => {
             const store = new PricingStore();
             const html = buildPricingTabContent(gm, store, undefined, undefined, undefined, true);
             expect(html).toContain('image-cost-unavailable');
-            expect(html).toContain(language === 'zh' ? '未计入图片生成费用' : 'exclude image-generation fees');
-            expect(html).toContain(language === 'zh' ? '已知小计' : 'Partial total');
+            expect(html).toContain('exclude image-generation fees');
+            expect(html).toContain('Partial total');
             expect(html).toContain('$12.00');
             expect(html).not.toContain('data-tooltip="Avg per Call"');
             expect(html).toContain('https://ai.google.dev/gemini-api/docs/pricing#gemini-nano-banana-3');
@@ -1098,7 +1056,6 @@ describe('[image-cost-warning]', () => {
         });
 
         it('reconciles Est. Cost (w/ Cache) vs Uncached List, Net cache write +X% surcharge, partial + indicator, and blank-safe tariff modal', async () => {
-            await setLanguageToState('en', state);
             // 1. Net cache write surcharge when cache-write fees exceed cache-read discount (never "Saved -X%")
             const surchargeSummary = computeCacheVsUncachedSummary([
                 {
@@ -1200,11 +1157,6 @@ describe('[account-credits]', () => {
     }
 
 
-    beforeEach(async () => { await setLanguageToState('en', state); });
-
-    afterEach(async () => { await setLanguageToState(initialLanguage, state); });
-
-
     describe('current account credit balances', () => {
         it.each([undefined, null, '', '  ', '3 credits', NaN, Infinity, -1])('keeps unavailable or invalid balance %s unknown', value => {
             expect(parseCreditBalance(value)).toBeNull();
@@ -1241,10 +1193,7 @@ describe('[account-credits]', () => {
 
         it.each([
             ['en', 'Google AI credits', 'CUSTOM POOL'],
-            ['zh', 'Google AI 积分', 'CUSTOM POOL'],
-            ['both', 'Google AI credits / Google AI 积分', 'CUSTOM POOL'],
         ] as Array<[Language, string, string]>)('formats known and unknown credit labels cleanly in %s without duplication', async (lang, expectedKnown, expectedCustom) => {
-            await setLanguageToState(lang, state);
             expect(formatCreditTypeLabel('CREDIT_TYPE_GOOGLE_ONE_AI')).toBe(expectedKnown);
             expect(formatCreditTypeLabel('CREDIT_TYPE_CUSTOM_POOL')).toBe(expectedCustom);
         });

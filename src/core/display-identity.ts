@@ -81,7 +81,6 @@ export interface DisplayProjectionOptions {
     /** Ephemeral host secret, stable for this panel/runtime only. */
     readonly secret: Uint8Array;
     readonly scope: DisplayScope;
-    readonly language: Language;
     readonly fallbackAuthority?: string;
     /** Local account names, addresses and other host-known identifiers. */
     readonly protectedTerms?: readonly string[];
@@ -144,14 +143,13 @@ function labelSanitizer(protectedTerms: readonly string[]) {
 
 /** Create once per render from current host data. No mutable/global label cache or serialization. */
 export function createDisplayIdentityProjection(options: DisplayProjectionOptions) {
-    const { scope, secret, language, fallbackAuthority } = options;
+    const { scope, secret, fallbackAuthority } = options;
     if (secret.byteLength < 16) { throw new Error('Missing display identity secret'); }
     const policy = resolveDisplayPolicy(scope);
     const key = createHmac('sha256', secret).update(JSON.stringify(['display-v1', scope.host, scope.windowId])).digest();
     const handle = (kind: 's' | 'w' | 'r', value: string) =>
         kind + ':' + createHmac('sha256', key).update(kind + ':' + value).digest('hex').slice(0, 24);
     const label = labelSanitizer(policy === 'local' ? options.protectedTerms ?? [] : []);
-    const bi = (en: string, zh: string) => language === 'zh' ? zh : language === 'both' ? en + ' / ' + zh : en;
     const alias = (kind: string, id: string) => kind + ' #' + id.slice(2, 8).toUpperCase();
     const workspaces = new Map<string, WorkspaceDisplayIdentity>();
 
@@ -174,7 +172,7 @@ export function createDisplayIdentityProjection(options: DisplayProjectionOption
         const short = policy === 'local' ? label(projectBasename(unknown ? repo : uri), 48) : '';
         const workspaceAttributed = !unknown || !!repo;
         const workspaceLabel = short || (!workspaceAttributed
-            ? bi('Unattributed', '未归属') : alias(bi('Project', '项目'), workspaceHandle));
+            ? 'Unattributed' : alias('Project', workspaceHandle));
         const result = Object.freeze({ workspaceHandle, workspaceLabel, workspaceAttributed });
         workspaces.set(identityKey, result);
         return result;
@@ -190,7 +188,7 @@ export function createDisplayIdentityProjection(options: DisplayProjectionOption
             ? label(raw, 90) : '';
         return Object.freeze({
             ...project, sessionHandle,
-            sessionLabel: title || alias(bi('Session', '会话'), sessionHandle),
+            sessionLabel: title || alias('Session', sessionHandle),
         });
     }
 
@@ -362,7 +360,7 @@ export function buildDisplayMetadata(options: DisplayProjectionOptions, history:
             const last = calls[calls.length - 1];
             const alias = projection.session({ cascadeId }).sessionLabel;
             const sessionLabel = projection.policy === 'local' && identity.sessionLabel === alias
-                ? [options.language === 'zh' ? '历史' : 'History', last.modelDisplay || last.responseModel,
+                ? ['History', last.modelDisplay || last.responseModel,
                     last.createdAt.slice(0, 10), alias.slice(-7)].filter(Boolean).join(' · ')
                 : identity.sessionLabel;
             sessions.set(cascadeId, { ...(tr && sessions.get(cascadeId)), ...identity, ...project, sessionLabel });

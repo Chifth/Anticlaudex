@@ -60,7 +60,7 @@ describe('member costs follow recorded calls', () => {
         expect(today).not.toContain('data-swarm-group-total="0"');
     });
 
-    it.each(['en', 'zh', 'both'] as const)('distinguishes missing calls, missing prices and priced zero and hides identities in %s', language => {
+    it.each(['en'] as const)('distinguishes missing calls, missing prices and priced zero and hides identities in %s', language => {
         const summary = aggregateSwarmGroupCost({ rootId: group.rootId, memberIds: group.memberIds, calls: [
             { cascadeId: 'root', costUsd: 2, logicalCallId: 'root-call' },
             { cascadeId: 'free', costUsd: 0, logicalCallId: 'free-call' },

@@ -70,7 +70,7 @@ import { buildGMSummaryFromLedger, flushLateDaysToDailyStore, performDailyArchiv
 import { ledgerDedupKey } from '../src/gm/tracker';
 import type { ActivitySummary } from '../src/activity-tracker';
 import * as vscode from 'vscode';
-import { getLanguage, setLanguageToState, tBiHtml } from '../src/i18n';
+import { getLanguage } from '../src/i18n';
 import {
     extractOverviewTelemetry,
     formatCompactTokens,
@@ -1760,16 +1760,16 @@ describe('[v118-telemetry-and-runway]', () => {
         });
 
         it.each([
-            [0.71, 0.71, '5h', 71, '5 小时配额剩余'],
-            [null, 0.71, '7d', 71, '每周配额剩余'],
-            [0, undefined, '5h', 0, '5 小时配额剩余'],
-            [1.2, -0.5, null, null, '配额暂无数据'],
-        ] as const)('describes the observed window for automatic selection with %s and %s', (fiveHour, weekly, window, pct, zh) => {
+            [0.71, 0.71, '5h', 71, '5-hour quota remaining'],
+            [null, 0.71, '7d', 71, 'Weekly quota remaining'],
+            [0, undefined, '5h', 0, '5-hour quota remaining'],
+            [1.2, -0.5, null, null, 'Quota unavailable'],
+        ] as const)('describes the observed window for automatic selection with %s and %s', (fiveHour, weekly, window, pct, label) => {
             const projection = projectQuotaDisplay({
                 windowMode: 'tightest', directionMode: 'remaining',
                 window5h: { remainingFraction: fiveHour }, window7d: { remainingFraction: weekly },
             });
-            expect(projection).toMatchObject({ effectiveWindow: window, displayPct: pct, metricLabelZh: zh });
+            expect(projection).toMatchObject({ effectiveWindow: window, displayPct: pct, metricLabelEn: label });
         });
 
         it('projects 5h, 7d, and tightest quota percentages cleanly for remaining and used modes with explicit tags', () => {
@@ -1793,9 +1793,7 @@ describe('[v118-telemetry-and-runway]', () => {
                 usedPct: 75,
                 displayPct: 25,
                 directionLabelEn: 'Remaining',
-                directionLabelZh: '剩余',
                 windowLabelEn: 'Weekly quota',
-                windowLabelZh: '每周配额',
                 timeToResetMs: 4 * DAY,
                 isUnavailable: false,
             });
@@ -1815,9 +1813,7 @@ describe('[v118-telemetry-and-runway]', () => {
                 usedPct: 40,
                 displayPct: 40,
                 directionLabelEn: 'Used',
-                directionLabelZh: '已用',
                 windowLabelEn: '5-hour quota',
-                windowLabelZh: '5 小时配额',
                 isUnavailable: false,
             });
 
@@ -2331,12 +2327,8 @@ describe('[monitor-overview]', () => {
         return store;
     }
 
-
-    beforeEach(async () => { await setLanguageToState('en', state); });
-
     afterEach(async () => {
         vi.restoreAllMocks();
-        await setLanguageToState(initialLanguage, state);
     });
 
 
@@ -2353,7 +2345,8 @@ describe('[monitor-overview]', () => {
             manager.update(usage());
             const tooltip = item.tooltip as vscode.MarkdownString;
             expect(tooltip.isTrusted).toEqual({
-                enabledCommands: [MONITOR_COMMAND, 'anticlaudex.refresh', 'anticlaudex.configureProviders', 'anticlaudex.connectClaudeBridge'],
+                enabledCommands: [MONITOR_COMMAND, 'anticlaudex.refresh', 'anticlaudex.configureProviders', 'anticlaudex.connectClaudeBridge',
+                    'anticlaudex.markAllAgentsRead', 'anticlaudex.compactCurrentContext', 'anticlaudex.transferContext'],
             });
             expect(tooltip.value.match(/Gemini[^|\n]*\|[^|\n]*\*\*52%\*\*/g)).toHaveLength(1);
             expect(tooltip.value).toContain('Gemini 4 Neon \\(Extra High\\)');
@@ -2417,7 +2410,7 @@ describe('[monitor-overview]', () => {
             // Unknown credits (null) -> never show 0 in status bar or hover; Gemini untouched must NOT inherit Claude's reset.
             manager.setCredits(null);
             manager.update(usage({ model: 'MODEL_PLACEHOLDER_M532', modelDisplayName: 'Gemini 4 Neon (High)' }));
-            expect(item.text).toContain('$(layers) 100%');
+            expect(item.text).toContain('Gemini 100%');
             expect(item.text).not.toContain('$(clock)');
             expect(item.text).not.toContain('$(zap)');
             const unknownHover = (item.tooltip as vscode.MarkdownString).value;
@@ -2428,7 +2421,7 @@ describe('[monitor-overview]', () => {
             // Explicit 0 credits -> displayed accurately as 0.
             manager.setCredits(0);
             manager.update(usage({ model: 'MODEL_PLACEHOLDER_M532', modelDisplayName: 'Gemini 4 Neon (High)' }));
-            expect(item.text).toContain('$(zap) 0');
+            expect(create.mock.results.map(r => r.value.text).join(' ')).toContain('$(zap) 0');
             expect((item.tooltip as vscode.MarkdownString).value).toContain('**AI credits** · **0**');
 
             // Unknown credits with billing day configured -> discloses Not reported instead of 0.
@@ -2504,9 +2497,21 @@ describe('[monitor-overview]', () => {
             expect(formatCreditExpiry(0)).toBe('Expires today');
             expect(formatQuotaEffort('xhigh')).toBe('Extra High');
             expect(formatQuotaEfforts(['low', 'medium', 'high', 'xhigh'])).toBe('Low · Medium · High · Extra High');
-            await setLanguageToState('zh', state);
-            expect(resetCountdown(now + 3_600_000, now)).toBe('1 小时');
-            expect(formatQuotaEfforts(['low', 'xhigh'])).toBe('低 · 超高');
+            expect(resetCountdown(now + 3_600_000, now)).toBe('1h');
+            expect(formatQuotaEfforts(['low', 'xhigh'])).toBe('Low · Extra High');
+        });
+
+        it('keeps active context controls and budget warnings alongside provider cards', () => {
+            const html = buildOverviewTabContent(usage({ contextUsed: 480_000 }),
+                [config(neon, 'Gemini 4 Neon (XHigh)', 0.35)], null, 0, { state: 'active' }, now,
+                { lockToMainAgent: true, headroomTurns: 3 });
+            expect(html).toContain('data-overview-all-providers');
+            expect(html).toContain('data-headroom-turns="3"');
+            expect(html).toMatch(/id="lockRootBtn"[^>]+aria-pressed="true"/);
+            for (const id of ['lockRootBtn', 'overview-context-heading', 'ovMeasurement', 'overview-session-diagnostics']) {
+                expect(html.split(`id="${id}"`)).toHaveLength(2);
+            }
+            expect(html).toContain('data-context-budget-warning="true"');
         });
 
         it('shows no stale metrics during disconnect and no invented zero/limit in an empty session', () => {
@@ -2543,22 +2548,6 @@ describe('[monitor-overview]', () => {
                 config('unknown-two', 'Unknown B', 0.25),
             ]);
             expect(groups.map(group => group.label)).toEqual(['Unknown B', 'Unknown A']);
-        });
-
-        it('handles malformed limits and translates the Extra label and status actions in bilingual mode', async () => {
-            await setLanguageToState('both', state);
-            const malformed = usage({ contextUsed: Infinity, contextLimit: 0 });
-            expect(getContextReading(malformed)).toEqual({ used: null, limit: null, percent: null });
-            const html = buildOverviewTabContent(malformed, [], null);
-            const text = html.replace(/<[^>]+>/g, '');
-            expect(html).toContain(tBiHtml('Live Conversation Status', '当前对话实时状态'));
-            expect(text).toContain('Live Conversation Status / 当前对话实时状态');
-            expect(html).toContain('Gemini 4 Neon (Extra High / 超高)');
-            const quotaAction = html.match(/<button [^>]*data-overview-target="models"[^>]*>[\s\S]*?<\/button>/)?.[0];
-            expect(quotaAction).toContain(tBiHtml('View quotas', '查看配额'));
-            expect(text).toContain('View quotas / 查看配额');
-            expect(html).not.toContain('令牌');
-            expect(html).not.toMatch(/NaN|Infinity|role="meter"/);
         });
     });
 
@@ -2878,67 +2867,6 @@ describe('[monitor-overview]', () => {
             expect(formatCompactTokens(14_500)).toBe('14.5k');
             expect(formatCompactTokens(1_200_000)).toBe('1.2M');
         });
-
-        it('renders clean localized telemetry copy with zero forbidden 令牌 across en, zh, and both', async () => {
-            const summary = makeGMSummary([
-                {
-                    cascadeId: 'conv-i18n',
-                    calls: [
-                        gmCall({
-                            model: 'MODEL_PLACEHOLDER_UNPRICED_999',
-                            modelDisplay: 'Unpriced Model',
-                            responseModel: 'unpriced-model',
-                            inputTokens: 10_000,
-                            cacheReadTokens: 90_000,
-                            outputTokens: 500,
-                            thinkingTokens: 300,
-                            responseTokens: 200,
-                            ttftSeconds: 0.65,
-                            streamingSeconds: 10,
-                        }),
-                    ],
-                },
-            ]);
-
-            for (const lang of ['en', 'zh', 'both'] as const) {
-                await setLanguageToState(lang, state);
-                const html = buildOverviewTabContent(
-                    usage({ cascadeId: 'conv-i18n' }),
-                    [],
-                    null,
-                    0,
-                    { state: 'active' },
-                    now,
-                    { gmSummary: summary },
-                );
-                expect(html).not.toContain('令牌');
-                expect(html).not.toMatch(/NaN|Infinity/);
-                expect(html).toContain('90k tokens');
-                if (lang === 'en') {
-                    expect(html).toContain('Speed');
-                    expect(html).toContain('First Token');
-                    expect(html).toContain('cached 650ms');
-                    expect(html).toContain('Cache Reuse');
-                    expect(html).toContain('Cache Saved');
-                    expect(html).toContain('Warm');
-                } else if (lang === 'zh') {
-                    expect(html).toContain('生成速度');
-                    expect(html).toContain('首字响应');
-                    expect(html).toContain('缓存首字 650ms');
-                    expect(html).not.toContain('cached 650ms');
-                    expect(html).toContain('上文复用');
-                    expect(html).toContain('复用节省');
-                    expect(html).toContain('热缓存（命中）');
-                } else {
-                    expect(html).toContain(tBiHtml('Speed', '生成速度'));
-                    expect(html).toContain(tBiHtml('First Token', '首字响应'));
-                    expect(html).toContain(tBiHtml('cached 650ms', '缓存首字 650ms'));
-                    expect(html).toContain(tBiHtml('Cache Reuse', '上文复用'));
-                    expect(html).toContain(tBiHtml('Cache Saved', '复用节省'));
-                    expect(html).toContain(tBiHtml('Warm', '热缓存（命中）'));
-                }
-            }
-        });
     });
 
 
@@ -2996,8 +2924,7 @@ describe('[monitor-overview]', () => {
                 },
             });
 
-            for (const lang of ['en', 'zh', 'both'] as const) {
-                await setLanguageToState(lang, state);
+            for (const lang of ['en'] as const) {
                 const html = buildCalendarTabContent(store, 2026, 11);
                 expect(html).toContain('id="cal-detail-2026-11-18"');
                 expect(html).toContain('id="clearCalendarBtn"');
@@ -3015,7 +2942,6 @@ describe('[monitor-overview]', () => {
             }
 
             // Verify legacy model row itself does not emit a speed chip
-            await setLanguageToState('en', state);
             const enHtml = buildCalendarTabContent(store, 2026, 11);
             const legacyIdx = enHtml.indexOf('Legacy Model');
             expect(legacyIdx).toBeGreaterThan(-1);
@@ -3121,18 +3047,18 @@ describe('[monitor-overview]', () => {
             expect(thinkOnly.outputResponseCostUsd).toBe(0);
             expect(thinkOnly.actualTotalCostUsd).toBeCloseTo(0.0005, 10);
 
-            // Residual write preservation ('unknown_assumed_5m'), negative net savings on 1h write surcharge, and 1e-310 guard
+            // Residual write preservation ('unclassified'), negative net savings on 1h write surcharge, and 1e-310 guard
             const claudeWrite = computePromptCacheMetrics({
                 model: 'claude-opus-5-5-high',
                 createdAt: '2026-11-10T00:00:00Z',
                 inputTokens: 10_000,
                 cacheReadTokens: 0,
                 cacheCreationTokens: 100_000,
-                cacheCreation1hTokens: 60_000, // 40_000 residual -> assumed 5m ($5/M) + 60_000 @ 1h ($8/M)
+                cacheCreation1hTokens: 60_000, // 40_000 unclassified, only the measured 60_000 have a tariff
             });
-            expect(claudeWrite.writeTtlAttribution).toBe('unknown_assumed_5m');
+            expect(claudeWrite.writeTtlAttribution).toBe('unclassified');
             expect(claudeWrite.unclassifiedWriteTokens).toBe(40_000);
-            expect(claudeWrite.effectiveWrite5mTokens).toBe(40_000);
+            expect(claudeWrite.effectiveWrite5mTokens).toBe(0);
             expect(claudeWrite.effectiveWrite1hTokens).toBe(60_000);
             expect(claudeWrite.netCacheSavingsUsd!).toBeLessThan(0);
 

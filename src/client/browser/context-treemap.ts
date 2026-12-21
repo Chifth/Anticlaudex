@@ -2,7 +2,7 @@
 import {
     buildCtxInspectorDrawerHtml, type ContentPartitionKey, type CtxInspectorDrawerData,
 } from '../../core/ctx-inspector-drawer';
-import { isLanguage, setLanguageInMemory, tBi } from '../../i18n-core';
+
 import { esc } from '../../webview-helpers';
 import { stableSession } from '../../webview-sessions-data';
 import { CONTEXT_PAGE_SIZE, lastCompressionIndex, renderHistory, type ContextPoint } from '../../webview-context-history';
@@ -55,8 +55,6 @@ export function mountContextTabController(options: ContextTabClientOptions): Con
     let disposed = false;
 
     function syncLanguage() {
-        const language = doc.body.dataset.viewLang || doc.body.dataset.lang;
-        if (isLanguage(language)) { setLanguageInMemory(language); }
     }
 
     // Derive native tips from accessible names, including the legend shared by all 400 cells.
@@ -375,7 +373,7 @@ export function mountContextTabController(options: ContextTabClientOptions): Con
             selected = ctxRequest;
             if (!options.onOpenRequest?.(root()?.dataset.sessionHandle || '', ctxRequest)) {
                 const status = find('#ctxRequestStatus');
-                if (status) { status.textContent = tBi('Request no longer available.', '当前已无法查看该请求。'); }
+                if (status) { status.textContent = 'Request no longer available.'; }
             }
         } else if (ctxFilter !== undefined || partitionKey) {
             if (el.id === 'ctxLocateLargestBtn' && partitionKey) {

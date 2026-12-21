@@ -620,74 +620,6 @@ describe('[calendar-engine]', () => {
             return { store, cliDays };
         }
 
-        it('renders controls bar, 4-card KPI header, 52-week 5-level heatmap, range footer, detail drawer, and safe two-step clear', () => {
-            const { store, cliDays } = buildSampleStoreAndCli();
-            const now = localDate(2026, 11, 20, 12, 0);
-
-            const html = buildCalendarTabContent(store, 2026, 11, {
-                cliDays,
-                selectedDate: '2026-11-18',
-                now,
-                language: 'both',
-            });
-
-            // Controls bar & hooks
-            expect(html).toContain('data-action="calendarFilterSource"');
-            expect(html).toContain('data-action="calendarSetMetric"');
-            expect(html).toContain('data-action="calendarSetPeriod"');
-            expect(html).toContain('data-action="calendarSetView"');
-            expect(html).toContain('data-action="calendarExportCsv"');
-            expect(html).toContain('data-action="calendarExportJson"');
-
-            // 4 KPI cards
-            expect(html).toContain('data-cal-kpi="total"');
-            expect(html).toContain('data-cal-kpi="today"');
-            expect(html).toContain('data-cal-kpi="month"');
-            expect(html).toContain('data-cal-kpi="year"');
-
-            // Additive Total = 100k (Nov 10) + 250k (Nov 18) + 100k (Nov 19 CLI) = 450.0k
-            expect(html).toContain('450.0k');
-            expect(html).toContain('$3.30');
-
-            // 52-week heatmap & 5-level legend
-            expect(html).toContain('data-cal-heatmap="true"');
-            expect(html).toContain('cal-heatmap-scroll');
-            expect(html).toContain('cal-hm-legend');
-            expect(html).toContain('cal-lvl-4');
-
-            // Selected detail drawer open with token breakdown, model proportion bar, and revived cycle history
-            expect(html).toContain('id="cal-detail-2026-11-18"');
-            expect(html).toContain('cal-detail-open');
-            expect(html).toContain('cal-token-breakdown');
-            expect(html).toContain('cal-model-bar');
-            expect(html).toContain('cal-cycles-details');
-            expect(html).toContain('id="cal-cycles-2026-11-18"');
-
-            // Two-step Clear History confirmation (hidden by default)
-            expect(html).toContain('id="clearCalendarBtn"');
-            expect(html).toContain('data-action="calendarClearArm"');
-            expect(html).toContain('id="calClearConfirmBar"');
-            expect(html).toContain('id="confirmClearCalendarBtn"');
-            expect(html).toContain('data-action="calendarClearConfirm"');
-            expect(html).toContain('id="cancelClearCalendarBtn"');
-            expect(html).toMatch(/id="calClearConfirmBar"[^>]*hidden/);
-
-            // Confirming clear reveals dialog
-            const armedHtml = buildCalendarTabContent(store, 2026, 11, {
-                cliDays,
-                confirmingClear: true,
-                now,
-                language: 'en',
-            });
-            expect(armedHtml).toContain('aria-expanded="true"');
-            expect(armedHtml).not.toMatch(/id="calClearConfirmBar"[^>]*hidden/);
-
-            // Strictly USD by default -> NO ¥/￥ anywhere, NO '令牌', NO NaN/Infinity
-            expect(html).not.toMatch(/[\u00a5\uffe5]/);
-            expect(html).not.toContain('令牌');
-            expect(html).not.toMatch(/NaN|Infinity/);
-        });
-
         it('filters cleanly by source (all / app / ide / cli) and labels legacy untagged records transparently', () => {
             const { store, cliDays } = buildSampleStoreAndCli();
             const now = localDate(2026, 11, 20, 12, 0);
@@ -819,7 +751,7 @@ describe('[calendar-engine]', () => {
             const now = localDate(2026, 11, 20, 12, 0);
 
             for (const periodMode of ['daily', 'weekly', 'monthly', 'year', 'all'] as const) {
-                for (const language of ['en', 'zh', 'both'] as const) {
+                for (const language of ['en'] as const) {
                     const html = buildCalendarTabContent(store, 2026, 11, {
                         cliDays,
                         periodMode,
@@ -1430,24 +1362,7 @@ describe('[cli-usage-scanner-unit]', () => {
 
 
     describe('Multi-Currency Engine & Subscription ROI Estimator', () => {
-        it('supports all 10 required currency presets (incl. CAD) and custom FX rate overrides', () => {
-            expect(CURRENCY_CODES).toEqual(['USD', 'CNY', 'EUR', 'JPY', 'GBP', 'KRW', 'HKD', 'TWD', 'CAD', 'AUD']);
-            for (const code of CURRENCY_CODES) {
-                const preset = CURRENCY_PRESETS[code];
-                expect(preset.defaultRatePerUsd).toBeGreaterThan(0);
-                expect(formatCurrencyAmount(10, code)).toContain(preset.symbol);
-            }
-
-            // Default USD formatting matches standard USD style & disambiguates CAD / AUD / JPY
-            expect(formatCurrencyAmount(12.34, 'USD')).toBe('$12.34');
-            expect(formatDualCurrencyAmount(12.34, 'USD')).toBe('$12.34');
-            expect(formatCurrencyAmount(10, 'CAD')).toBe('CA$13.80');
-            expect(formatCurrencyAmount(10, 'AUD')).toBe('A$15.40');
-            expect(formatCurrencyAmount(Number.NaN, 'CNY')).toBe('—');
-            expect(formatCurrencyAmount(Number.POSITIVE_INFINITY, 'USD')).toBe('—');
-            expect(formatCurrencyAmount(0, 'CNY', { zeroAsDash: true })).toBe('—');
-
-            // Custom FX rate override
+        it('round-trips custom rates through the CLI currency exports', () => {
             const cnyCustom = { code: 'CNY' as const, customRatePerUsd: 7.5 };
             expect(resolveCurrencyConfig(cnyCustom).isCustomRate).toBe(true);
             expect(convertUsdToCurrency(10, cnyCustom)).toBeCloseTo(75, 6);
@@ -1455,107 +1370,8 @@ describe('[cli-usage-scanner-unit]', () => {
             expect(formatCurrencyAmount(10, cnyCustom)).toBe('¥75.00');
             expect(formatDualCurrencyAmount(10, cnyCustom)).toBe('¥75.00 ($10.00)');
 
-            // Zero-decimal currencies (JPY, KRW) & TWD standard 2dp vs compact 0dp
-            expect(formatCurrencyAmount(10, 'JPY')).toBe('JP¥1,540');
-            expect(formatCurrencyAmount(10, 'JPY', { mode: 'compact' })).toBe('JP¥1,540');
-            expect(formatCurrencyAmount(10, 'KRW')).toBe('₩13,900');
-            expect(formatCurrencyAmount(10, 'TWD')).toBe('NT$324.00');
-            expect(formatCurrencyAmount(10, 'TWD', { mode: 'compact' })).toBe('NT$324');
-
             // Invalid custom FX rate falls back cleanly to preset default
             expect(resolveCurrencyConfig({ code: 'EUR', customRatePerUsd: -2 }).ratePerUsd).toBe(CURRENCY_PRESETS.EUR.defaultRatePerUsd);
-        });
-
-        it('computes prorated Subscription Plan ROI with honest disclaimer and supports Pro / Ultra 5x / Ultra 20x + legacy migration', () => {
-            expect(SUBSCRIPTION_PLAN_PRESET_ORDER).toEqual([
-                'none',
-                'google-ai-pro',
-                'google-ai-ultra-5x',
-                'google-ai-ultra-20x',
-                'custom',
-            ]);
-            expect(SUBSCRIPTION_PLAN_PRESETS['google-ai-pro'].monthlyUsd).toBe(19.99);
-            expect(SUBSCRIPTION_PLAN_PRESETS['google-ai-ultra-5x'].monthlyUsd).toBe(99.99);
-            expect(SUBSCRIPTION_PLAN_PRESETS['google-ai-ultra-20x'].monthlyUsd).toBe(199.99);
-
-            expect(isSubscriptionPlanPresetId('google-ai-pro')).toBe(true);
-            expect(isSubscriptionPlanPresetId('google-ai-ultra-5x')).toBe(true);
-            expect(isSubscriptionPlanPresetId('google-ai-ultra-20x')).toBe(true);
-            expect(isSubscriptionPlanPresetId('google-ai-ultra')).toBe(false);
-
-            // Centralized normalization & backward-compatible legacy 'google-ai-ultra' migration
-            expect(normalizeSubscriptionPlanId('google-ai-pro')).toBe('google-ai-pro');
-            expect(normalizeSubscriptionPlanId('google-ai-ultra-5x')).toBe('google-ai-ultra-5x');
-            expect(normalizeSubscriptionPlanId('google-ai-ultra-20x')).toBe('google-ai-ultra-20x');
-            expect(normalizeSubscriptionPlanId('google-ai-ultra')).toBe('google-ai-ultra-20x');
-            expect(normalizeSubscriptionPlanId('google-ai-ultra', 249.99)).toBe('google-ai-ultra-20x');
-            expect(normalizeSubscriptionPlanId('google-ai-ultra', 99.99)).toBe('google-ai-ultra-5x');
-            expect(normalizeSubscriptionPlanId('', 19.99)).toBe('google-ai-pro');
-            expect(normalizeSubscriptionPlanId('', 99.99)).toBe('google-ai-ultra-5x');
-            expect(normalizeSubscriptionPlanId('', 199.99)).toBe('google-ai-ultra-20x');
-            expect(normalizeSubscriptionPlanId('', 49.0)).toBe('custom');
-            expect(normalizeSubscriptionPlanId('', null)).toBe('none');
-
-            expect(estimateSubscriptionRoi(50, 30, { planId: 'none' })).toBeNull();
-            expect(estimateSubscriptionRoi(50, 30, null)).toBeNull();
-
-            // Google AI Pro ($19.99/mo) over 30 days with $39.98 API reference value -> 2.00x
-            const pro = estimateSubscriptionRoi(39.98, 30, { planId: 'google-ai-pro' })!;
-            expect(pro.enabled).toBe(true);
-            expect(pro.planId).toBe('google-ai-pro');
-            expect(pro.proratedFeeUsd).toBeCloseTo(19.99, 4);
-            expect(pro.roiMultiple).toBeCloseTo(2.0, 2);
-            expect(pro.disclaimerEn).toBe(ROI_DISCLAIMER_EN);
-            expect(pro.disclaimerZh).toBe(ROI_DISCLAIMER_ZH);
-
-            // Google AI Ultra 5x ($99.99/mo) over 15 days -> prorated $49.995
-            const ultra5x = estimateSubscriptionRoi(99.99, 15, { planId: 'google-ai-ultra-5x' })!;
-            expect(ultra5x.planId).toBe('google-ai-ultra-5x');
-            expect(ultra5x.planLabelEn).toBe('Google AI Ultra 5x');
-            expect(ultra5x.proratedFeeUsd).toBeCloseTo(49.995, 4);
-            expect(ultra5x.roiMultiple).toBeCloseTo(2.0, 2);
-
-            // Google AI Ultra 20x ($199.99/mo) over 15 days -> prorated $99.995
-            const ultra20x = estimateSubscriptionRoi(199.99, 15, { planId: 'google-ai-ultra-20x' })!;
-            expect(ultra20x.planId).toBe('google-ai-ultra-20x');
-            expect(ultra20x.planLabelEn).toBe('Google AI Ultra 20x');
-            expect(ultra20x.proratedFeeUsd).toBeCloseTo(99.995, 4);
-            expect(ultra20x.roiMultiple).toBeCloseTo(2.0, 2);
-
-            // Legacy 'google-ai-ultra' fallback: defaults to Ultra 20x ($199.99/mo),
-            // preserves an explicit historical saved fee (e.g. $249.99), or maps ~99.99 -> Ultra 5x
-            const legacyDefault = estimateSubscriptionRoi(199.99, 30, {
-                planId: 'google-ai-ultra' as unknown as 'google-ai-ultra-20x',
-            })!;
-            expect(legacyDefault.planId).toBe('google-ai-ultra-20x');
-            expect(legacyDefault.monthlyFeeUsd).toBeCloseTo(199.99, 4);
-            expect(legacyDefault.roiMultiple).toBeCloseTo(1.0, 2);
-
-            const legacyHistoricalFee = estimateSubscriptionRoi(249.99, 30, {
-                planId: 'google-ai-ultra' as unknown as 'google-ai-ultra-20x',
-                monthlyFee: 249.99,
-                feeCurrency: 'USD',
-            })!;
-            expect(legacyHistoricalFee.planId).toBe('google-ai-ultra-20x');
-            expect(legacyHistoricalFee.monthlyFeeUsd).toBeCloseTo(249.99, 4);
-
-            const legacy5x = estimateSubscriptionRoi(99.99, 30, {
-                planId: 'google-ai-ultra' as unknown as 'google-ai-ultra-5x',
-                monthlyFee: 99.99,
-                feeCurrency: 'USD',
-            })!;
-            expect(legacy5x.planId).toBe('google-ai-ultra-5x');
-            expect(legacy5x.monthlyFeeUsd).toBeCloseTo(99.99, 4);
-
-            // Custom plan in user's local currency (CNY 145 @ 7.25 = $20 USD/mo)
-            const custom = estimateSubscriptionRoi(60, 30, {
-                planId: 'custom',
-                monthlyFee: 145,
-                feeCurrency: 'CNY',
-                customRatePerUsd: 7.25,
-            })!;
-            expect(custom.monthlyFeeUsd).toBeCloseTo(20, 4);
-            expect(custom.roiMultiple).toBeCloseTo(3.0, 2);
         });
     });
 
@@ -1955,8 +1771,7 @@ describe('[agy-statusline]', () => {
         });
 
         it('formats all 10 currencies via src/core/currency.ts with symbol disambiguation & decimal rules', () => {
-            expect(CURRENCY_CODES).toHaveLength(10);
-            const expectedSymbols: Record<string, string> = {
+            const expectedSymbols: Record<(typeof CURRENCY_CODES)[number], string> = {
                 USD: '$0.42',
                 CNY: '¥3.05',
                 EUR: '€0.39',

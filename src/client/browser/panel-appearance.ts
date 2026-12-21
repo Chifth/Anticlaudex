@@ -121,11 +121,9 @@ export function mountPanelAppearance(options: {
         syncControls();
         setCopyRegisterInMemory(state.copyRegister);
         if (!chartChange) { return; }
-        const rawLang = body.getAttribute('data-lang');
-        const lang: Language = rawLang === 'zh' || rawLang === 'en' ? rawLang : 'both';
         const heading = doc.getElementById('overview-heading');
         if (heading && !heading.querySelector('.overview-session-title')) {
-            heading.innerHTML = tOverviewTitleHtml(state.copyRegister, lang);
+            heading.innerHTML = tOverviewTitleHtml(state.copyRegister);
         }
         if (paintedPatterns !== state.a11yPatternOverlay) {
             paintedPatterns = state.a11yPatternOverlay;

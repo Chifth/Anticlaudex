@@ -1392,10 +1392,6 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
     var qs = new URLSearchParams();
     var view = detectViewMode();
     if (!forceFull && lastEtag) { qs.set('etag', lastEtag); }
-    var urlLang = urlParams.get('lang');
-    if (urlLang === 'en' || urlLang === 'zh' || urlLang === 'both') {
-      qs.set('lang', urlLang);
-    }
     qs.set('viewMode', view);
     qs.set('view', view);
     if (windowId) { qs.set('windowId', windowId); }
@@ -1475,7 +1471,7 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
         clearClientCaches();
         privacyGeneration = ++responseGeneration;
         pollPaused = true;
-        if (document.body) { document.body.textContent = 'Verified panel session required / 需要已验证的面板会话'; }
+        if (document.body) { document.body.textContent = 'Verified panel session required'; }
         throw new Error('Panel session unavailable');
       }
       if (res && res.status === 304) {
@@ -1758,14 +1754,6 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
             notifySnapshot(data.snapshot, data.hash || '');
           }
           if (data.reload) {
-            if (msg.command === 'switchLanguage' && urlParams.has('lang')) {
-              try {
-                var nextUrl = new URL(window.location.href);
-                nextUrl.searchParams.delete('lang');
-                window.location.replace(nextUrl.toString());
-                return data;
-              } catch (_) { /* fall through to reload */ }
-            }
             window.location.reload();
           }
           return data;

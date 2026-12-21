@@ -31,21 +31,19 @@ export interface CanonicalTabMeta {
         | 'nav.usage'
         | 'nav.quotas'
         | 'nav.settings';
-    readonly wideZh: string;
     readonly wideEn: string;
     /** Compact `<= 640px` (`360×800` `AUX_PANE`) short label (`0` horizontal overflow). */
-    readonly shortZh: string;
     readonly shortEn: string;
 }
 
 export const CANONICAL_TABS: readonly CanonicalTabMeta[] = [
-    { id: 'overview', glossaryKey: 'nav.overview', wideZh: '概览', wideEn: 'Overview', shortZh: '概览', shortEn: 'Home' },
-    { id: 'requests', glossaryKey: 'nav.requests', wideZh: '请求', wideEn: 'Requests', shortZh: '请求', shortEn: 'Calls' },
-    { id: 'sessions', glossaryKey: 'nav.sessions', wideZh: '会话', wideEn: 'Sessions', shortZh: '会话', shortEn: 'Chats' },
-    { id: 'context', glossaryKey: 'nav.context', wideZh: '上下文', wideEn: 'Context', shortZh: '空间', shortEn: 'Ctx' },
-    { id: 'usage', glossaryKey: 'nav.usage', wideZh: '用量与费用', wideEn: 'Usage & Cost', shortZh: '用量', shortEn: 'Usage' },
-    { id: 'quotas', glossaryKey: 'nav.quotas', wideZh: '配额', wideEn: 'Quotas', shortZh: '配额', shortEn: 'Quota' },
-    { id: 'settings', glossaryKey: 'nav.settings', wideZh: '设置', wideEn: 'Settings', shortZh: '设置', shortEn: 'Prefs' },
+    { id: 'overview', glossaryKey: 'nav.overview', wideEn: 'Overview', shortEn: 'Home' },
+    { id: 'requests', glossaryKey: 'nav.requests', wideEn: 'Requests', shortEn: 'Calls' },
+    { id: 'sessions', glossaryKey: 'nav.sessions', wideEn: 'Sessions', shortEn: 'Chats' },
+    { id: 'context', glossaryKey: 'nav.context', wideEn: 'Context', shortEn: 'Ctx' },
+    { id: 'usage', glossaryKey: 'nav.usage', wideEn: 'Usage & Cost', shortEn: 'Usage' },
+    { id: 'quotas', glossaryKey: 'nav.quotas', wideEn: 'Quotas', shortEn: 'Quota' },
+    { id: 'settings', glossaryKey: 'nav.settings', wideEn: 'Settings', shortEn: 'Prefs' },
 ] as const;
 
 export interface TabRouteTarget {

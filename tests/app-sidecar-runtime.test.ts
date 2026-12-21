@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 // Consolidated Domain Suite: App Sidecar Runtime Engine & Wave 1B Runtime Hardening
 import { httpRequest, pairStandaloneSession } from './helpers/standalone';
 import * as fs from 'fs';
@@ -454,7 +455,6 @@ describe('[app-sidecar-runtime]', () => {
             const html = await provider.renderHtml({
                 viewMode: 'sidebar',
                 pathname: '/full',
-                lang: 'en',
                 isSidecarEnv: false,
                 version: '1.17.5',
             });
@@ -478,7 +478,7 @@ describe('[app-sidecar-runtime]', () => {
             expect(html).not.toContain('id="topbarSettingsBtn"');
             expect(html).toContain('id="topbarAboutBtn"');
             expect(html).not.toContain('acm-hero-metric');
-            expect(html).toContain('data-lang="en"');
+            expect(html).toContain('<html lang="en"');
 
             // The unbound shell must not disclose the title even in escaped form.
             expect(html).toContain('data-display-policy="strict"');
@@ -779,7 +779,6 @@ describe('[app-sidecar-runtime]', () => {
             const mainHtml = await provider2.renderHtml({
                 viewMode: 'aux',
                 pathname: '/',
-                lang: 'en',
                 isSidecarEnv: true,
                 version: '1.17.5',
             });
@@ -933,6 +932,11 @@ describe('[app-sidecar-runtime]', () => {
             });
             expect(refresh.status).toBe(200);
 
+            // Publish the poll and refresh writes before capturing the ETag. A delayed
+            // commit can advance stateRevision between reads even with a fixed clock.
+            const receipt = await provider.getDurableState().flush();
+            expect(receipt.committed, receipt.errorCode).toBe(true);
+
             // 2. GET /api/snapshot with view, lang, includeHtml & HTTP 304 ETag unchanged short-circuit (zero dual snapshot/data duplication)
             const snap1 = await httpRequest(handle.url, 'GET', '/api/snapshot?view=aux&lang=en&includeHtml=true', {
                 headers: { 'X-Monitor-Session': sessionToken },
@@ -987,19 +991,12 @@ describe('[app-sidecar-runtime]', () => {
             expect(handoff.json().text).toContain('Gemini 3.1 Pro');
             expect(handoff.json().text).not.toContain('Implement Antigravity App Sidecar Runtime');
 
-            // 4. POST /api/action: switchLanguage
+            // 4. POST /api/action: switchLanguage was retired with the English-only UI.
             const langRes = await httpRequest(handle.url, 'POST', '/api/action', {
                 headers: { 'Content-Type': 'application/json', ...authHeaders },
                 body: JSON.stringify({ command: 'switchLanguage', lang: 'zh' }),
             });
-            expect(langRes.status, langRes.json().result?.commitReceipt?.errorCode).toBe(200);
-            expect(langRes.json()).toMatchObject({ ok: true, reload: true, result: { language: 'zh' } });
-
-            const badLang = await httpRequest(handle.url, 'POST', '/api/action', {
-                headers: { 'Content-Type': 'application/json', ...authHeaders },
-                body: JSON.stringify({ command: 'switchLanguage', lang: 'fr' }),
-            });
-            expect(badLang.status).toBe(400);
+            expect(langRes.status).not.toBe(200);
 
             // 5. POST /api/action: updateSettings + updateSetting
             const updSettings = await httpRequest(handle.url, 'POST', '/api/action', {
@@ -1151,8 +1148,7 @@ describe('[app-sidecar-runtime]', () => {
             fs.writeFileSync(insideFile, 'ok', 'utf8');
             fs.writeFileSync(outsideFile, 'secret', 'utf8');
 
-            const escapeSymlink = path.join(agyDir, 'escape-link.txt');
-            fs.symlinkSync(outsideFile, escapeSymlink);
+            const escapeSymlink = fixtureLink(outsideFile, path.join(agyDir, 'escape-link.txt'), 'escape');
 
             const allowedRoots = [agyDir, cfgDir, stateDir];
 
@@ -1228,7 +1224,7 @@ describe('[app-sidecar-runtime]', () => {
             // App reloads via getSnapshot() and observes IDE's changes without losing lockToMainAgent
             // Privacy mask is ON by default -> billingDays uses opaque handles
             const maskedSnap = await provider.getSnapshot({ subject: fixtureSession });
-            expect(maskedSnap.language).toBe('zh');
+            expect(maskedSnap.language).toBe('en');
             expect(Object.values((maskedSnap.data as any).billingDays).sort((a: any, b: any) => a - b)).toEqual([5, 20]);
             expect(Object.keys((maskedSnap.data as any).billingDays).every((k: string) => /^acct_[a-f0-9]{12}$/.test(k))).toBe(true);
             expect(maskedSnap.lockToMainAgent).toBe(true);
@@ -1273,11 +1269,10 @@ describe('[app-sidecar-runtime]', () => {
             providers.push(provider);
             await provider.pollNow(true);
 
-            for (const lang of ['en', 'zh', 'both'] as const) {
+            for (const lang of ['en'] as const) {
                 const html = await provider.renderHtml({
                     viewMode: 'sidebar',
                     pathname: '/full',
-                    lang,
                     isSidecarEnv: true,
                     version: '1.17.5',
                 });
@@ -1524,7 +1519,7 @@ describe('[w1b-app-runtime-hardening]', () => {
             gm.conversations.push(member);
             gm.totalCalls = 22;
             await provider.pollNow(false);
-            const html = await provider.renderHtml({ viewMode: 'aux', lang: 'en', pathname: '/', isSidecarEnv: true, version: 'test' });
+            const html = await provider.renderHtml({ viewMode: 'aux', pathname: '/', isSidecarEnv: true, version: 'test' });
             const ledger = html.split('id="reqListBody"')[1].split('</tbody>')[0];
             const rows = ledger.match(/<tr class="req-vrow"[\s\S]*?<\/tr>/g) ?? [];
             expect(rows.length).toBeGreaterThanOrEqual(20);
@@ -1763,7 +1758,7 @@ describe('[w1b-app-runtime-hardening]', () => {
                 await provider.pollNow(true);
 
                 // Set billing day using opaque handle discovered from snapshot
-                const snapMasked = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'sidebar', lang: 'en' });
+                const snapMasked = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'sidebar' });
                 const activeHandle = (snapMasked.data as Record<string, unknown>).activeAccountKey as string;
                 expect(activeHandle).toMatch(/^acct_[a-f0-9]{12}$/);
 
@@ -1778,11 +1773,10 @@ describe('[w1b-app-runtime-hardening]', () => {
                 const html = await provider.renderHtml({
                     viewMode: 'sidebar',
                     pathname: '/full',
-                    lang: 'en',
                     isSidecarEnv: true,
                     version: '1.18.0',
                 });
-                const snap = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'sidebar', lang: 'en' });
+                const snap = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'sidebar' });
                 const ctxRep = await provider.handleAction({ command: 'copyContextReport' });
                 const handoff = await provider.handleAction({ command: 'copyHandoffPrompt' });
                 const statePathCopy = await provider.handleAction({ command: 'copyStatePath' });
@@ -1856,7 +1850,7 @@ describe('[w1b-app-runtime-hardening]', () => {
                 const unmaskRes = await provider.handleAction({ command: 'setPrivacyMask', windowId, masked: false });
                 expect(unmaskRes.ok).toBe(true);
                 expect(unmaskRes.messages).toContainEqual({ command: 'privacyMaskState', windowId, masked: false, privacyMasked: false });
-                const snapUnmasked = await provider.getSnapshot({ viewMode: 'sidebar', lang: 'en', subject });
+                const snapUnmasked = await provider.getSnapshot({ viewMode: 'sidebar', subject });
                 expect(computeSnapshotHash(snapUnmasked)).not.toBe(hashMasked);
                 expect((snapUnmasked.data as any).userInfo.email).toBe('a@sentinel-secret.example');
 
@@ -1864,7 +1858,7 @@ describe('[w1b-app-runtime-hardening]', () => {
                 const remaskRes = await provider.handleAction({ command: 'togglePrivacyMask', windowId });
                 expect(remaskRes.ok).toBe(true);
                 expect((remaskRes.result as any).privacyMasked).toBe(true);
-                const snapRemasked = await provider.getSnapshot({ viewMode: 'sidebar', lang: 'en', subject });
+                const snapRemasked = await provider.getSnapshot({ viewMode: 'sidebar', subject });
                 const remaskedStr = JSON.stringify(snapRemasked).toLowerCase();
                 expect(remaskedStr).not.toContain('sentinel-secret');
                 expect(remaskedStr).not.toContain('/users/sentinel');
@@ -2481,11 +2475,11 @@ describe('[w1b-app-runtime-hardening]', () => {
                 expect(provider.getState().settings.subscriptionPlan).toBe(initialPlan);
                 expect(provider.getState().settings.showModelInternalId).toBe(initialShowInternal);
 
-                const snapAfterFailedSaves = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux', lang: 'en' });
+                const snapAfterFailedSaves = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux' });
                 expect((snapAfterFailedSaves.data as any).settings.pollingInterval).toBe(initialPollInterval);
                 expect((snapAfterFailedSaves.data as any).settings.subscriptionPlan).toBe(initialPlan);
                 expect((snapAfterFailedSaves.data as any).appSettings.pollingInterval).toBe(initialPollInterval);
-                await provider.renderHtml({ viewMode: 'aux', pathname: '/', lang: 'en', isSidecarEnv: true, version: '1.17.11' });
+                await provider.renderHtml({ viewMode: 'aux', pathname: '/', isSidecarEnv: true, version: '1.17.11' });
                 expect(capturedReceiptDocParams).not.toBeNull();
                 expect(capturedReceiptDocParams!.panelHintPrefs.showScrollbar).toBe(false);
                 expect(capturedReceiptDocParams!.zoomLevel).toBe(100);
@@ -2551,13 +2545,13 @@ describe('[w1b-app-runtime-hardening]', () => {
                 expect(overlay.outputSpeedTps).toBeNull();
 
                 // ETag changes when GM call timings change (ttftSeconds/streamingSeconds) even if call count/tokens are unchanged
-                const snap1 = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux', lang: 'en' });
+                const snap1 = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux' });
                 const hash1 = computeSnapshotHash(snap1);
 
                 gmTiming = { ttftSeconds: 1.75, streamingSeconds: 4.5 };
                 gmSummary = makeGmSummary('conv-other-cost', gmTiming);
                 await provider.pollNow(true);
-                const snap2 = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux', lang: 'en' });
+                const snap2 = await provider.getSnapshot({ subject: fixtureSession, viewMode: 'aux' });
                 expect(computeSnapshotHash(snap2)).not.toBe(hash1);
             });
 
@@ -2597,7 +2591,7 @@ describe('[w1b-app-runtime-hardening]', () => {
                     enableAutoUpdateCheck: false,
                 });
                 providers.push(upgradedProvider);
-                const snap = await upgradedProvider.getSnapshot({ subject: fixtureSession, viewMode: 'aux', lang: 'en' });
+                const snap = await upgradedProvider.getSnapshot({ subject: fixtureSession, viewMode: 'aux' });
                 const updateStatus = (snap.data as { updateStatus?: { currentVersion: string; latestVersion: string | null; status: string } }).updateStatus;
                 expect(updateStatus).toBeDefined();
                 expect(updateStatus?.currentVersion).toBe('1.18.0');

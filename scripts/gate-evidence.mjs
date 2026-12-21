@@ -51,7 +51,7 @@ export function inputDigest() {
     const fixed = [
         'src', 'tests', '__mocks__', 'scripts', 'assets', 'app-plugin',
         'package.json', 'package-lock.json', 'AGENTS.md', 'README.md',
-        'readme_CN.md', 'CHANGELOG.md', 'tsconfig.json', 'tsconfig.client.json',
+        'CHANGELOG.md', 'tsconfig.json', 'tsconfig.client.json',
         'tsconfig.tests.json', '.gitattributes', '.vscodeignore', 'docs', 'LICENSE', 'DESIGN.md', 'PRODUCT.md',
     ];
     const configs = readdirSync(root).filter(name => /^vitest.*\.mts$/.test(name) || name === '.github');

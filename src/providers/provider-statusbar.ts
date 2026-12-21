@@ -10,7 +10,7 @@ import {
     type ContextSvgPartitionKey,
     type ResolvedStatusBarTheme,
 } from '../core/statusbar-svg';
-import { formatNumber, tBi } from '../i18n';
+import { formatNumber } from '../i18n';
 import { MONITOR_COMMAND } from '../monitor-overview';
 import { formatUsdCost } from '../pricing-store';
 import { projectQuotaDisplay, type QuotaDirectionMode, type QuotaWindowMode } from '../quota-runway';
@@ -27,6 +27,7 @@ import {
     DEFAULT_PROMPT_CACHE_TTL_SECONDS,
     formatCompactAge,
     isContextCacheCold,
+    isQuotaDataStale,
     type AgentActivityIndicator,
     type AgentActivityStateMap,
     type ExternalProviderId,
@@ -207,9 +208,10 @@ class SingleProviderItem {
         const effectiveWindow: '5h' | '7d' = useWeekly ? '7d' : '5h';
         const selected = useWeekly ? q7 : q5;
         const winSummary = formatWindowSummary(selected, opts.quotaDirectionMode, nowMs);
+        const isQuotaStale = Boolean(agg.quota && winSummary.remainingPct !== null && isQuotaDataStale(agg.quota.updatedAtMs, nowMs));
 
         const healthPct = winSummary.remainingPct;
-        const dot = healthPct === null ? '⚪' : (healthPct <= 10 ? '🔴' : (healthPct <= 25 ? '🟡' : '🟢'));
+        const dot = (healthPct === null || isQuotaStale) ? '⚪' : (healthPct <= 10 ? '🔴' : (healthPct <= 25 ? '🟡' : '🟢'));
         const leadIcon = isRunning
             ? '$(loading~spin)'
             : (unread > 0 ? `${dot}$(bell-dot)` : dot);
@@ -217,7 +219,8 @@ class SingleProviderItem {
         const textParts: string[] = [];
         if (opts.prefs.showQuota) {
             const winPrefix = effectiveWindow === '7d' ? '7d ' : '';
-            textParts.push(`${leadIcon} ${meta.shortLabel} ${winPrefix}${winSummary.pctText}`);
+            const pctDisplay = (isQuotaStale && winSummary.pctText !== 'N/A') ? `~${winSummary.pctText}` : winSummary.pctText;
+            textParts.push(`${leadIcon} ${meta.shortLabel} ${winPrefix}${pctDisplay}`);
         } else {
             textParts.push(`${leadIcon} ${meta.shortLabel}`);
         }
@@ -257,10 +260,10 @@ class SingleProviderItem {
             item.text = nextText;
         }
 
-        // Severity background highlight when active (warm) context >= 80% or quota <= 20%
+        // Severity background highlight when active (warm) context >= 80% or fresh quota <= 20%
         const ctxPct = isColdContext ? 0 : (agg.activeSession?.usagePercent ?? 0);
-        const lowQuota = winSummary.remainingPct !== null && winSummary.remainingPct <= 10;
-        const warnQuota = winSummary.remainingPct !== null && winSummary.remainingPct <= 20;
+        const lowQuota = !isQuotaStale && winSummary.remainingPct !== null && winSummary.remainingPct <= 10;
+        const warnQuota = !isQuotaStale && winSummary.remainingPct !== null && winSummary.remainingPct <= 20;
         if (ctxPct >= 95 || lowQuota) {
             item.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
             item.color = undefined;
@@ -269,7 +272,7 @@ class SingleProviderItem {
             item.color = undefined;
         } else {
             item.backgroundColor = undefined;
-            item.color = isColdContext ? new vscode.ThemeColor('descriptionForeground') : undefined;
+            item.color = (isColdContext || isQuotaStale) ? new vscode.ThemeColor('descriptionForeground') : undefined;
         }
 
         const tooltipMd = this.buildTooltip(agg, opts, effectiveWindow, nowMs);
@@ -339,13 +342,13 @@ class SingleProviderItem {
             const running = Boolean(act?.isRunning ?? agg.isRunning);
             const cold = !running && isContextCacheCold(sess.lastUpdatedMs, ttl, nowMs);
             lines.push('');
-            lines.push(`$(window) **${tBi('Context Window', '上下文窗口')}** · **${formatTokenCount(sess.usedTokens)} / ${formatContextLimit(sess.limitTokens)}** (${pctStr})`);
+            lines.push(`$(window) **${'Context Window'}** · **${formatTokenCount(sess.usedTokens)} / ${formatContextLimit(sess.limitTokens)}** (${pctStr})`);
             if (cold) {
                 const age = formatCompactAge(nowMs - sess.lastUpdatedMs);
                 const costNote = typeof sess.coldResumeCostUsd === 'number' && Number.isFinite(sess.coldResumeCostUsd) && sess.coldResumeCostUsd > 0
-                    ? ` · ${tBi('Resume re-cache', '续聊重缓存')}: **~${formatProviderCost(sess.coldResumeCostUsd, opts.currency)}** · ${tBi('New chat', '新对话')}: **${formatProviderCost(0, opts.currency)}**`
+                    ? ` · ${'Resume re-cache'}: **~${formatProviderCost(sess.coldResumeCostUsd, opts.currency)}** · ${'New chat'}: **${formatProviderCost(0, opts.currency)}**`
                     : '';
-                lines.push(`↺ *${tBi(`Cache expired ${age} ago`, `缓存已过期 ${age}`)}*${costNote}`);
+                lines.push(`↺ *${`Cache expired ${age} ago`}*${costNote}`);
             }
             if (svgs.withinBudget && svgs.context.dataUri) {
                 lines.push(`![Context](${svgs.context.dataUri})`);
@@ -355,26 +358,31 @@ class SingleProviderItem {
             }
         } else {
             lines.push('');
-            lines.push(`$(window) **${tBi('Context Window', '上下文窗口')}** · ${tBi('No active session in workspace', '当前工作区暂无活跃会话')}`);
+            lines.push(`$(window) **${'Context Window'}** · ${'No active session in workspace'}`);
         }
 
         // Rate Limits section (5h & Weekly)
         lines.push('');
         const s5 = formatWindowSummary(q5, opts.quotaDirectionMode, nowMs);
         const s7 = formatWindowSummary(q7, opts.quotaDirectionMode, nowMs);
-        const dirLabel = opts.quotaDirectionMode === 'used' ? tBi('Used', '已用') : tBi('Remaining', '剩余');
-        lines.push(`| ${tBi('Limit Window', '配额窗口')} | ${dirLabel} | ${tBi('Reset', '重置')} |`);
+        const dirLabel = opts.quotaDirectionMode === 'used' ? 'Used' : 'Remaining';
+        lines.push(`| ${'Limit Window'} | ${dirLabel} | ${'Reset'} |`);
         lines.push('|:---|---:|---:|');
         const abs5 = q5?.resetAtMs ? ` (${formatResetAbsolute(new Date(q5.resetAtMs).toISOString())})` : '';
         const abs7 = q7?.resetAtMs ? ` (${formatResetAbsolute(new Date(q7.resetAtMs).toISOString())})` : '';
-        lines.push(`| ${statusDotForRemaining(s5.remainingPct)} **5h** | **${s5.pctText}** | ${s5.resetText}${abs5} |`);
-        lines.push(`| ${statusDotForRemaining(s7.remainingPct)} **Weekly (7d)** | **${s7.pctText}** | ${s7.resetText}${abs7} |`);
+        const staleQuota = Boolean(agg.quota && (s5.remainingPct !== null || s7.remainingPct !== null) && isQuotaDataStale(agg.quota.updatedAtMs, nowMs));
+        lines.push(`| ${staleQuota ? '⚪' : statusDotForRemaining(s5.remainingPct)} **5h** | **${staleQuota && s5.pctText !== 'N/A' ? `~${s5.pctText}` : s5.pctText}** | ${s5.resetText}${abs5} |`);
+        lines.push(`| ${staleQuota ? '⚪' : statusDotForRemaining(s7.remainingPct)} **Weekly (7d)** | **${staleQuota && s7.pctText !== 'N/A' ? `~${s7.pctText}` : s7.pctText}** | ${s7.resetText}${abs7} |`);
+        if (staleQuota && agg.quota) {
+            const age = formatCompactAge(nowMs - agg.quota.updatedAtMs);
+            lines.push(`*${`Quota data is stale (updated ${age} ago) — open Usage or enable auto-refresh.`}*`);
+        }
         if (svgs.withinBudget && svgs.quota.dataUri) {
             lines.push(`![Quota](${svgs.quota.dataUri})`);
         }
 
         if (this.providerId === 'claude-code' && !q5 && !q7) {
-            lines.push(`$(plug) [**${tBi('Connect Claude 5h/7d Bridge', '一键连接 Claude 5h/7d 桥接')}**](command:${CONNECT_BRIDGE_COMMAND}) · *${tBi('streams live 5h/7d limits via ~/.claude/settings.json', '通过 ~/.claude/settings.json 显示实时 5h/7d 配额')}*`);
+            lines.push(`$(plug) [**${'Connect Claude 5h/7d Bridge'}**](command:${CONNECT_BRIDGE_COMMAND}) · *${'streams live 5h/7d limits via ~/.claude/settings.json'}*`);
         }
 
         // Cost & Daily Telemetry
@@ -384,12 +392,12 @@ class SingleProviderItem {
         const totalPrompt = today.inputTokens + today.cacheReadTokens + today.cacheCreationTokens;
         const cachePct = totalPrompt > 0 ? `${((today.cacheReadTokens / totalPrompt) * 100).toFixed(1)}%` : '—';
         lines.push('');
-        lines.push(`$(credit-card) **${tBi('Session / Today', '会话 / 今日')}**: **${sessCost}** / **${todayCost}** · ${formatNumber(today.calls)} ${tBi('calls', '次')} · Cache **${cachePct}**`);
+        lines.push(`$(credit-card) **${'Session / Today'}**: **${sessCost}** / **${todayCost}** · ${formatNumber(today.calls)} ${'calls'} · Cache **${cachePct}**`);
         const extBytes = this.providerId === 'claude-code'
             ? opts.providerCacheSizes?.claudeCodeBytes
             : opts.providerCacheSizes?.codexBytes;
         if (opts.prefs.showCacheSize !== false && typeof extBytes === 'number' && extBytes > 0) {
-            lines.push(`$(database) **${tBi('Cache Size', '缓存大小')}**: **${formatCacheSizeMb(extBytes, 'detailed')}**`);
+            lines.push(`$(database) **${'Cache Size'}**: **${formatCacheSizeMb(extBytes, 'detailed')}**`);
         }
 
         // Footer navigation links
@@ -402,7 +410,7 @@ class SingleProviderItem {
             navLink('context', '4.Context'),
             navLink('quotas', '6.Quotas'),
             navLink('settings', '7.Settings'),
-            `[$(plug) ${tBi('Setup', '连接配置')}](command:${CONFIGURE_PROVIDERS_COMMAND})`,
+            `[$(plug) ${'Setup'}](command:${CONFIGURE_PROVIDERS_COMMAND})`,
             `[Refresh](command:${REFRESH_COMMAND})`,
         ].join(' · '));
 

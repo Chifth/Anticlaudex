@@ -1,6 +1,6 @@
 import { formatCurrencyAmount, type CurrencyInput } from './core/currency';
-import { formatClockTime, formatNumber, tBi } from './i18n-core';
-import { esc, richTipAttrs, tBiHtml } from './webview-helpers';
+import { formatClockTime, formatNumber, escapeHtml } from './i18n-core';
+import { esc, richTipAttrs } from './webview-helpers';
 import {
     estimateCoverage, formatCompactTokens, isRequestCacheEligible, normalizeRequestTokens, recordedScope, requestStatus, resolveRequestRowCost, type RequestLedgerRow,
 } from './webview-requests-tab';
@@ -152,12 +152,12 @@ function drill(span: Bucket, tab: 'requests' | 'sessions' = 'requests'): string 
 }
 
 function money(item: Totals, currency?: CurrencyInput): string {
-    if (!item.priced) { return item.unpriced ? tBi('Unpriced', '待设单价') : '—'; }
+    if (!item.priced) { return item.unpriced ? 'Unpriced' : '—'; }
     return formatCurrencyAmount(item.cost, currency) + (item.priced < item.count ? '+' : '');
 }
 
 function details(item: Totals, currency?: CurrencyInput): string {
-    return `${item.tokens ? formatNumber(item.tokens) : '—'} ${tBi('tokens', '词元')} · ${tBi(item.count === 1 ? '1 request' : `${item.count} requests`, `${item.count} 次请求`)} · ${money(item, currency)} (${estimateCoverage(item.priced, item.count)})`;
+    return `${item.tokens ? formatNumber(item.tokens) : '—'} ${'tokens'} · ${item.count === 1 ? '1 request' : `${item.count} requests`} · ${money(item, currency)} (${estimateCoverage(item.priced, item.count)})`;
 }
 
 function trend(a: Activity, currency?: CurrencyInput, byModel = false): string {
@@ -166,8 +166,8 @@ function trend(a: Activity, currency?: CurrencyInput, byModel = false): string {
     const peak = Math.max(...buckets.map(b => b[metric]));
     const tokens = metric === 'tokens';
     const value = (amount: number) => tokens && !amount ? '—' : tokens || amount > 9999 ? formatCompactTokens(amount) : formatNumber(amount);
-    const title = kind === 'day' ? tBiHtml('Daily', '按日') : kind === 'period'
-        ? tBiHtml('Every 4 hours', '每 4 小时') : tBiHtml('By request time', '按请求时间');
+    const title = kind === 'day' ? 'Daily' : kind === 'period'
+        ? 'Every 4 hours' : 'By request time';
     const label = (b: Bucket) => kind === 'day' ? dayLabel(b.from)
         : formatClockTime(new Date(b.from)).slice(0, kind === 'instant' ? 8 : 5);
     const activeProviders = ACTIVITY_PROVIDERS.filter(p => (a.total.providers[p.key] || 0) > 0);
@@ -219,8 +219,8 @@ function trend(a: Activity, currency?: CurrencyInput, byModel = false): string {
         return `${kind === 'day' ? '' : `<small>${title}</small>`}${legendHtml}<div class="ova-bars">${columns}</div>`;
     }
     return `<div class="ova-chart">
-        <div class="ova-caption"><strong>${tokens ? tBiHtml('Tokens', '词元') : tBiHtml('Requests', '请求')} · ${title}</strong>
-        ${buckets.length > 1 ? `<span>${tBiHtml('Peak', '峰值')} ${label(buckets[peakIndex])} · ${value(peak)}</span>` : ''}</div>
+        <div class="ova-caption"><strong>${tokens ? 'Tokens' : 'Requests'} · ${title}</strong>
+        ${buckets.length > 1 ? `<span>${'Peak'} ${label(buckets[peakIndex])} · ${value(peak)}</span>` : ''}</div>
         <div class="ova-bars">${columns}</div>
     </div>`;
 }
@@ -237,9 +237,9 @@ function leaderboard(a: Activity, currency?: CurrencyInput): string {
             <strong>${metric === 'tokens' ? m.tokens ? formatCompactTokens(m.tokens) : '—' : formatNumber(m.count)}</strong>
             <span>${share}</span><span>${esc(money(m, currency))}</span></button>`;
     }).join('');
-    return `<div class="ova-ranking"><div class="ova-caption"><strong>${tBiHtml('Models', '模型')} · ${models.length}</strong>
-        <span>${metric === 'tokens' ? tBiHtml('Tokens', '词元') : tBiHtml('Requests', '请求')} / ${tBiHtml('Share', '占比')} / ${tBiHtml('Est. cost', '预估费用')}</span></div>
-        ${ranks}${models.length > series.length ? `<button type="button" class="ova-link" ${drill(total)}>${tBiHtml('See all models', '查看全部模型')} →</button>` : ''}</div>`;
+    return `<div class="ova-ranking"><div class="ova-caption"><strong>${'Models'} · ${models.length}</strong>
+        <span>${metric === 'tokens' ? 'Tokens' : 'Requests'} / ${'Share'} / ${'Est. cost'}</span></div>
+        ${ranks}${models.length > series.length ? `<button type="button" class="ova-link" ${drill(total)}>${'See all models'} →</button>` : ''}</div>`;
 }
 
 export function buildOverviewActivity(rows: readonly RequestLedgerRow[], now: number, currency?: CurrencyInput, historyNotice?: string): string {
@@ -248,20 +248,20 @@ export function buildOverviewActivity(rows: readonly RequestLedgerRow[], now: nu
     const scope = historyNotice || recordedScope(rows);
     const note = scope ? `<small>${esc(scope)}</small>` : '';
     if (!total.count) {
-        return `<section class="ova-activity is-empty"><h3>${tBiHtml('Last 7 days', '近 7 天')}</h3>
+        return `<section class="ova-activity is-empty"><h3>${'Last 7 days'}</h3>
             ${note}
-            <p>${rows.length ? tBiHtml('No dated requests in this period.', '这段时间没有带时间记录的请求。')
-                : historyNotice ? '' : tBiHtml('Usage will appear after the first recorded model call.', '记录到首个模型请求后，这里会显示用量。')}</p>
-            <button type="button" class="ova-link" data-navigate-tab="requests">${tBiHtml('View requests', '查看请求')} →</button></section>`;
+            <p>${rows.length ? 'No dated requests in this period.'
+                : historyNotice ? '' : 'Usage will appear after the first recorded model call.'}</p>
+            <button type="button" class="ova-link" data-navigate-tab="requests">${'View requests'} →</button></section>`;
     }
     const rate = measuredPrompt ? 100 * read / measuredPrompt : null;
     const hit = rate === null ? '—' : `${(read && read < measuredPrompt ? Math.max(0.1, Math.min(99.9, rate)) : rate).toFixed(1)}%`;
     const missing = total.count - total.priced;
     const costNote = !scope && total.unpriced === missing && missing
-        ? tBiHtml(`${formatNumber(missing)} unpriced · excluded`, `${formatNumber(missing)} 次待设单价，未计入`)
+        ? escapeHtml(`${formatNumber(missing)} unpriced · excluded`)
         : estimateCoverage(total.priced, total.count);
-    const tip = richTipAttrs({ key: 'overview:activity:tokens', title: `${total.tokens ? formatNumber(total.tokens) : '—'} ${tBi('tokens', '词元')}`,
-        body: tBi('Input includes cache reads and writes. Output includes thinking.', '输入含缓存读写，输出含推理。') });
+    const tip = richTipAttrs({ key: 'overview:activity:tokens', title: `${total.tokens ? formatNumber(total.tokens) : '—'} ${'tokens'}`,
+        body: 'Input includes cache reads and writes. Output includes thinking.' });
     const daily = a.kind === 'day';
     const range = dayLabel(total.from) + (daily ? ' – ' + dayLabel(total.to) : '');
     const result = (status: 'failed' | 'retried', count: number, label: string) => {
@@ -272,29 +272,29 @@ export function buildOverviewActivity(rows: readonly RequestLedgerRow[], now: nu
     return `<section class="ova-activity" aria-labelledby="ova-heading">
         <div class="ova-heading">
             <div class="ova-heading-main">
-                <h3 id="ova-heading">${daily ? tBiHtml('Last 7 days', '最近一周') : tBiHtml('Recorded activity', '当天记录')}</h3>
-                <span class="ova-line ova-line-inline"><strong data-shine-key="ova:total-count">${formatNumber(total.count)}</strong> ${tBiHtml(total.count === 1 ? 'request' : 'requests', '次请求')} <small>${range}</small></span>
+                <h3 id="ova-heading">${daily ? 'Last 7 days' : 'Recorded activity'}</h3>
+                <span class="ova-line ova-line-inline"><strong data-shine-key="ova:total-count">${formatNumber(total.count)}</strong> ${escapeHtml(total.count === 1 ? 'request' : 'requests')} <small>${range}</small></span>
             </div>
-            <button type="button" class="ova-link" ${drill(total)}>${tBiHtml('View requests', '查看请求')} →</button>
+            <button type="button" class="ova-link" ${drill(total)}>${'View requests'} →</button>
         </div>
-        <div class="ova-results">${result('failed', failed, tBiHtml('Failed', '失败'))}
-            ${result('retried', a.retried, tBiHtml('Succeeded after retry', '重试后成功'))}
-            ${a.unknown ? `<span>${tBiHtml('Unknown outcome', '结果未知')} <b>${formatNumber(a.unknown)}</b></span>` : ''}</div>
+        <div class="ova-results">${result('failed', failed, 'Failed')}
+            ${result('retried', a.retried, 'Succeeded after retry')}
+            ${a.unknown ? `<span>${'Unknown outcome'} <b>${formatNumber(a.unknown)}</b></span>` : ''}</div>
         ${note}
         ${trend(a, currency)}
-        ${a.missingTime ? `<small>${tBiHtml(`${a.missingTime} undated requests excluded`, `未计入 ${a.missingTime} 次无时间记录的请求`)}</small>` : ''}
-        <details class="overview-details" id="ovUsage" data-state-key="ovUsage"><summary>${tBiHtml('Models, sessions and cost', '模型、会话与费用')}</summary>
+        ${a.missingTime ? `<small>${escapeHtml(`${a.missingTime} undated requests excluded`)}</small>` : ''}
+        <details class="overview-details" id="ovUsage" data-state-key="ovUsage"><summary>${'Models, sessions and cost'}</summary>
         <div class="ova-stats">
-            <button type="button" ${drill(total)}${tip}><span>${tBiHtml('Total tokens', '总词元')}</span>
+            <button type="button" ${drill(total)}${tip}><span>${'Total tokens'}</span>
                 <strong>${total.tokens ? formatCompactTokens(total.tokens) : '—'}</strong>
-                <small>${total.tokens ? tBiHtml(`In ${formatCompactTokens(input)} · Out ${formatCompactTokens(output)}`, `入 ${formatCompactTokens(input)} · 出 ${formatCompactTokens(output)}`) : tBiHtml('Not reported', '未上报')}</small></button>
+                <small>${total.tokens ? escapeHtml(`In ${formatCompactTokens(input)} · Out ${formatCompactTokens(output)}`) : 'Not reported'}</small></button>
             <div class="ova-count">
-                <button type="button" ${drill(total)}><span>${tBiHtml('Requests', '请求次数')}</span><strong>${formatNumber(total.count)}</strong></button>
-                ${sessions ? `<button type="button" class="ova-link" ${drill(total, 'sessions')}>${tBiHtml(sessions === 1 ? '1 session' : `${sessions} sessions`, `${sessions} 个会话`)} →</button>` : ''}
+                <button type="button" ${drill(total)}><span>${'Requests'}</span><strong>${formatNumber(total.count)}</strong></button>
+                ${sessions ? `<button type="button" class="ova-link" ${drill(total, 'sessions')}>${escapeHtml(sessions === 1 ? '1 session' : `${sessions} sessions`)} →</button>` : ''}
             </div>
-            <button type="button" ${drill(total)}><span>${tBiHtml('Est. API cost', '按 API 单价估算')}</span><strong>${esc(money(total, currency))}</strong><small>${costNote}</small></button>
-            <button type="button" ${drill(total)}><span>${tBiHtml('Cache hit rate', '缓存命中率')}</span><strong>${hit}</strong>
-                <small>${measuredPrompt ? tBiHtml(`${formatCompactTokens(read)} read`, `读取 ${formatCompactTokens(read)}`) : tBiHtml('Not measured', '暂无计量')}</small></button>
+            <button type="button" ${drill(total)}><span>${'Est. API cost'}</span><strong>${esc(money(total, currency))}</strong><small>${costNote}</small></button>
+            <button type="button" ${drill(total)}><span>${'Cache hit rate'}</span><strong>${hit}</strong>
+                <small>${measuredPrompt ? escapeHtml(`${formatCompactTokens(read)} read`) : 'Not measured'}</small></button>
         </div>
         ${trend(a, currency, true)}${leaderboard(a, currency)}</details>
     </section>`;

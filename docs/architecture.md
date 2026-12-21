@@ -1,6 +1,6 @@
 # Architecture and local storage
 
-[简体中文](zh/architecture.md) · [Install](../AGENTS.md#english) · [Metrics](telemetry-and-pricing.md) · [Verification](qa/verification.md)
+[Install](../AGENTS.md#english) · [Metrics](telemetry-and-pricing.md) · [Verification](qa/verification.md)
 
 ## From a host to a panel
 
@@ -42,6 +42,13 @@ The hosts share the [dashboard renderer](../src/webview-document.ts), [browser c
 ### What can write to disk
 
 The [v2 projection](../src/core/v2-state-projection.ts) stores history separately from the control file. Large workspace snapshots and quota ledgers use their own shards, so updating a timestamp or forecast can reuse their contents. The [store](../src/core/sharded-json-store.ts) writes changed shards and publishes metadata for a consistent generation. `manifest.prev.json` and `v1-rollback.json.gz`, when present, aid recovery but cannot replace a full backup. The initial migration may write substantial data.
+
+When App and IDE use the same state, each host adopts the merged daily ledger even when another host settles the last active conversation. Pending clock retries and late-call identifiers stay local. The store verifies both receipt streams and the predecessor chain before repairing receipt copies.
+
+Activity history uses a separate writer. A rejected legacy timeline blocks its own replacement and migration acknowledgement. Keep the original files for recovery. A valid v2 generation can still supply verified history. The tracker repairs missing checkpoint details with an independent cursor so replay cannot rewind accounting.
+
+The [model catalog refresh](../src/core/model-catalog-refresh.ts) compares accepted picker IDs, SKUs and labels. It ignores quota changes and row order, limits retries to five per round and discards obsolete replies. Shared catalog receipts are scoped to a verified account and picker.
+
 
 Repeated identical readings do not require a new save. When only an account snapshot timestamp changes within the 30-minute window, the update can wait for a later save. New calls, changed quota and account changes can still trigger commits. This addresses the repeated idle rewrites reported in [#94](https://github.com/AGI-is-going-to-arrive/Antigravity-Context-Window-Monitor/issues/94).
 

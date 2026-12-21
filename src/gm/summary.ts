@@ -1,7 +1,7 @@
 // ─── GM Summary ──────────────────────────────────────────────────────────────
 // Summary aggregation, filtering, normalization, and merge utilities.
 
-import { normalizeModelDisplayName } from '../models';
+import { memoizeCatalogLookup, normalizeModelDisplayName } from '../models';
 import { MIN_OUTPUT_TOKENS_FOR_SPEED, MIN_STREAM_SECONDS } from '../telemetry-metrics';
 import type {
     GMCallEntry,
@@ -10,7 +10,10 @@ import type {
     GMSummary,
     TokenBreakdownGroup,
 } from './types';
-import { cloneTokenBreakdownGroups } from './types';
+import {
+    addCacheWriteTotals, cacheWriteTotals, cloneConversationData, cloneReadOnlyConversationData,
+    cloneTokenBreakdownGroups, type CacheWriteTotals,
+} from './types';
 
 /** Maximum number of recent error messages to keep */
 export const MAX_RECENT_ERRORS = 20;
@@ -217,6 +220,7 @@ function buildSingleCallModelStats(call: GMCallEntry): GMModelStats {
         totalThinkingTokens: call.thinkingTokens,
         totalCacheRead: call.cacheReadTokens,
         totalCacheCreation: call.cacheCreationTokens,
+        ...cacheWriteTotals(call.cacheCreation5mTokens, call.cacheCreation1hTokens),
         totalCredits: call.credits,
         avgTTFT: hasTtft ? call.ttftSeconds : 0,
         minTTFT: hasTtft ? call.ttftSeconds : 0,
@@ -267,6 +271,7 @@ export function filterGMSummaryByModels(
     let totalOutputTokens = 0;
     let totalCacheRead = 0;
     let totalCacheCreation = 0;
+    const writes: CacheWriteTotals = {};
     let totalThinkingTokens = 0;
     let totalRetryTokens = 0;
     let totalRetryCredits = 0;
@@ -305,6 +310,7 @@ export function filterGMSummaryByModels(
             totalOutputTokens += call.outputTokens;
             totalCacheRead += call.cacheReadTokens;
             totalCacheCreation += call.cacheCreationTokens;
+            addCacheWriteTotals(writes, call.cacheCreation5mTokens, call.cacheCreation1hTokens);
             totalThinkingTokens += call.thinkingTokens;
             totalRetryTokens += call.retryTokensIn + call.retryTokensOut;
             totalRetryCredits += call.retryCredits;
@@ -359,6 +365,7 @@ export function filterGMSummaryByModels(
         totalOutputTokens,
         totalCacheRead,
         totalCacheCreation,
+        ...writes,
         totalThinkingTokens,
         contextGrowth,
         fetchedAt: summary.fetchedAt,
@@ -387,6 +394,7 @@ export function mergeGMModelStats(target: GMModelStats, source: GMModelStats): v
     target.totalThinkingTokens += source.totalThinkingTokens;
     target.totalCacheRead += source.totalCacheRead;
     target.totalCacheCreation += source.totalCacheCreation;
+    addCacheWriteTotals(target, source.totalCacheCreation5m, source.totalCacheCreation1h);
     target.totalCredits += source.totalCredits;
     target.minTTFT = target.minTTFT > 0 && source.minTTFT > 0
         ? Math.min(target.minTTFT, source.minTTFT)
@@ -452,18 +460,101 @@ export function mergeGMModelStats(target: GMModelStats, source: GMModelStats): v
     if (source.contextWindowCapacity > 0) { target.contextWindowCapacity = source.contextWindowCapacity; }
 }
 
-export function normalizeGMSummary(summary: GMSummary): GMSummary {
-    const normalizedConversations = summary.conversations.map(conversation => ({
-        ...conversation,
-        calls: conversation.calls.map(call => ({
-            ...call,
-            modelDisplay: normalizeModelDisplayName(call.modelDisplay || call.model) || call.modelDisplay || call.model,
-        })),
-    }));
+// The live model catalog and the short-ID preference can change between
+// reads. Reuse lookups only for the duration of this synchronous projection.
+export function summaryDisplayNames() {
+    return memoizeCatalogLookup(raw => normalizeModelDisplayName(raw) || raw, 'batch');
+}
 
+function normalizedCall(call: GMCallEntry, display: (value: string) => string) {
+    const model = call.modelDisplay || call.model;
+    return { ...call, modelDisplay: display(model) };
+}
+
+const broadcastFields = [
+    'toolCallsByStep', 'aiSnippetsByStep', 'userMessageAnchors', 'checkpointSummaries', 'systemContextItems',
+] as const;
+
+/**
+ * Preserve the normalized JSON comparison (including property order and
+ * omitted fields) without serializing conversation-wide data for every call.
+ * The pair cache lives only for this comparison. Neither side is immutable
+ * between polls, and equal-sized tables can have different contents.
+ */
+export function sameGMSummaryContent(previous: GMSummary, current: GMSummary): boolean {
+    const metadata = (summary: GMSummary) => JSON.stringify(normalizeGMSummary({
+        ...summary, fetchedAt: '',
+        conversations: summary.conversations.map(conversation => ({ ...conversation, calls: [] })),
+    }));
+    if (metadata(previous) !== metadata(current)) { return false; }
+
+    const display = summaryDisplayNames();
+    for (let i = 0; i < current.conversations.length; i++) {
+        const before = previous.conversations[i].calls;
+        const after = current.conversations[i].calls;
+        if (before === after) { continue; }
+        if (before.length !== after.length) { return false; }
+        const compared = new Map<object, Set<object>>();
+        for (let j = 0; j < before.length; j++) {
+            if (before[j] === after[j]) { continue; }
+            const left: Record<string, unknown> = normalizedCall(before[j], display);
+            const right: Record<string, unknown> = normalizedCall(after[j], display);
+            for (const field of broadcastFields) {
+                const a = left[field], b = right[field];
+                if (!a || !b || typeof a !== 'object' || typeof b !== 'object') { continue; }
+                const seen = compared.get(a);
+                if (a !== b && !seen?.has(b)) {
+                    if (JSON.stringify(a) !== JSON.stringify(b)) { return false; }
+                    if (seen) { seen.add(b); }
+                    else { compared.set(a, new Set([b])); }
+                }
+                // Keep the keys in place on these temporary copies.
+                left[field] = right[field] = null;
+            }
+            if (JSON.stringify(left) !== JSON.stringify(right)) { return false; }
+        }
+    }
+    return true;
+}
+
+export function normalizeGMSummary(summary: GMSummary): GMSummary {
+    const display = summaryDisplayNames();
+    const view = normalizeSummaryFields(summary, display);
+    view.conversations = summary.conversations.map(conversation => ({
+        ...conversation,
+        calls: conversation.calls.map(call => normalizedCall(call, display)),
+    }));
+    return view;
+}
+
+/** Each reader gets fresh calls. Normalize the detached calls directly so a
+ * transient panel read never materializes a second full set of call objects.
+ * Cached summaries already contain normalized labels, including live aliases. */
+export function copySummary(summary: GMSummary, mode?: 'readonly', normalized = false): GMSummary {
+    const display = normalized ? (name: string) => name : summaryDisplayNames();
+    const view = normalizeSummaryFields(summary, display);
+    view.conversations = summary.conversations.map(mode === 'readonly' ? cloneReadOnlyConversationData : cloneConversationData);
+    if (!normalized) {
+        for (const conversation of view.conversations) {
+            for (const call of conversation.calls) {
+                call.modelDisplay = display(call.modelDisplay || call.model);
+            }
+        }
+    }
+    for (const field of ['toolCallCountsByConv', 'retryErrorCodesByConv'] as const) {
+        const counts = summary[field];
+        if (counts) { view[field] = Object.fromEntries(Object.entries(counts).map(([id, row]) => [id, { ...row }])); }
+    }
+    if (summary.recentErrorEntries) { view.recentErrorEntries = summary.recentErrorEntries.map(row => ({ ...row })); }
+    if (summary.uniqueErrors) { view.uniqueErrors = summary.uniqueErrors.map(row => ({ ...row })); }
+    if (summary.toolCatalog) { view.toolCatalog = summary.toolCatalog.map(row => ({ ...row })); }
+    return view;
+}
+
+function normalizeSummaryFields(summary: GMSummary, display: (name: string) => string): GMSummary {
     const modelBreakdown: Record<string, GMModelStats> = {};
     for (const [name, stats] of Object.entries(summary.modelBreakdown)) {
-        const key = normalizeModelDisplayName(name) || name;
+        const key = display(name);
         const existing = modelBreakdown[key];
         if (existing) {
             mergeGMModelStats(existing, stats);
@@ -478,11 +569,10 @@ export function normalizeGMSummary(summary: GMSummary): GMSummary {
 
     return {
         ...summary,
-        conversations: normalizedConversations,
         modelBreakdown,
         contextGrowth: summary.contextGrowth.map(point => ({
             ...point,
-            model: normalizeModelDisplayName(point.model) || point.model,
+            model: display(point.model),
         })),
         latestTokenBreakdown: cloneTokenBreakdownGroups(summary.latestTokenBreakdown),
         stopReasonCounts: { ...summary.stopReasonCounts },
@@ -510,6 +600,7 @@ export function buildSummaryFromConversations(
     let totalOutputTokens = 0;
     let totalCacheRead = 0;
     let totalCacheCreation = 0;
+    const writes: CacheWriteTotals = {};
     let totalThinkingTokens = 0;
     let totalRetryTokens = 0;
     let totalRetryCredits = 0;
@@ -540,6 +631,7 @@ export function buildSummaryFromConversations(
             totalOutputTokens += call.outputTokens;
             totalCacheRead += call.cacheReadTokens;
             totalCacheCreation += call.cacheCreationTokens;
+            addCacheWriteTotals(writes, call.cacheCreation5mTokens, call.cacheCreation1hTokens);
             totalThinkingTokens += call.thinkingTokens;
             totalRetryTokens += call.retryTokensIn + call.retryTokensOut;
             totalRetryCredits += call.retryCredits;
@@ -589,6 +681,7 @@ export function buildSummaryFromConversations(
         totalOutputTokens,
         totalCacheRead,
         totalCacheCreation,
+        ...writes,
         totalThinkingTokens,
         contextGrowth,
         fetchedAt,

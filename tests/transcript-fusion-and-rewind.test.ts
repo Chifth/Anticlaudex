@@ -1,10 +1,10 @@
+import { fixtureLink } from './helpers/filesystem-links';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     appendFileSync,
     mkdirSync,
     mkdtempSync,
     rmSync,
-    symlinkSync,
     utimesSync,
     writeFileSync,
 } from 'node:fs';
@@ -71,8 +71,7 @@ describe('Streaming Transcript JSONL Scanner (`transcript-scanner.ts`)', () => {
         const secretFile = path.join(outside, 'secret.jsonl');
         writeFileSync(secretFile, '{"type":"USER_INPUT","stepIndex":0,"content":"secret"}\n', 'utf8');
 
-        const escapeLink = path.join(root, 'escaped.jsonl');
-        symlinkSync(secretFile, escapeLink);
+        const escapeLink = fixtureLink(secretFile, path.join(root, 'escaped.jsonl'), 'escape');
 
         expect(() => assertContainedTranscriptPath(escapeLink, root)).toThrow(/escapes permitted brain directory/);
         let caughtCode: string | undefined;
@@ -460,8 +459,8 @@ describe('Static Context Sizer (`static-context-sizer.ts`)', () => {
         writeFileSync(differentNameTarget, '---\nname: unique-helper\ndescription: Single helper skill.\n---\nBody text', 'utf8');
         mkdirSync(path.join(highPriRoot, 'helper-a'), { recursive: true });
         mkdirSync(path.join(lowPriRoot, 'helper-b'), { recursive: true });
-        symlinkSync(differentNameTarget, path.join(highPriRoot, 'helper-a', 'SKILL.md'));
-        symlinkSync(differentNameTarget, path.join(lowPriRoot, 'helper-b', 'SKILL.md'));
+        fixtureLink(differentNameTarget, path.join(highPriRoot, 'helper-a', 'SKILL.md'), 'identity');
+        fixtureLink(differentNameTarget, path.join(lowPriRoot, 'helper-b', 'SKILL.md'), 'identity');
 
         const fm = extractYamlFrontmatterSummary(
             '---\r\nname: "demo"\r\ndescription: "Short summary"\r\n---\r\nIgnored body',

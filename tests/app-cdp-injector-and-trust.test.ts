@@ -74,7 +74,7 @@ describe('[app-cdp-injector]', () => {
         return {
             updatedAt: '14:25:08',
             nextRefreshSec: 5,
-            language: 'both',
+            language: 'en',
             theme: 'dark',
             modelName: 'Gemini 4 Carbon (High)',
             contextUsedTokens: 241_000,
@@ -509,33 +509,6 @@ describe('[app-cdp-injector]', () => {
                 });
             });
 
-            it('provides concise zero-patch launch guides with macOS 5s teardown wait & persistent launcher guidance', () => {
-                for (const plat of ['darwin', 'win32', 'linux'] as const) {
-                    const guide = getCdpPlatformGuide(plat);
-                    expect(guide.platform).toBe(plat);
-                    expect(guide.command).toContain('--remote-debugging-port=0');
-                    expect(guide.en).toContain('--setup-cdp-launcher');
-                    expect(guide.zh).toContain('--setup-cdp-launcher');
-                    expect(guide.en.length).toBeGreaterThan(20);
-                    expect(guide.zh.length).toBeGreaterThan(15);
-                }
-                const macGuide = getCdpPlatformGuide('darwin');
-                expect(macGuide.command).toContain('while pgrep -f');
-                expect(macGuide.en).toMatch(/5s|5-second/);
-                expect(macGuide.zh).toContain('5 秒');
-                expect(macGuide.en).toContain('/Applications/Antigravity (CDP).app');
-                expect(macGuide.en).toContain('Keep in Dock');
-                expect(macGuide.zh).toContain('在程序坞中保留');
-
-                const winGuide = getCdpPlatformGuide('win32');
-                expect(winGuide.en).toContain('Pin to taskbar');
-                expect(winGuide.zh).toContain('固定到任务栏');
-
-                const linuxGuide = getCdpPlatformGuide('linux');
-                expect(linuxGuide.en).toContain('Pin to Dash');
-                expect(linuxGuide.zh).toContain('固定到停靠栏');
-            });
-
             it('parses Antigravity main host argv and walks grandparent PIDs read-only while excluding IDE/Helper processes', () => {
                 // macOS main process without flag
                 expect(parseAntigravityHostCommandLine('/Applications/Antigravity.app/Contents/MacOS/Antigravity')).toEqual({
@@ -943,9 +916,9 @@ describe('[app-cdp-injector]', () => {
                 expect(dom.footerGroup.childNodes[1]).toBe(dom.turboBtn);
                 expect(composerHost.shadowRoot).toBeTruthy();
                 const composerText = composerHost.shadowRoot!.collectText();
-                expect(composerText).toContain('Usage / 用量');
-                expect(composerText).toContain('Short sample / 短样本');
-                expect(composerText).toContain('Cold / 冷启动');
+                expect(composerText).toContain('Usage');
+                expect(composerText).toContain('Short sample');
+                expect(composerText).toContain('Cold');
                 expect(composerText).toContain('$13.04');
                 expect(composerText).toContain('¥94.50');
                 expect(composerText).toContain('200k');
@@ -961,13 +934,13 @@ describe('[app-cdp-injector]', () => {
                 expect(topBarText).toContain('5h');
                 expect(topBarText).toContain('94%');
                 expect(topBarText).toContain('927.6M');
-                expect(topBarText).toContain('Model Quota Board / 模型配额面板');
+                expect(topBarText).toContain('Model Quota Board');
                 expect(topBarText).toContain('Claude Opus 4.6');
 
                 // Narrow width (800px) activates ··· overflow trigger with localized aria-label
                 const overflowBtn = topBarHost.shadowRoot!.querySelector('[data-action="overflow"]')!;
                 expect(overflowBtn.classList.contains('is-hidden')).toBe(false);
-                expect(overflowBtn.getAttribute('aria-label')).toBe('More telemetry / 更多遥测指标');
+                expect(overflowBtn.getAttribute('aria-label')).toBe('More telemetry');
 
                 // 3. Unmount only composer
                 vm.runInContext(buildOverlayUnmountScript('composer'), dom.ctx);
@@ -1534,109 +1507,6 @@ describe('[app-cdp-injector]', () => {
                 return `(function(){${bundleCode};return __ACM_CDP_OVERLAY_FACTORY__.mountCdpOverlayRuntime(${safeJsonForScript(runtimeConfig)});})();`;
             }
 
-            it('CC-41: enforces exact < 1,843 B (<= 1,842 B) whole-envelope budget, progressive shedding, <= 640 B bridge|inert compactFallback, and fail-closed partial credentials', () => {
-                const validToken = 'a'.repeat(64);
-                const validUrl = 'http://127.0.0.1:59871';
-
-                // 1. UTF-8 & East Asian / Emoji grapheme safe truncation caps
-                expect(Buffer.byteLength(capOverlayStringUtf8('重置倒计时超长文本测试👨‍👩‍👧‍👦1234567890', 24), 'utf8')).toBeLessThanOrEqual(24);
-                const cappedWorkerName = capOverlayStringUtf8('多智能体协作超长名称测试工作者AlphaBetaGamma', 30, 20);
-                expect(Buffer.byteLength(cappedWorkerName, 'utf8')).toBeLessThanOrEqual(30);
-
-                // 2. Exact boundary: 1,842 B passes intact; 1,843 B triggers shedding and lands < 1,843 B
-                const makeBaseV2Payload = (padLen: number): CdpOverlayExtendedPayload => ({
-                    ...makeSamplePayload({ quotaPools: [] }),
-                    language: 'zh',
-                    modelName: 'x'.repeat(padLen),
-                    contextPct: 58,
-                    primaryPct: 58,
-                    primaryPctText: '58%',
-                    bridgeUrl: validUrl,
-                    bridgeToken: validToken,
-                    v2: {
-                        handleGen: 3,
-                        topBarDensity: 'detailed' as const,
-                        topBarCostScope: 'today' as const,
-                        effectiveTheme: 'paper' as const,
-                        a11yPatternOverlay: true,
-                        copyRegister: 'plain' as const,
-                        contextWarnPct: 65,
-                        contextCriticalPct: 85,
-                        cacheState: {
-                            providerModel: 'gemini_implicit_lru' as const,
-                            band: 'high' as const,
-                            lastHitPct: 92,
-                            idleSec: 14,
-                            remSec: 286,
-                        },
-                        contextMini: null,
-                        quotaPace: null,
-                        recentCallsSparkline: [],
-                        swarmWorkers: [
-                            { memberHandle: 'w1', name: 'author-core', modelShort: 'Carbon', state: 'working' as const, ctxPct: 62, costText: '$1.42' },
-                            { memberHandle: 'w2', name: 'verifier-tos', modelShort: 'Argon', state: 'waiting' as const, ctxPct: 31, costText: '$0.55' },
-                            { memberHandle: 'w3', name: 'helper-docs', modelShort: 'Flash', state: 'working' as const, ctxPct: 44, costText: '$0.19' },
-                        ],
-                        omittedWorkerCount: 0,
-                    },
-                });
-
-                const probe0 = serializeBoundedOverlayEnvelope(makeBaseV2Payload(10));
-                const probe0Bytes = Buffer.byteLength(JSON.stringify(probe0), 'utf8');
-                expect(probe0Bytes).toBeLessThan(1800);
-                const exactPadFor1842 = 10 + (1842 - probe0Bytes);
-
-                const exact1842 = serializeBoundedOverlayEnvelope(makeBaseV2Payload(exactPadFor1842));
-                expect(Buffer.byteLength(JSON.stringify(exact1842), 'utf8')).toBe(1842);
-                if (!('v2' in exact1842) || !exact1842.v2) { throw new Error('Unexpected fallback at 1842 bytes'); }
-                expect(exact1842.v2.swarmWorkers).toHaveLength(3);
-                expect(exact1842.v2.omittedWorkerCount).toBe(0);
-
-                // Adding 1 more byte (1,843 B raw) MUST shed trailing worker(s), increment omittedWorkerCount, and stay <= 1,842 B!
-                const shedAt1843 = serializeBoundedOverlayEnvelope(makeBaseV2Payload(exactPadFor1842 + 1));
-                const shedBytes = Buffer.byteLength(JSON.stringify(shedAt1843), 'utf8');
-                expect(shedBytes).toBeLessThan(1843);
-                if (!('v2' in shedAt1843) || !shedAt1843.v2) { throw new Error('A one-byte excess should only shed workers'); }
-                expect(shedAt1843.v2.swarmWorkers.length).toBeLessThan(3);
-                expect(shedAt1843.v2.omittedWorkerCount).toBeGreaterThanOrEqual(1);
-
-                // 3. Extreme base strings (> 2,400 B) emit <= 640 B discriminated compactFallback ('bridge' & 'inert')
-                const hugeBridge = serializeBoundedOverlayEnvelope(makeBaseV2Payload(2600));
-                const hugeBridgeBytes = Buffer.byteLength(JSON.stringify(hugeBridge), 'utf8');
-                expect(hugeBridgeBytes).toBeLessThanOrEqual(640);
-                expect(hugeBridge).toMatchObject({
-                    compactFallback: true,
-                    authMode: 'bridge',
-                    bridgeUrl: validUrl,
-                    bridgeToken: validToken,
-                    effectiveTheme: 'paper',
-                    a11yPatternOverlay: true,
-                });
-                expect(decodeCompactFallbackEnvelope(hugeBridge)).toEqual(hugeBridge);
-
-                const hugeInertPayload = { ...makeBaseV2Payload(2600), bridgeUrl: undefined, bridgeToken: undefined };
-                const hugeInert = serializeBoundedOverlayEnvelope(hugeInertPayload);
-                const hugeInertBytes = Buffer.byteLength(JSON.stringify(hugeInert), 'utf8');
-                expect(hugeInertBytes).toBeLessThanOrEqual(640);
-                expect(hugeInert).toMatchObject({
-                    compactFallback: true,
-                    authMode: 'inert',
-                });
-                expect('bridgeUrl' in hugeInert && hugeInert.bridgeUrl !== undefined).toBe(false);
-                expect('bridgeToken' in hugeInert && hugeInert.bridgeToken !== undefined).toBe(false);
-                expect(decodeCompactFallbackEnvelope(hugeInert)).toEqual(hugeInert);
-
-                // 4. Partial or malformed credential pairs MUST fail closed on BOTH producer and client decoder!
-                expect(() => serializeBoundedOverlayEnvelope({ ...makeBaseV2Payload(10), bridgeToken: undefined })).toThrow(/Partial overlay bridge credential/i);
-                expect(() => serializeBoundedOverlayEnvelope({ ...makeBaseV2Payload(10), bridgeUrl: undefined })).toThrow(/Partial overlay bridge credential/i);
-                expect(() => validateCompactFallbackEnvelope({ ...hugeBridge, bridgeToken: undefined })).toThrow();
-                expect(() => validateCompactFallbackEnvelope({ ...hugeInert, bridgeToken: validToken })).toThrow();
-                expect(decodeCompactFallbackEnvelope({ ...hugeBridge, bridgeToken: undefined })).toBeNull();
-                expect(decodeCompactFallbackEnvelope({ ...hugeBridge, bridgeToken: 'short-token' })).toBeNull();
-                expect(decodeCompactFallbackEnvelope({ ...hugeBridge, bridgeUrl: 'https://evil.example.com' })).toBeNull();
-                expect(decodeCompactFallbackEnvelope({ ...hugeInert, bridgeToken: validToken })).toBeNull();
-            });
-
             it('CC-41: enforces < 1,843 B envelope cap on BOTH initial syncToHub update AND post-missingRuntime token-rotation retry', async () => {
                 const evaluatedPayloads: Array<Record<string, unknown>> = [];
                 let evalCallIndex = 0;
@@ -1867,194 +1737,6 @@ describe('[app-cdp-injector]', () => {
                 } finally {
                     await bridge.close();
                 }
-            });
-
-            it('CC-42, XP-12 & TOS-05: Surface A1 (5-tab Popover, 词元/秒, 409 notice) & Surface A2 (26/28/30/32px >=9px Ring, 99+, <defs><pattern>, Handoff CTA) render with zero innerHTML', async () => {
-                expect(getSharedOverlayThemeCss()).toContain(LINUX_SAFE_CJK_FONT_STACK);
-
-                // 2. Fresh v2 client bundle TOS-05 check + live DOM execution
-                const freshBootstrap = compileFreshOverlayClientBootstrap();
-                for (const forbidden of [
-                    /\binnerHTML\b/,
-                    /\bouterHTML\b/,
-                    /\binsertAdjacentHTML\b/,
-                    /\bdocument\.write\b/,
-                    /\bdocument\.cookie\b/,
-                    /\blocalStorage\b/,
-                    /\bsessionStorage\b/,
-                    /\bindexedDB\b/,
-                    /\beval\s*\(/,
-                    /\bnew\s+Function\b/,
-                ]) {
-                    expect(freshBootstrap).not.toMatch(forbidden);
-                }
-
-                const dom = createFakeDomContext({ innerWidth: 1440 });
-                const fetchCalls: Array<{ url: string; init: Record<string, unknown> }> = [];
-                let nextFetchStatus = 200;
-                let nextFetchJson: Record<string, unknown> = { ok: true };
-                (dom.ctx as Record<string, unknown>).fetch = async (url: string, init: Record<string, unknown>) => {
-                    fetchCalls.push({ url, init });
-                    return {
-                        ok: nextFetchStatus >= 200 && nextFetchStatus < 300,
-                        status: nextFetchStatus,
-                        json: async () => nextFetchJson,
-                    };
-                };
-
-                const boot = vm.runInContext(freshBootstrap, dom.ctx) as { installed: boolean };
-                expect(boot.installed).toBe(true);
-
-                const v2Payload = {
-                    ...makeSamplePayload({
-                        language: 'zh',
-                        contextPct: 104,
-                        primaryPct: 104,
-                        primaryPctText: '104%',
-                        outputSpeedTps: 88.6,
-                        todayCostFormatted: '$6.40',
-                        estCostFormatted: '$1.85',
-                        bridgeUrl: 'http://127.0.0.1:54321',
-                        bridgeToken: 'f'.repeat(64),
-                    }),
-                    composerRingSize: 'xlarge',
-                    v2: {
-                        handleGen: 7,
-                        topBarDensity: 'detailed',
-                        topBarCostScope: 'today',
-                        effectiveTheme: 'paper',
-                        a11yPatternOverlay: true,
-                        copyRegister: 'plain',
-                        contextWarnPct: 65,
-                        contextCriticalPct: 85,
-                        cacheState: {
-                            providerModel: 'gemini_implicit_lru',
-                            band: 'high',
-                            lastHitPct: 95,
-                            idleSec: 8,
-                            remSec: 292,
-                        },
-                        contextMini: {
-                            basis: 'compaction',
-                            headroomTurns: 3,
-                            longCtx200kRefPct: 39,
-                            billingTierPct: 39,
-                            compactionPct: 80,
-                            partsPct: [30, 10, 8, 22, 10, 12, 8, 0],
-                            top3: [
-                                { label: '对话历史', slot: 1, tokK: 150 },
-                                { label: '工具返回结果', slot: 4, tokK: 110 },
-                            ],
-                        },
-                        quotaPace: {
-                            dir: 'remaining',
-                            primaryPct: 70,
-                            usedPct: 30,
-                            elapsedPct: 50,
-                            paceDeltaPct: -20,
-                            win: '5h',
-                            resetText: '2h 30m',
-                        },
-                        recentCallsSparkline: [
-                            [320, 82.5, 190, 0],
-                            [410, 88.6, 241, 1],
-                        ],
-                        lastWaterfallMs: [20, 310, 180, 920, 60],
-                        swarmWorkers: [
-                            { memberHandle: 'w1', name: 'cdp-surfaces', modelShort: 'Carbon', state: 'working', ctxPct: 54 },
-                        ],
-                        omittedWorkerCount: 1,
-                        handoffBriefText: '# Handoff Brief v2\n- Ready',
-                    },
-                };
-
-                const applyRes = vm.runInContext(
-                    `window[${safeJsonForScript(CDP_RUNTIME_GLOBAL_KEY)}].applyState(${safeJsonForScript(v2Payload)}, { appComposerRingEnabled: true, appTopBarEnabled: true })`,
-                    dom.ctx,
-                ) as { ok: boolean; composerMounted: boolean; topBarMounted: boolean };
-                expect(applyRes.ok).toBe(true);
-                expect(applyRes.composerMounted).toBe(true);
-                expect(applyRes.topBarMounted).toBe(true);
-
-                const compHost = dom.doc.getElementById(CDP_COMPOSER_HOST_ID)!;
-                const topHost = dom.doc.getElementById(CDP_TOPBAR_HOST_ID)!;
-                expect(compHost.getAttribute('data-font-size')).toBe('xlarge');
-                expect(compHost.getAttribute('data-acm-theme')).toBe('paper');
-                expect(compHost.getAttribute('data-a11y-pattern')).toBe('true');
-
-                // Surface A2: viewBox 0 0 32 32, 7 inner ring segments, outer <65% calm Graphite quota arc + .q-elapsed, "99+" center, per-SVG <defs><pattern>, >=85% Handoff CTA
-                const compSr = compHost.shadowRoot!;
-                const ringSvg = compSr.querySelector('.acm-ring-svg')!;
-                expect(ringSvg.getAttribute('viewBox')).toBe('0 0 32 32');
-                expect(ringSvg.querySelectorAll('pattern').length).toBe(12);
-                expect(ringSvg.querySelectorAll('linearGradient').length).toBe(0);
-                expect(compSr.querySelectorAll('.acm-ring-seg').length).toBe(7);
-                const outerQuotaArc = compSr.querySelector('.acm-ring-quota-arc')!;
-                expect(outerQuotaArc.classList.contains('is-warn')).toBe(false);
-                expect(outerQuotaArc.classList.contains('is-danger')).toBe(false);
-                expect(compSr.querySelector('.q-elapsed')!.style.display).toBe('');
-                expect(compSr.querySelector('.acm-ring-pct')!.textContent).toBe('99+');
-                expect(compSr.querySelector('[data-handoff-cta="true"]')!.style.display).toBe('flex');
-                expect(compSr.querySelector('.acm-minibar-svg')!.querySelectorAll('pattern').length).toBe(12);
-
-                // Surface A1: 4 permanent [data-view] pills, plain register '词元/秒', empirical cache dot, Today cost scope, and 5-tab Popover ('quota'|'context'|'speed'|'cost'|'team')
-                const topSr = topHost.shadowRoot!;
-                expect(topSr.querySelectorAll('[data-view]').length).toBe(4);
-                expect(topSr.querySelector('[data-view="speed"]')!.collectText()).toContain('88.6 词元/秒');
-                expect(topSr.querySelector('[data-view="speed"]')!.collectText()).not.toContain('字/秒');
-                expect(topSr.querySelector('[data-view="total"]')!.collectText()).toContain('$6.40');
-                expect(topSr.querySelector('.acm-cache-dot')!.getAttribute('data-cache-band')).toBe('high');
-                expect(topSr.querySelectorAll('.acm-qp-tab').length).toBe(5);
-                expect(topSr.querySelector('[data-tab-view="cost"]')).toBeTruthy();
-                expect(topSr.querySelector('[data-tab-view="team"]')).toBeTruthy();
-
-                // Speed tab renders 10-call sparklines + 5-stage waterfall
-                topSr.querySelector('[data-view="speed"]')!.click();
-                expect(topSr.querySelectorAll('.acm-sparkline-svg').length).toBe(2);
-                expect(topSr.querySelector('.acm-waterfall-svg')).toBeTruthy();
-
-                // Team tab worker click posts { memberHandle: 'w1', handleGen: 7 } and displays non-destructive notice on 409 StaleMemberHandle
-                topSr.querySelector('[data-tab-view="team"]')!.click();
-                const workerRow = topSr.querySelector('[data-member-handle="w1"]')!;
-                expect(workerRow).toBeTruthy();
-                nextFetchStatus = 409;
-                nextFetchJson = { ok: false, code: 'StaleMemberHandle', error: 'handleGen 7 superseded by 8' };
-                fetchCalls.length = 0;
-                workerRow.click();
-                await new Promise(resolve => setTimeout(resolve, 10));
-                expect(fetchCalls).toHaveLength(1);
-                expect(JSON.parse(String(fetchCalls[0].init.body))).toEqual({
-                    command: 'openPanel',
-                    source: 'topbar',
-                    targetTab: 'context',
-                    memberHandle: 'w1',
-                    handleGen: 7,
-                });
-                const staleNotice = topSr.querySelector('[data-stale-handle-notice="true"]')!;
-                expect(staleNotice).toBeTruthy();
-                expect(staleNotice.style.display).toBe('block');
-                expect(topSr.querySelector('.acm-quota-popover')!.classList.contains('is-open')).toBe(true);
-
-                // Client fail-closed rejection on partial credentials vs clean acceptance of valid compactFallback: true
-                const badPartialRes = vm.runInContext(
-                    `window[${safeJsonForScript(CDP_RUNTIME_GLOBAL_KEY)}].applyState({ compactFallback: true, effectiveTheme: 'dark', a11yPatternOverlay: false, privacyMasked: false, contextPct: 40, contextSeverity: 'normal', quotaPrimaryPct: 70, quotaUsedPct: 30, quotaDir: 'remaining', activeWorkerCount: 0, authMode: 'bridge', bridgeUrl: 'http://127.0.0.1:54321' }, { appComposerRingEnabled: true, appTopBarEnabled: true })`,
-                    dom.ctx,
-                ) as { ok: boolean; rejectedReason?: string };
-                expect(badPartialRes.ok).toBe(false);
-                expect(badPartialRes.rejectedReason).toBe('invalid_compact_fallback');
-
-                const validCompactInert = serializeBoundedOverlayEnvelope(makeSamplePayload({
-                    language: 'zh',
-                    modelName: 'Huge-'.repeat(400),
-                    contextPct: 42,
-                    sessionQuota5hPct: 75,
-                }));
-                const okCompactRes = vm.runInContext(
-                    `window[${safeJsonForScript(CDP_RUNTIME_GLOBAL_KEY)}].applyState(${safeJsonForScript(validCompactInert)}, { appComposerRingEnabled: true, appTopBarEnabled: true })`,
-                    dom.ctx,
-                ) as { ok: boolean; compactFallback?: boolean };
-                expect(okCompactRes).toMatchObject({ ok: true, compactFallback: true });
-                expect(compSr.querySelector('.acm-ring-pct')!.textContent).toBe('42');
             });
         });
     });

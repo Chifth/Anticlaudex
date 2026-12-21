@@ -273,7 +273,7 @@ describe('ActivityTracker relative and absolute step windows', () => {
         } finally { rmSync(directory, { recursive: true, force: true }); }
     });
 
-    it('projects legacy v1 ERROR_MESSAGE steps without stepFingerprint and attaches stepFingerprint to new error steps', async () => {
+    it('preserves canonical error markers and accepts already fingerprinted fork records', async () => {
         const legacyErrorEvent = {
             timestamp: '2026-12-15T11:18:44.465812100Z',
             icon: '❌',
@@ -287,8 +287,13 @@ describe('ActivityTracker relative and absolute step windows', () => {
             modelBasis: 'step' as const,
         };
         const projected = projectStepEvent(legacyErrorEvent);
-        expect(projected.detail).toBe('');
-        expect(projected.stepFingerprint).toBe('legacy-error-cascade|CORTEX_STEP_TYPE_ERROR_MESSAGE|2026-12-15T11:18:44.465812100Z');
+        expect(projected.detail).toBe('error');
+        expect(projected.stepFingerprint).toBeUndefined();
+        const fingerprint = 'legacy-error-cascade|CORTEX_STEP_TYPE_ERROR_MESSAGE|2026-12-15T11:18:44.465812100Z';
+        expect(projectStepEvent({ ...legacyErrorEvent, stepFingerprint: fingerprint })).toMatchObject({
+            detail: '', stepFingerprint: fingerprint,
+        });
+        expect(() => projectStepEvent({ ...legacyErrorEvent, detail: 'private' })).toThrow();
 
         const tracker = new ActivityTracker();
         rpc.mockImplementation(async (_ls, _endpoint, payload) => {
@@ -315,7 +320,7 @@ describe('ActivityTracker relative and absolute step windows', () => {
                 expect.objectContaining({
                     category: 'system',
                     icon: '❌',
-                    stepFingerprint: 'live-error-cascade|CORTEX_STEP_TYPE_ERROR_MESSAGE|2026-12-17T08:00:00.000Z',
+                    detail: 'error', stepIndex: 1, cascadeId: 'live-error-cascade',
                 }),
             ]),
         );

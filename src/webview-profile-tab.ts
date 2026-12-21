@@ -16,8 +16,8 @@ import {
     getLanguage,
     getCopyRegister,
     t,
-    tBi,
     tHtml,
+    escapeHtml,
 } from './i18n-core';
 import {
     buildQuotaCapUiSummary,
@@ -36,7 +36,7 @@ import {
 } from './quota-runway';
 import { formatResetAbsolute, formatResetCountdown } from './reset-time';
 import { ICON } from './webview-icons';
-import { esc, fritschCarlsonPath, richTipBiAttrs as richTipAttrs, slugKey, tBiHtml } from './webview-helpers';
+import { esc, fritschCarlsonPath, richTipBiAttrs as richTipAttrs, slugKey } from './webview-helpers';
 import { getDaysUntilBillingDay } from './billing-day';
 import { groupModelQuotas, summarizeQuotaReadings, type ModelQuotaGroup, type QuotaEffort } from './model-quota';
 import { parsePositivePoolResetMs } from './pool-utils';
@@ -73,7 +73,6 @@ export interface QuotaBurnSamplePoint {
 export interface QuotaBurnPoolInput {
     id: string;
     nameEn: string;
-    nameZh?: string;
     windowKind?: '5h' | '7d' | 'custom';
     windowMinutes?: number;
     remainingPct: number;
@@ -101,14 +100,12 @@ export interface QuotaPoolOlsResult {
     endFrac: number;
     endRem: number;
     etaTimeEn: string | null;
-    etaTimeZh: string | null;
     resetTimeUnknown: boolean;
 }
 
 export interface QuotaAlignedTableRow {
     id: string;
     poolEn: string;
-    poolZh: string;
     account: string;
     accountAlias?: string;
     tierLabel?: string;
@@ -122,7 +119,6 @@ export interface QuotaAlignedTableRow {
     cap7dUsdPoolBaseline?: number | null;
     otherCredits?: string;
     forecastTextEn?: string;
-    forecastTextZh?: string;
     forecastTone?: string;
 }
 
@@ -214,7 +210,6 @@ export function evaluateQuotaPaceDeadband(
     deltaPct: number | null;
     tone: string;
     labelEn: string;
-    labelZh: string;
 } {
     if (elapsedPct === null || elapsedPct === undefined || !Number.isFinite(elapsedPct) || !Number.isFinite(usedPct)) {
         return {
@@ -222,7 +217,6 @@ export function evaluateQuotaPaceDeadband(
             deltaPct: null,
             tone: 'var(--ed-ink-muted)',
             labelEn: 'Pace unavailable',
-            labelZh: '节奏未知',
         };
     }
     const deltaPct = Math.round((usedPct - elapsedPct) * 1e6) / 1e6;
@@ -232,7 +226,6 @@ export function evaluateQuotaPaceDeadband(
             deltaPct,
             tone: 'var(--ed-ink-secondary)',
             labelEn: 'On pace',
-            labelZh: '节奏均衡',
         };
     }
     if (deltaPct < -5) {
@@ -241,7 +234,6 @@ export function evaluateQuotaPaceDeadband(
             deltaPct,
             tone: 'var(--ed-good-text)',
             labelEn: 'Comfortable pace',
-            labelZh: '消耗偏慢',
         };
     }
     if (deltaPct > 15) {
@@ -250,7 +242,6 @@ export function evaluateQuotaPaceDeadband(
             deltaPct,
             tone: 'var(--ed-danger-text)',
             labelEn: `Fast burn (+${Math.round(deltaPct)}%)`,
-            labelZh: `消耗过快 (+${Math.round(deltaPct)}%)`,
         };
     }
     return {
@@ -258,7 +249,6 @@ export function evaluateQuotaPaceDeadband(
         deltaPct,
         tone: 'var(--ed-warn-text)',
         labelEn: `Ahead of pace (+${Math.round(deltaPct)}%)`,
-        labelZh: `略快于时间 (+${Math.round(deltaPct)}%)`,
     };
 }
 
@@ -405,7 +395,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: Number.isFinite(remNow) ? Math.max(0, Math.min(100, remNow)) : 0,
             etaTimeEn: null,
-            etaTimeZh: null,
             resetTimeUnknown: false,
         };
     }
@@ -420,7 +409,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: clk.nowFrac,
             endRem: 0,
             etaTimeEn: 'Exhausted',
-            etaTimeZh: '已耗尽',
             resetTimeUnknown,
         };
     }
@@ -465,7 +453,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: remNow,
             etaTimeEn: null,
-            etaTimeZh: null,
             resetTimeUnknown,
         };
     }
@@ -481,7 +468,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: remNow,
             etaTimeEn: null,
-            etaTimeZh: null,
             resetTimeUnknown,
         };
     }
@@ -517,7 +503,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: remNow,
             etaTimeEn: null,
-            etaTimeZh: null,
             resetTimeUnknown,
         };
     }
@@ -565,7 +550,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: remNow,
             etaTimeEn: null,
-            etaTimeZh: null,
             resetTimeUnknown,
         };
     }
@@ -580,7 +564,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: 1,
             endRem: isDepletingSlope && tZeroMs !== null && tZeroMs > clk.nowMs ? 0 : remNow,
             etaTimeEn: 'Reset time unknown',
-            etaTimeZh: '重置时间未知',
             resetTimeUnknown: true,
         };
     }
@@ -602,7 +585,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: tZeroFrac,
             endRem: 0,
             etaTimeEn: clockStr,
-            etaTimeZh: clockStr,
             resetTimeUnknown: false,
         };
     }
@@ -621,7 +603,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
             endFrac: clampedFrac,
             endRem: 0,
             etaTimeEn: 'Imminent',
-            etaTimeZh: '即将耗尽',
             resetTimeUnknown: false,
         };
     }
@@ -639,7 +620,6 @@ export function computeQuotaPoolOls(pool: QuotaBurnPoolInput): QuotaPoolOlsResul
         endFrac: 1,
         endRem,
         etaTimeEn: null,
-        etaTimeZh: null,
         resetTimeUnknown: false,
     };
 }
@@ -745,13 +725,13 @@ export function buildQuotaBurnCurveSvg(
     const crossVisAttr = hasCross ? '' : ' visibility="hidden"';
 
     const chartAria = isTech
-        ? tBi('Active-Segment OLS quota burn forecast chart', '活跃段 OLS 配额燃尽回归预测曲线')
-        : tBi('Quota burn trend and depletion forecast chart', '配额消耗走势与耗尽时间预测图');
+        ? 'Active-Segment OLS quota burn forecast chart'
+        : 'Quota burn trend and depletion forecast chart';
 
-    const nowLabel = tBi('Now', '当前');
+    const nowLabel = 'Now';
     const resetXAxisLabel = selOls.resetTimeUnknown
-        ? tBi('Elapsed →', '已耗时 →')
-        : tBi('Reset ↻', '重置 ↻');
+        ? 'Elapsed →'
+        : 'Reset ↻';
 
     return `<svg id="quotaBurnSvg" viewBox="0 0 ${W} ${H}" class="w-full h-auto block cursor-pointer" tabindex="0" role="img" data-selected-pool="${esc(selPool.id)}" data-ols-status="${selOls.status}" aria-label="${esc(chartAria)}">`
         + curveAreas
@@ -768,9 +748,9 @@ export function buildQuotaBurnCurveSvg(
         + `<text data-axis-y="100" x="${pL - 6}" y="${(yPct(100) + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ed-ink-muted)" class="tnum">100%</text>`
         + `<text data-axis-y="50" x="${pL - 6}" y="${(yPct(50) + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ed-ink-muted)" class="tnum">50%</text>`
         + `<text data-axis-y="0" x="${pL - 6}" y="${(yPct(0) + 4).toFixed(1)}" text-anchor="end" font-size="11.5" fill="var(--ed-ink-muted)" class="tnum">0%</text>`
-        + `<text data-axis-x="start" x="${pL}" y="${H - 7}" text-anchor="start" font-size="11.5" fill="var(--ed-ink-muted)">${esc(tBi('Start 0%', '起点 0%'))}</text>`
+        + `<text data-axis-x="start" x="${pL}" y="${H - 7}" text-anchor="start" font-size="11.5" fill="var(--ed-ink-muted)">${esc('Start 0%')}</text>`
         + (W >= 440
-            ? `<text data-axis-x="mid" x="${((pL + W - pR) / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11.5" fill="var(--ed-ink-muted)">${esc(tBi('Fine dash: even ref · Bold dash: active-burn forecast', '细虚线：均匀参考 · 粗虚线：活跃段消耗外推'))}</text>`
+            ? `<text data-axis-x="mid" x="${((pL + W - pR) / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11.5" fill="var(--ed-ink-muted)">${esc('Fine dash: even ref · Bold dash: active-burn forecast')}</text>`
             : '')
         + `<text data-axis-x="end" x="${W - pR}" y="${H - 7}" text-anchor="end" font-size="11.5" fill="var(--ed-ink-muted)">${esc(resetXAxisLabel)}</text>`
         + `</svg>`;
@@ -779,17 +759,11 @@ export function buildQuotaBurnCurveSvg(
 export function buildEmpiricalQuotaPoolDisclaimerHtml(copyRegister: 'plain' | 'technical' = 'plain'): string {
     const isTech = copyRegister === 'technical';
     const heading = isTech
-        ? tBi('Gemini quota weights and valuation', 'Gemini 共享配额权重与估值')
-        : tBi('How Gemini estimates work', 'Gemini 配额如何估算');
+        ? 'Gemini quota weights and valuation'
+        : 'How Gemini estimates work';
     const body = isTech
-        ? tBi(
-            'Shared Gemini pool (calibrated 7d ≈ 4.000× 5h from 3.99996× paired sample): Carbon w=3.0 (4× Neon per token; Argon = 3.0× prior; Orchestrator inherits mapped base weight w=3/w=1), Neon/Hydrogen w=1.0, prompt-input-only cold-cache penalty = 20×. C_pool is a non-official empirical estimator; <=0% AI-credit overage multipliers remain explicitly unverified.',
-            'Gemini 4 Carbon ($4/$0.20/$20) 与 Neon ($3/$0.15/$15)、Hydrogen ($1.50/$0.075/$7.50) 共享配额池（实测校准 7d ≈ 4.000× 5h，样本比 3.99996×）；Carbon 池内权重 w=3.0，提示词输入缓存未命中惩罚为 20×。池容量折算属社区实测经验模型而非官方计费承诺；<=0% 后 AI 积分抵扣倍率保持未证实标记。',
-        )
-        : tBi(
-            'We measure changes in shared Gemini 4 quota. Amounts are estimates based on API rates. Carbon uses about 3× its own rate or 4× Neon per token. Uncached input uses 20× the quota of cached input (95% discount). This excludes output. The AI credit rate after quota runs out is unverified.',
-            'Gemini 4 各模型共享配额。实测的是配额变动，金额按接口单价估算，不代表余额或账单。Carbon 按自身单价约 3 倍折算，每个词元约消耗 Neon 的 4 倍。输入命中缓存可节省 95%，未命中时约消耗 20 倍，此比例不适用于输出。配额用完后的 AI 积分抵扣比例尚未核实。',
-        );
+        ? 'Shared Gemini pool (calibrated 7d ≈ 4.000× 5h from 3.99996× paired sample): Carbon w=3.0 (4× Neon per token; Argon = 3.0× prior; Orchestrator inherits mapped base weight w=3/w=1), Neon/Hydrogen w=1.0, prompt-input-only cold-cache penalty = 20×. C_pool is a non-official empirical estimator; <=0% AI-credit overage multipliers remain explicitly unverified.'
+        : 'We measure changes in shared Gemini 4 quota. Amounts are estimates based on API rates. Carbon uses about 3× its own rate or 4× Neon per token. Uncached input uses 20× the quota of cached input (95% discount). This excludes output. The AI credit rate after quota runs out is unverified.';
     return `<div class="card-2 px-3.5 py-2.5 text-xs space-y-1" data-quota-empirical-disclaimer="true" style="border-color:var(--ed-control-border);">
         <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="font-semibold">${esc(heading)}</span>
@@ -834,7 +808,7 @@ export function buildAlignedQuotaCycleTableHtml(
         const dir = sortDir === 'asc' ? 1 : -1;
         ordered.sort((a, b) => {
             if (sortCol === 'pool') {
-                return tBi(a.poolEn, a.poolZh).localeCompare(tBi(b.poolEn, b.poolZh)) * dir;
+                return a.poolEn.localeCompare(b.poolEn) * dir;
             }
             if (sortCol === '7d') {
                 const aUsed = a.window7d ? (100 - a.window7d.remainingPct) : -1;
@@ -851,10 +825,10 @@ export function buildAlignedQuotaCycleTableHtml(
     }
 
     const cols: ReadonlyArray<readonly [QuotaAlignedTableSortCol, string]> = [
-        ['pool', tBi('Group / Account', '模型组 / 账号')],
+        ['pool', 'Group / Account'],
         ['used', t('quota.window5h')],
         ['7d', t('quota.window7d')],
-        ['cap', tBi('Estimated value / Credits', '估算总值 / 积分')],
+        ['cap', 'Estimated value / Credits'],
     ];
 
     const theadHtml = cols.map(([colId, label]) => {
@@ -866,11 +840,11 @@ export function buildAlignedQuotaCycleTableHtml(
     const renderWinCell = (win: QuotaAlignedTableRow['window5h'], horizon: '5h' | '7d'): string => {
         const rem = win?.remainingPct ?? null;
         const vis = resolveQuotaUsedBarVisual(rem, horizon);
-        if (vis.usedPct === null) { return `<span class="is-unknown">${tBiHtml('Unknown', '未知')}</span>`; }
+        if (vis.usedPct === null) { return `<span class="is-unknown">${'Unknown'}</span>`; }
         const shown = isLeft ? rem : vis.usedPct;
         const elapsed = win?.elapsedPct ?? null;
         const delta = evaluateQuotaPaceDeadband(vis.usedPct, elapsed).deltaPct;
-        const label = isLeft ? tBi('Remaining', '剩余') : tBi('Used', '已用');
+        const label = isLeft ? 'Remaining' : 'Used';
         const text = `${label} ${formatQuotaLevelPercent(shown, !isLeft)}`;
         return `<strong>${esc(text)}</strong> ${delta === null ? '—' : `(${delta > 0 ? '+' : ''}${Math.round(delta)}%)`}
             ${quotaMeter(vis, shown, elapsed, isLeft, horizon, text, cbPatOn)}`;
@@ -880,25 +854,25 @@ export function buildAlignedQuotaCycleTableHtml(
         const safeAcc = mask ? (r.accountAlias || `Account #${rIdx + 1}`) : maskEmailForDisplay(r.account);
         const cap5h = resolveCap5h(r);
         const cap7d = resolveCap7d(r);
-        const cap5hTxt = cap5h === null ? tBi('Unavailable', '不可用') : formatCurrencyAmount(cap5h, currencyCfg);
+        const cap5hTxt = cap5h === null ? 'Unavailable' : formatCurrencyAmount(cap5h, currencyCfg);
         const cap7dTxt = cap7d !== null ? ` · 7d ${formatCurrencyAmount(cap7d, currencyCfg)}` : '';
-        const forecastTxt = tBi(r.forecastTextEn || 'Unknown', r.forecastTextZh || '未知');
-        const tone = !r.forecastTextEn && !r.forecastTextZh ? 'var(--ed-unknown)'
+        const forecastTxt = r.forecastTextEn || 'Unknown';
+        const tone = !r.forecastTextEn ? 'var(--ed-unknown)'
             : typeof r.forecastTone === 'string' && /^var\(--ed-(?:ink(?:-secondary|-muted)?|(?:warn|danger|good)-text|ok|retry|fail|unknown)\)$/.test(r.forecastTone)
                 ? r.forecastTone : 'var(--ed-ink-secondary)';
         return `<tr tabindex="0" data-aligned-quota-row="${esc(r.id)}" data-qpick="${esc(r.id)}">
-            <td><div class="font-semibold">${esc(tBi(r.poolEn, r.poolZh))}</div><div class="text-xs" style="color:var(--ed-ink-muted);">${esc(r.tierLabel ? `${safeAcc} · ${r.tierLabel}` : safeAcc)}</div></td>
-            <td class="tnum">${r.expired5h ? tBiHtml('Awaiting update', '等待读取') : renderWinCell(r.window5h, '5h')}</td>
-            <td class="tnum">${r.expired7d ? tBiHtml('Awaiting update', '等待读取') : renderWinCell(r.window7d, '7d')}</td>
+            <td><div class="font-semibold">${esc(r.poolEn)}</div><div class="text-xs" style="color:var(--ed-ink-muted);">${esc(r.tierLabel ? `${safeAcc} · ${r.tierLabel}` : safeAcc)}</div></td>
+            <td class="tnum">${r.expired5h ? 'Awaiting update' : renderWinCell(r.window5h, '5h')}</td>
+            <td class="tnum">${r.expired7d ? 'Awaiting update' : renderWinCell(r.window7d, '7d')}</td>
             <td class="tnum" data-valued-cap-basis="${basis}"><div><strong>5h ${esc(cap5hTxt)}</strong>${esc(cap7dTxt)}</div>${r.otherCredits ? `<div style="color:var(--ed-ink-muted);">${esc(r.otherCredits)}</div>` : ''}</td>
             <td class="font-medium" style="color:${esc(tone)};">${esc(forecastTxt)}</td>
         </tr>`;
     }).join('');
 
     return `<div class="card-2 overflow-hidden" data-quota-aligned-table="true" data-quota-valuation-basis="${basis}">
-        <div class="tbl-wrap" role="region" tabindex="0" aria-label="${esc(tBi('Multi-account sortable aligned quota table', '多账号配额周期对齐排序表'))}">
+        <div class="tbl-wrap" role="region" tabindex="0" aria-label="${esc('Multi-account sortable aligned quota table')}">
             <table>
-                <thead><tr>${theadHtml}<th scope="col">${esc(tBi('Forecast', '消耗预测'))}</th></tr></thead>
+                <thead><tr>${theadHtml}<th scope="col">${esc('Forecast')}</th></tr></thead>
                 <tbody>${tbodyHtml}</tbody>
             </table>
         </div>
@@ -995,110 +969,113 @@ function buildModelTagRichTipAttrs(
     const defaults: Record<string, readonly [string, string, string, string]> = {
         Notice: [
             'Official notice from the model catalog (such as scheduled deprecation or availability limits).',
-            '来自模型目录的官方提示（例如即将下线、能力变更或使用限制说明）。',
+
+            'Official notice from the model catalog (such as scheduled deprecation or availability limits).',
+
             `Applies to ${targetLabel}; check availability before relying on this model.`,
-            `适用于 ${targetLabel}，请关注模型可用性或迁移指引。`,
+
+            `Applies to ${targetLabel}; check availability before relying on this model.`,
         ],
         Fast: [
             'Optimized for lower latency and quicker turn-around.',
-            '针对更低延迟与更快响应速度进行了优化。',
+
+            'Optimized for lower latency and quicker turn-around.',
+
             `Catalog tag for ${targetLabel}.`,
-            `${targetLabel} 的目录标签。`,
+
+            `Catalog tag for ${targetLabel}.`,
         ],
         New: [
             'Recently added model or capability in your account catalog.',
-            '账号目录中近期新增的模型或能力。',
+
+            'Recently added model or capability in your account catalog.',
+
             `Catalog tag for ${targetLabel}.`,
-            `${targetLabel} 的目录标签。`,
+
+            `Catalog tag for ${targetLabel}.`,
         ],
         Preview: [
             'Early-access preview model whose behavior or limits may evolve.',
-            '抢先体验预览版模型，行为表现或限额可能随更新调整。',
+
+            'Early-access preview model whose behavior or limits may evolve.',
+
             `Catalog tag for ${targetLabel}.`,
-            `${targetLabel} 的目录标签。`,
+
+            `Catalog tag for ${targetLabel}.`,
         ],
         Beta: [
             'Beta-stage model still undergoing active updates.',
-            '测试阶段模型，功能与限额仍可能调整。',
+
+            'Beta-stage model still undergoing active updates.',
+
             `Catalog tag for ${targetLabel}.`,
-            `${targetLabel} 的目录标签。`,
+
+            `Catalog tag for ${targetLabel}.`,
         ],
         'Limited time': [
             'Temporarily available promotion or limited-window model access.',
-            '限时开放的活动或体验模型权限。',
+
+            'Temporarily available promotion or limited-window model access.',
+
             `Catalog tag for ${targetLabel}.`,
-            `${targetLabel} 的目录标签。`,
+
+            `Catalog tag for ${targetLabel}.`,
         ],
     };
-    const tagZhMap: Record<string, string> = {
-        New: '新模型',
-        Notice: '提示',
-        Fast: '高速',
-        Preview: '预览',
-        Beta: '测试版',
-        'Limited time': '限时',
-    };
     const tagEn = rawTitle;
-    const tagZh = Object.hasOwn(tagZhMap, rawTitle) ? tagZhMap[rawTitle] : rawTitle;
     const fallback = Object.hasOwn(defaults, rawTitle) ? defaults[rawTitle] : undefined;
     if (desc) {
         const metaEn = rawTitle === 'Notice'
             ? `Official catalog notice for ${targetLabel}.`
             : `Reported catalog note for ${targetLabel} (${tagEn}).`;
-        const metaZh = rawTitle === 'Notice'
-            ? `${targetLabel} 的官方目录提示。`
-            : `${targetLabel} 的目录附加说明（${tagZh}）。`;
-        return ` data-popover-key="${esc(key)}" data-tip-title="${esc(tag.plain)}" data-tip-body="${esc(desc)}" data-tip-meta="${esc(tBi(metaEn, metaZh))}"`;
+        return ` data-popover-key="${esc(key)}" data-tip-title="${esc(tag.plain)}" data-tip-body="${esc(desc)}" data-tip-meta="${esc(metaEn)}"`;
     }
     if (fallback) {
-        return richTipAttrs(key, tagEn, tagZh, fallback[0], fallback[1], fallback[2], fallback[3]);
+        return richTipAttrs(key, tagEn, fallback[0], fallback[2]);
     }
     return richTipAttrs(
         key,
         tagEn,
-        tagZh,
         `Catalog tag "${rawTitle}" reported for ${targetLabel}.`,
-        `${targetLabel} 在模型目录中附带的「${tagZh}」标签。`,
     );
 }
 
 function formatCreditTypeLabelHtml(creditType: string): string {
     const key = creditType.trim().toUpperCase().replace(/^CREDIT_TYPE_/, '');
     const labelMap: Record<string, readonly [string, string]> = {
-        GOOGLE_ONE_AI: ['Google AI credits', 'Google AI 积分'],
-        GOOGLE_AI: ['Google AI credits', 'Google AI 积分'],
-        GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio 积分'],
+        GOOGLE_ONE_AI: ['Google AI credits', 'Google AI credits'],
+        GOOGLE_AI: ['Google AI credits', 'Google AI credits'],
+        GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio credits'],
     };
     const mapped = Object.hasOwn(labelMap, key) ? labelMap[key] : undefined;
-    if (mapped) { return tBiHtml(mapped[0], mapped[1]); }
-    return key ? esc(key.replace(/_/g, ' ')) : tBiHtml('Balance', '余额');
+    if (mapped) { return escapeHtml(mapped[0]); }
+    return key ? esc(key.replace(/_/g, ' ')) : 'Balance';
 }
 
 function formatModelTagTitle(title: string): { plain: string; html: string } {
     const known: Record<string, readonly [string, string]> = {
-        Fast: ['Fast', '快速'],
-        New: ['New', '新'],
-        Preview: ['Preview', '预览'],
-        Beta: ['Beta', '测试'],
-        'Limited time': ['Limited time', '限时'],
-        Notice: ['Notice', '提示'],
+        Fast: ['Fast', 'Fast'],
+        New: ['New', 'New'],
+        Preview: ['Preview', 'Preview'],
+        Beta: ['Beta', 'Beta'],
+        'Limited time': ['Limited time', 'Limited time'],
+        Notice: ['Notice', 'Notice'],
     };
     const mapped = Object.hasOwn(known, title) ? known[title] : undefined;
     return mapped
-        ? { plain: tBi(mapped[0], mapped[1]), html: tBiHtml(mapped[0], mapped[1]) }
+        ? { plain: mapped[0], html: escapeHtml(mapped[0]) }
         : { plain: title, html: esc(title) };
 }
 
 export function creditReminderHtml(days: number | null): string {
     if (days === null || !Number.isFinite(days) || days < 0) {
-        return tBiHtml('Reminder off', '未设置提醒');
+        return 'Reminder off';
     }
     if (days === 0) {
-        return tBiHtml('Reminder today', '今天是提醒日');
+        return 'Reminder today';
     }
-    return tBiHtml(`Reminder in ${days}d`, `${days} 天后提醒`);
+    return escapeHtml(`Reminder in ${days}d`);
 }
-
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
@@ -1111,11 +1088,8 @@ export function buildProfileContent(
     if (!userInfo) {
         return `
             <section class="card profile-wait" role="status">
-                <h2>${ICON.user} <span>${tBiHtml('Profile', '账号')}</span></h2>
-                <p class="empty-desc">${tBiHtml(
-            'Waiting for user data from the local service...',
-            '正在等待本地服务返回用户数据...',
-        )}</p>
+                <h2>${ICON.user} <span>${'Profile'}</span></h2>
+                <p class="empty-desc">${'Waiting for user data from the local service...'}</p>
             </section>`;
     }
 
@@ -1128,7 +1102,7 @@ export function buildProfileContent(
                 ${buildCreditSection(userInfo, billingDay, privacyMasked, accountHandle)}
             </div>
             <details id="profile-plan-details" class="profile-technical">
-                <summary><span>${tBiHtml('Plan limits and capabilities', '计划限制与功能配置')}</span></summary>
+                <summary><span>${'Plan limits and capabilities'}</span></summary>
                 <div class="profile-technical-body">${buildLimitsSection(userInfo)}${buildFeatureAndTeamGrid(userInfo)}</div>
             </details>
         </div>`;
@@ -1166,16 +1140,16 @@ function buildAccountSection(userInfo: UserStatusInfo, privacyMasked = true): st
     return `
         <header class="profile-identity">
             <div>
-                <h2>${tBiHtml('Account', '账号')}</h2>
+                <h2>${'Account'}</h2>
                 <div class="account-info">
                     ${nameNode}
                     ${emailNode}
                 </div>
                 ${plan ? `<p class="profile-plan-name">${esc(plan)}</p>` : ''}
-                <div><a href="#model-quota-heading" data-scroll-to="model-quota-heading">${tBiHtml('View model quota above', '查看上方模型配额')}</a></div>
+                <div><a href="#model-quota-heading" data-scroll-to="model-quota-heading">${'View model quota above'}</a></div>
             </div>
             <button type="button" class="${btnCls}" id="privacyToggle" aria-pressed="${ariaPressed}">
-                ${ICON.shield}<span>${tBiHtml('Privacy mask', '隐私遮罩')}</span>
+                ${ICON.shield}<span>${'Privacy mask'}</span>
             </button>
         </header>`;
 }
@@ -1194,68 +1168,59 @@ function buildCreditSection(
     const creditsHeadingTip = richTipAttrs(
         'profile-ai-credits-heading',
         'Account AI Credits',
-        '账号 AI 积分',
         'Your account-level AI Credits balance — separate from the 5-hour and weekly shared model quota pools.',
-        '当前账号的 AI 积分余额，与 5 小时 / 每周共享模型配额池相互独立。',
         'Used for eligible overage calls or credit-billed actions; distinct from per-call GM Credits in Calendar.',
-        '可用于配额耗尽后的超额调用或按积分计费的操作；不同于日历页的单次 GM 调用积分。',
     );
     const billingDayTip = richTipAttrs(
         'profile-billing-day-label',
         'Monthly credit reminder',
-        '每月积分提醒日',
         'Set a reminder for a day of the month (1–31).',
-        '选择每月提醒的日期（1–31 日）。',
         'Stored locally only — does not change Google billing. Enter 0 to turn off the countdown.',
-        '仅保存在本地，不会修改官方账单周期；填 0 可关闭倒计时。',
     );
     return `
         <section class="profile-ai" aria-labelledby="profile-ai-heading">
             <header class="profile-section-header">
-                <h2 id="profile-ai-heading"${creditsHeadingTip}>${tBiHtml('AI credits', 'AI 积分')}</h2>
-                <a class="profile-activity" data-action="openExternalUrl" data-url="https://antigravity.google/g1-activity" href="https://antigravity.google/g1-activity" target="_blank" rel="noopener noreferrer"><span>${tBiHtml('Credit activity', '积分记录')}</span> ${ICON.externalLink}</a>
+                <h2 id="profile-ai-heading"${creditsHeadingTip}>${'AI credits'}</h2>
+                <a class="profile-activity" data-action="openExternalUrl" data-url="https://antigravity.google/g1-activity" href="https://antigravity.google/g1-activity" target="_blank" rel="noopener noreferrer"><span>${'Credit activity'}</span> ${ICON.externalLink}</a>
             </header>
             <dl class="profile-credit-balances">
                 ${readings.map(c => `<div class="profile-credit-balance">
-                    <dt>${c.creditType ? formatCreditTypeLabelHtml(privacyMasked ? maskAccountText(c.creditType) : c.creditType) : tBiHtml('Balance', '余额')}</dt>
-                    <dd class="gai-value${c.creditAmount === null ? ' is-unreported' : ''}">${c.creditAmount === null ? tBiHtml('Not reported', '未上报') : esc(formatNumber(c.creditAmount))}</dd>
+                    <dt>${c.creditType ? formatCreditTypeLabelHtml(privacyMasked ? maskAccountText(c.creditType) : c.creditType) : 'Balance'}</dt>
+                    <dd class="gai-value${c.creditAmount === null ? ' is-unreported' : ''}">${c.creditAmount === null ? 'Not reported' : esc(formatNumber(c.creditAmount))}</dd>
                 </div>`).join('')}
             </dl>
-            <label class="billing-day-label" for="profileBillingDayInput"${billingDayTip}>${tBiHtml('Monthly credit reminder', '每月积分提醒日')}</label>
+            <label class="billing-day-label" for="profileBillingDayInput"${billingDayTip}>${'Monthly credit reminder'}</label>
             <div class="billing-day-input-group">
                 <div class="num-spinner">
-                    <button type="button" class="num-spinner-btn decrement" aria-label="${esc(tBi('Decrease day', '减小日期'))}">−</button>
+                    <button type="button" class="num-spinner-btn decrement" aria-label="${esc('Decrease day')}">−</button>
                     <input type="number" id="profileBillingDayInput" class="threshold-input"
                         data-account-handle="${esc(resolvedHandle)}" value="${day}" min="0" max="31" step="1" />
-                    <button type="button" class="num-spinner-btn increment" aria-label="${esc(tBi('Increase day', '增大日期'))}">+</button>
+                    <button type="button" class="num-spinner-btn increment" aria-label="${esc('Increase day')}">+</button>
                 </div>
-                <button type="button" class="action-btn" id="profileBillingDaySaveBtn"><span>${tBiHtml('Save', '保存')}</span></button>
+                <button type="button" class="action-btn" id="profileBillingDaySaveBtn"><span>${'Save'}</span></button>
             </div>
-            <p class="profile-expiry">${expiryHtml} · ${tBiHtml('Local reminder for this account. Enter 0 to turn it off.', '仅设置当前账号的本地提醒，填 0 可关闭倒计时。')}</p>
+            <p class="profile-expiry">${expiryHtml} · ${'Local reminder for this account. Enter 0 to turn it off.'}</p>
             <span id="profileBillingDayFeedback" class="threshold-feedback" role="status"></span>
         </section>`;
 }
 
 function quotaEffortLabel(effort: QuotaEffort): string {
-    return { low: tBi('Low', '低'), medium: tBi('Medium', '中'), high: tBi('High', '高'), xhigh: tBi('Extra High', '超高') }[effort];
+    return { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' }[effort];
 }
 
 function quotaEffortsHtml(efforts: QuotaEffort[]): string {
-    return tBiHtml(
-        efforts.map(e => ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' })[e]).join(' · '),
-        efforts.map(e => ({ low: '低', medium: '中', high: '高', xhigh: '超高' })[e]).join(' · '),
-    );
+    return escapeHtml(efforts.map(e => ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' })[e]).join(' · '));
 }
 
 function quotaResetLabel(resetTime: string, precise = false, now = Date.now()): string {
     const countdown = Date.parse(resetTime) > now ? formatResetCountdown(resetTime, now) : '';
     const absolute = formatResetAbsolute(resetTime, { includeSeconds: precise });
-    return countdown ? `${tBi('Reset in', '距重置')} ${countdown} · ${absolute}`
-        : `${tBi('Awaiting update', '等待读取')} · ${absolute}`;
+    return countdown ? `${'Reset in'} ${countdown} · ${absolute}`
+        : `${'Awaiting update'} · ${absolute}`;
 }
 
 function quotaPercentage(fraction: number): string {
-    return new Intl.NumberFormat(getLanguage() === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 8 }).format(fraction * 100);
+    return new Intl.NumberFormat('en-US', { maximumFractionDigits: 8 }).format(fraction * 100);
 }
 
 function quotaMeter(
@@ -1277,8 +1242,8 @@ function quotaMeter(
 
 function quotaWarning(vis: QuotaUsedBarVisual): string {
     return vis.showHankoAlert
-        ? `<span class="hanko-alert">${tBiHtml('Used ≥85%', '已用 ≥85%')}</span>`
-        : vis.barTone === 'is-warn' ? `<span class="q-warn">${tBiHtml('Used ≥65%', '已用 ≥65%')}</span>` : '';
+        ? `<span class="hanko-alert">${'Used ≥85%'}</span>`
+        : vis.barTone === 'is-warn' ? `<span class="q-warn">${'Used ≥65%'}</span>` : '';
 }
 
 function renderQuotaCapBarControlsHtml(
@@ -1286,17 +1251,17 @@ function renderQuotaCapBarControlsHtml(
 ): string {
     const { window: horizon, projection: proj, isPinned } = win;
     const pinLabel = technical ? tHtml(isPinned ? 'quota.action.unpinBaseline' : 'quota.action.pinBaseline')
-        : isPinned ? tBiHtml('Unpin reference', '取消固定参考值') : tBiHtml('Save as reference', '保存为参考值');
+        : isPinned ? 'Unpin reference' : 'Save as reference';
     const delta = win.baselineBadgeText
         ? `<span class="quota-cap-delta-badge is-${win.baselineTone}" data-quota-cap-baseline="${esc(proj.comparison.status)}">${esc(win.compactBaselineBadgeText || win.baselineBadgeText)}</span>`
         : '';
     const notes = [win.mixShiftNote, win.partialUnpricedNote, win.overageFrozenNote].filter(Boolean);
     const basis = !technical && proj.provenance === 'live_cycle' && proj.confidence !== 'preliminary'
-        ? tBi('Estimated from this period', '按本周期记录估算') : win.provenanceLabel;
-    const value = expired ? tBi('Awaiting update', '等待读取')
+        ? 'Estimated from this period' : win.provenanceLabel;
+    const value = expired ? 'Awaiting update'
         : proj.isEstimated ? formatQuotaCapValueText(proj, { lang: getLanguage() }) : win.valueText;
     const paired = proj.pairedBurnFraction > 0
-        ? `<span>${tBiHtml('Observed change', '实测变动')} ${esc(win.pairedBurnPctText)} · ${esc(win.pairedCostFormatted)}</span>` : '';
+        ? `<span>${'Observed change'} ${esc(win.pairedBurnPctText)} · ${esc(win.pairedCostFormatted)}</span>` : '';
     return `<div class="quota-cap-bar-meta" data-quota-cap-window="${horizon}">
         <strong class="quota-cap-value" data-quota-cap-value="${horizon}" id="q-value-${slugKey(poolKey)}-${horizon}">${horizon}${value === basis ? '' : ` · ${esc(value)}`}</strong>
         <span class="quota-cap-badges">
@@ -1334,8 +1299,8 @@ function renderPoolCycleHistoryDetailsHtml(poolKey: string, label: string, poolC
     const mixNote = h5.mixShiftNote || h7.mixShiftNote;
     const mixHtml = mixNote ? `<p class="quota-cap-mix-note" data-quota-mix-note="true">${esc(mixNote)}</p>` : '';
 
-    const headings = [tBi('Settled at', '结算时间'), tBi('Window', '周期'), tBi('Estimated total', '估算总值'),
-        tBi('Usage', '消耗'), tBi('Cache hit', '缓存命中'), tBi('Top model', '主力模型')];
+    const headings = ['Settled at', 'Window', 'Estimated total',
+        'Usage', 'Cache hit', 'Top model'];
     const tableHtml = combinedCycles.length > 0
         ? `<div class="quota-cycle-table-wrap"><table class="quota-cycle-table" aria-label="${esc(label)}">
             <thead><tr>${headings.map(h => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>
@@ -1349,7 +1314,7 @@ function renderPoolCycleHistoryDetailsHtml(poolKey: string, label: string, poolC
     return `
         <details class="model-quota-details quota-cycle-history-details" id="quota-cycle-history-${esc(slugKey(poolKey))}" data-state-key="quota-cycle-history:${esc(poolKey)}" data-pool="${esc(poolKey)}">
             <summary id="q-history-${slugKey(poolKey)}">
-                <span aria-hidden="true">${tBiHtml(`View ${label} history`, `查看 ${label} 历史`)}</span>
+                <span aria-hidden="true">${escapeHtml(`View ${label} history`)}</span>
                 <span class="sr-only">${esc(label)} · ${tHtml('quota.cycleHistoryTitle')}</span>
             </summary>
             <div class="quota-cycle-history-body">
@@ -1378,30 +1343,29 @@ function renderDualWindowBar(
     const vis = resolveQuotaUsedBarVisual(rem, horizon);
     const pct = remaining ? rem : vis.usedPct;
     const passed = (parsePositivePoolResetMs(win?.resetTime) ?? Infinity) <= nowMs;
-    const value = passed ? tBi('Awaiting update', '等待读取')
-        : pct === null ? tBi('Unknown', '未知') : formatQuotaLevelPercent(pct, !remaining);
+    const value = passed ? 'Awaiting update'
+        : pct === null ? 'Unknown' : formatQuotaLevelPercent(pct, !remaining);
     const period = technical ? t(short ? 'quota.window5h' : 'quota.window7d')
-        : short ? tBi('5h', '5 小时') : tBi('Weekly', '每周');
+        : short ? '5h' : 'Weekly';
     const dir = remaining ? t('quota.directionRemaining') : t('quota.directionUsed');
     const elapsed = computeQuotaWindowElapsedPct(win?.resetTime, kind, nowMs);
     const reset = win?.resetTime && elapsed !== null
         ? esc(passed ? formatResetAbsolute(win.resetTime) : quotaResetLabel(win.resetTime, false, nowMs))
-        : tBiHtml('Reset time unavailable', '暂无重置时间');
-    const suffix = (lang: 'en' | 'zh') => {
+        : 'Reset time unavailable';
+    const suffix = () => {
         if (!cap || passed) { return ''; }
         const proj = cap.projection;
         const source = !technical && proj.provenance === 'live_cycle' && proj.confidence === 'calibrated'
-            ? lang === 'en' ? 'Current Cycle estimate' : '按当前周期估算'
-            : formatQuotaCapProvenanceLabel(proj.provenance, proj.confidence, lang);
+            ? 'Current Cycle estimate'
+            : formatQuotaCapProvenanceLabel(proj.provenance, proj.confidence);
         const change = proj.pairedBurnFraction > 0 ? `, Δ ${cap.pairedCostFormatted}/${cap.pairedBurnPctText}` : '';
-        return ` · ${formatQuotaCapValueText(proj, { lang })} (${source}${change})`;
+        return ` · ${formatQuotaCapValueText(proj)} (${source}${change})`;
     };
     const tip = richTipAttrs(
         `models-quota-win-${groupKey}-${kind}`,
-        `${label} · ${horizon}`, `${label} · ${horizon}`,
-        `${remaining ? 'Remaining' : 'Used'} ${value}${suffix('en')}`,
-        `${remaining ? '剩余' : '已用'} ${value}${suffix('zh')}`,
-        cap ? QUOTA_CAP_DISCLAIMER_EN : undefined, cap ? QUOTA_CAP_DISCLAIMER_ZH : undefined,
+        `${label} · ${horizon}`,
+        `${remaining ? 'Remaining' : 'Used'} ${value}${suffix()}`,
+        cap ? QUOTA_CAP_DISCLAIMER_EN : undefined,
     );
     return `<div class="quota-dual-item${primary ? ' is-primary-window' : ''}" data-quota-window="${kind}" data-quota-horizon="${horizon}" data-quota-direction="${remaining ? 'remaining' : 'used'}"${tip}>
         <div class="quota-dual-head">
@@ -1502,31 +1466,27 @@ export function buildModelQuotaGrid(
         const displayFrac = (frac: number) => directionMode === 'used' ? Math.max(0, 1 - frac) : frac;
         const lowLabel = minimum === null ? '' : quotaPercentage(displayFrac(directionMode === 'used' && group.maximum !== null ? group.maximum : minimum));
         const highLabel = group.maximum === null ? '' : quotaPercentage(displayFrac(directionMode === 'used' && minimum !== null ? minimum : group.maximum));
-        const winBadgeHtml = `<span class="quota-mode-badge" data-quota-window-mode="${esc(windowMode)}" data-quota-effective-window="${esc(primaryProj.effectiveWindow ?? 'unknown')}" data-quota-direction="${esc(directionMode)}">${tBiHtml(primaryProj.metricLabelEn, primaryProj.metricLabelZh)}</span>`;
-        const percentagePlain = pct === null ? tBi('Unknown', '未知') : group.quotaDiffers && lowLabel !== highLabel
+        const winBadgeHtml = `<span class="quota-mode-badge" data-quota-window-mode="${esc(windowMode)}" data-quota-effective-window="${esc(primaryProj.effectiveWindow ?? 'unknown')}" data-quota-direction="${esc(directionMode)}">${escapeHtml(primaryProj.metricLabelEn)}</span>`;
+        const percentagePlain = pct === null ? 'Unknown' : group.quotaDiffers && lowLabel !== highLabel
             ? `${lowLabel}–${highLabel}%` : `${lowLabel}%`;
         const percentageHtml = pct === null
-            ? tBiHtml('Unknown', '未知')
+            ? 'Unknown'
             : `${winBadgeHtml} <span class="model-card-pct-val">${esc(percentagePlain)}</span>`;
         // Compare raw readings in the helper; retain a notice when a genuine
         // difference is smaller than the precision useful in a quota card.
         const precisionNotice = minimum !== null && minimum !== group.maximum && lowLabel === highLabel
-            ? `<p class="model-quota-notice">${tBiHtml('Differences are below displayed precision.', '差异小于显示精度。')}</p>` : '';
-        const resetLabelHtml = group.expired5h ? tBiHtml('Awaiting update', '等待读取')
-            : group.resetDiffers ? tBiHtml('Reset times differ', '重置时间不同')
+            ? `<p class="model-quota-notice">${'Differences are below displayed precision.'}</p>` : '';
+        const resetLabelHtml = group.expired5h ? 'Awaiting update'
+            : group.resetDiffers ? 'Reset times differ'
             : group.resetTime ? esc(quotaResetLabel(group.resetTime, false, refNowMs))
-                : tBiHtml('Reset time unavailable', '暂无重置时间');
+                : 'Reset time unavailable';
         const buildEffortsTip = (key: string, label: string, efforts: QuotaEffort[]) => {
             const listEn = efforts.map(e => ({ low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' })[e]).join(' · ');
-            const listZh = efforts.map(e => ({ low: '低', medium: '中', high: '高', xhigh: '超高' })[e]).join(' · ');
             return richTipAttrs(
                 key,
                 `${label} · Reasoning Effort Tiers`,
-                `${label} · 推理档位`,
                 'Available reasoning effort tiers for this model family (Low / Medium / High / Extra High). Higher tiers think deeper and typically use quota faster.',
-                '该模型系列当前可用的推理档位（低 / 中 / 高 / 超高）。档位越高推理越深入，通常也会更快消耗配额。',
                 `Available tiers: ${listEn} · All tiers share this pool's quota.`,
-                `当前可用档位：${listZh} · 各档位共用该配额池配额。`,
             );
         };
         const members = group.pool && group.members.length ? `<ul class="model-quota-members">${group.members.map((member, mIdx) => {
@@ -1542,29 +1502,26 @@ export function buildModelQuotaGrid(
         }).join('')}</ul>`
             : group.efforts.length ? `<div class="model-card-efforts"${buildEffortsTip(`${scopePrefix}-efforts-${groupSlug}`, group.label, group.efforts)}>${quotaEffortsHtml(group.efforts)}</div>` : '';
         const notices: string[] = [];
-        if (group.quotaDiffers || group.resetDiffers) { notices.push(tBiHtml('Reported values differ', '上报数值不一致')); }
+        if (group.quotaDiffers || group.resetDiffers) { notices.push('Reported values differ'); }
         if (group.missingQuota || group.missingReset) {
-            notices.push(tBiHtml('Some quota or reset data is unavailable', '部分配额或重置数据缺失'));
+            notices.push('Some quota or reset data is unavailable');
         }
         const noticeTip = richTipAttrs(
             `${scopePrefix}-diff-${groupSlug}`,
             'Why Reported Values Differ',
-            '为何上报数值不一致',
             'Backend quota readings across effort tiers or sibling models can be sampled slightly apart or return partial fields.',
-            '同一配额池下不同档位或模型的后端读数可能存在轻微采样时间差，或部分字段暂未返回。',
             'Expand "Readings by effort" below to inspect each model\'s exact remaining % and reset time.',
-            '展开下方「各档位读数」可查看每个模型的精确剩余比例与重置时间。',
         );
         const details = notices.length ? `
                 <p class="model-quota-notice"${noticeTip}>${notices.join(' · ')}</p>
                 <details class="model-quota-details" id="quota-readings-${scopePrefix}-${groupSlug}">
-                    <summary id="q-effort-${groupSlug}"><span>${tBiHtml('Readings by effort', '各档位读数')}</span></summary>
+                    <summary id="q-effort-${groupSlug}"><span>${'Readings by effort'}</span></summary>
                     <ul>${group.readings.map(reading => `
                         <li><span>${esc(reading.effort ? `${reading.familyLabel} (${quotaEffortLabel(reading.effort)})` : reading.label)}</span>
-                            <span>${reading.remaining === null || (reading.resetAt !== null && reading.resetAt > 0 && reading.resetAt <= refNowMs) ? tBiHtml('Unknown', '未知') : `${esc(quotaPercentage(displayFrac(reading.remaining)))}% (${tBiHtml(primaryProj.directionLabelEn, primaryProj.directionLabelZh)})`}</span>
+                            <span>${reading.remaining === null || (reading.resetAt !== null && reading.resetAt > 0 && reading.resetAt <= refNowMs) ? 'Unknown' : `${esc(quotaPercentage(displayFrac(reading.remaining)))}% (${escapeHtml(primaryProj.directionLabelEn)})`}</span>
                             <span class="model-quota-reading-reset">${reading.resetTime
             ? esc(quotaResetLabel(reading.resetTime, true, refNowMs))
-            : tBiHtml('Reset time unavailable', '暂无重置时间')}</span></li>`).join('')}
+            : 'Reset time unavailable'}</span></li>`).join('')}
                     </ul>${precisionNotice}
                 </details>` : '';
         const tag = group.tagTitle ? formatModelTagTitle(group.tagTitle) : null;
@@ -1576,15 +1533,10 @@ export function buildModelQuotaGrid(
         const groupNameTip = richTipAttrs(
             `${scopePrefix}-name-${groupSlug}`,
             group.pool ? `${group.label} · Shared Quota Pool` : group.label,
-            group.pool ? `${group.label} · 共享配额池` : group.label,
             group.pool
                 ? 'Models in the group share both limits.'
                 : 'This model has its own quota.',
-            group.pool
-                ? '同组模型共用短时与每周配额。'
-                : '该模型单独计算配额。',
             names ? `Included models: ${names}` : undefined,
-            names ? `包含模型：${names}` : undefined,
         );
         const rawPoolKey = (group.pool || group.key).toLowerCase();
         const canonicalPoolKey = getQuotaPoolKey(group.pool || group.key) ?? rawPoolKey;
@@ -1598,25 +1550,22 @@ export function buildModelQuotaGrid(
             : `<div class="q-single">
                 <span class="model-card-pct${pct === null ? ' is-unknown' : ''}">${percentageHtml}</span>
                 ${quotaMeter(singleBarVis, pct, computeQuotaWindowElapsedPct(group.resetTime, '5h', refNowMs), remaining,
-                    `${group.label} ${tBi(primaryProj.metricLabelEn, primaryProj.metricLabelZh)}`, percentagePlain, pattern)}
+                    `${group.label} ${primaryProj.metricLabelEn}`, percentagePlain, pattern)}
                 <div class="model-card-meta"><span class="model-card-reset">${resetLabelHtml}</span>${quotaWarning(singleBarVis)}</div>
             </div>`;
         const expand = Boolean(poolCap || (hasDualWindow && members));
         const row = `<span class="model-card-name">
             <span class="model-card-name-text"${groupNameTip}>${esc(group.label)}</span>${tagBadge}
-            ${expand ? `<span class="q-action">${poolCap ? tBiHtml('Models & estimates', '模型与估算') : tBiHtml('Models', '适用模型')}</span>` : ''}
+            ${expand ? `<span class="q-action">${poolCap ? 'Models &amp; estimates' : 'Models'}</span>` : ''}
         </span>${meters}`;
         const caps = poolCap ? `${renderQuotaCapBarControlsHtml(rawPoolKey, poolCap.fiveHour, technical, group.expired5h)}
             ${renderQuotaCapBarControlsHtml(rawPoolKey, poolCap.weekly, technical, group.expired7d)}
-            <p class="quota-cap-disclaimer">${tBiHtml(
-                'We measure quota changes. Local rates give an estimated value, separate from your balance and actual charges.',
-                '实测的是配额变动。金额按本地单价估算，不代表余额或实际扣费。',
-            )}</p>` : '';
+            <p class="quota-cap-disclaimer">${'We measure quota changes. Local rates give an estimated value, separate from your balance and actual charges.'}</p>` : '';
         const id = `quota-models-${group.pool || groupSlug}`;
         return `<div class="model-card" data-quota-family="${esc(group.key)}" data-quota-pool="${esc(rawPoolKey)}" data-quota-window-mode="${esc(windowMode)}" data-quota-direction="${esc(directionMode)}" data-quota-effective-window="${effective ?? 'unknown'}">
             ${expand ? `<details id="${id}">
                 <summary class="q-row" id="${id}-toggle">${row}</summary>
-                <div class="q-expand"><div>${members || tBiHtml('Model list unavailable', '暂未提供模型列表')}</div>${caps}</div>
+                <div class="q-expand"><div>${members || 'Model list unavailable'}</div>${caps}</div>
             </details>` : `<div class="q-row">${row}</div>${members}`}
             ${details}
             ${renderPoolCycleHistoryDetailsHtml(rawPoolKey, group.label, poolCap)}
@@ -1643,26 +1592,23 @@ export function buildModelQuotaGrid(
         if (cliStatus?.accountVerified === false) {
             statusLabel = status === success ? t('quota.agyUsage.unverifiedAccount') : status.replace(`${success} · `, '');
         } else if (status === success) {
-            statusLabel = tBi('Quota checked', '已核对');
+            statusLabel = 'Quota checked';
         }
     }
-    const checkHelp = tBi(
-        'Runs agy usage --json locally to check both limits with the server. It updates readings without resetting quota or verifying estimates. The check times out after 15 seconds.',
-        '点击后在本机运行 agy usage --json，向服务端核对两段配额，最多等待 15 秒。只更新读数，不重置配额，也不核准估算金额。',
-    );
+    const checkHelp = 'Runs agy usage --json locally to check both limits with the server. It updates readings without resetting quota or verifying estimates. The check times out after 15 seconds.';
     const isolatedQuotaHtml = cliStatus?.isolatedQuotaText
-        ? `<span id="agyUsageIsolatedReading" class="quota-cli-isolated" data-agy-isolated-quota="true">${tBiHtml(`CLI: ${cliStatus.isolatedQuotaText}`, `CLI 读数：${cliStatus.isolatedQuotaText}`)}</span>`
+        ? `<span id="agyUsageIsolatedReading" class="quota-cli-isolated" data-agy-isolated-quota="true">${escapeHtml(`CLI: ${cliStatus.isolatedQuotaText}`)}</span>`
         : '';
     const calibrateBarHtml = showCalibrateBar
         ? `<div class="model-quota-calibrate-bar" data-agy-calibrate-bar="true">
                 <button type="button" class="action-btn quota-calibrate-btn${cliInFlight ? ' is-busy' : ''}" id="calibrateAgyUsageBtn" data-action="calibrateAgyUsage"${cliDisabledAttr}${richTipAttrs(
                     'models-quota-agy-calibrate',
-                    'Check latest quota', '核对最新配额', checkHelp, checkHelp,
+                    'Check latest quota', checkHelp,
                 )}>${ICON.refresh} <span>${technical
                     ? tHtml(cliInFlight ? 'quota.agyUsage.calibrating' : 'quota.agyUsage.calibrate')
-                    : cliInFlight ? tBiHtml('Checking…', '正在核对…') : tBiHtml('Check latest quota', '核对最新配额')}</span></button>
+                    : cliInFlight ? 'Checking…' : 'Check latest quota'}</span></button>
                 <details id="q-check-help">
-                    <summary id="q-check-info" aria-label="${esc(tBi('How the check works', '如何核对配额'))}">${ICON.help}</summary>
+                    <summary id="q-check-info" aria-label="${esc('How the check works')}">${ICON.help}</summary>
                     ${esc(checkHelp)}
                 </details>
                 <span id="agyUsageCalibrateStatus" class="quota-cli-status${cliStatusTone}" role="status" data-agy-cli-status="${esc(String(cliStatus?.lastStatus ?? (cliInFlight ? 'running' : 'idle')))}">${esc(statusLabel)}</span>${isolatedQuotaHtml}
@@ -1679,13 +1625,13 @@ export function buildModelQuotaGrid(
     );
     const v2ControlsHtml = hasV2Controls
         ? `<div class="quota-v2-toolbar flex flex-wrap items-center justify-between gap-2" data-quota-v2-controls="true">
-            <div class="btn-seg" role="group" aria-label="${esc(tBi('Quotas view layout', '配额展示布局'))}">
-                <button type="button" data-qv="cards" aria-pressed="${quotaView === 'cards'}">${esc(tBi('Cards', '卡片视图'))}</button>
-                <button type="button" data-qv="table" aria-pressed="${quotaView === 'table'}">${esc(tBi('Sortable table', '排序表'))}</button>
+            <div class="btn-seg" role="group" aria-label="${esc('Quotas view layout')}">
+                <button type="button" data-qv="cards" aria-pressed="${quotaView === 'cards'}">${esc('Cards')}</button>
+                <button type="button" data-qv="table" aria-pressed="${quotaView === 'table'}">${esc('Sortable table')}</button>
             </div>
-            <div class="btn-seg" role="group" aria-label="${esc(tBi('Quota valuation basis', '容量折算口径'))}">
-                <button type="button" data-qpb="actual_api_1x" aria-pressed="${valuationBasis === 'actual_api_1x'}">${esc(tBi('API rates (1×)', '按接口单价 (1×)'))}</button>
-                <button type="button" data-qpb="pool_baseline_weighted" aria-pressed="${valuationBasis === 'pool_baseline_weighted'}">${esc(tBi('Weighted (Neon 1×)', '按共享权重 (Neon 1×)'))}</button>
+            <div class="btn-seg" role="group" aria-label="${esc('Quota valuation basis')}">
+                <button type="button" data-qpb="actual_api_1x" aria-pressed="${valuationBasis === 'actual_api_1x'}">${esc('API rates (1×)')}</button>
+                <button type="button" data-qpb="pool_baseline_weighted" aria-pressed="${valuationBasis === 'pool_baseline_weighted'}">${esc('Weighted (Neon 1×)')}</button>
             </div>
         </div>`
         : '';
@@ -1704,7 +1650,6 @@ export function buildModelQuotaGrid(
         return {
             id: `${gi}-${slugKey(g.key)}`,
             poolEn: g.label,
-            poolZh: g.label,
             account: options.account || 'acct-active',
             accountAlias: `Account #${gi + 1}`,
             expired5h: g.expired5h,
@@ -1733,7 +1678,7 @@ export function buildModelQuotaGrid(
             privacyMasked: options.privacyMasked,
             a11yPatternOverlay: options.a11yPatternOverlay,
         })
-        : (cards ? `<div class="model-grid">${cards}</div>` : `<p class="empty-msg">${tBiHtml('Waiting for model quota data.', '等待模型配额数据。')}</p>`);
+        : (cards ? `<div class="model-grid">${cards}</div>` : `<p class="empty-msg">${'Waiting for model quota data.'}</p>`);
     const burnCurveHtml = options.quotaCurves && options.quotaCurves.length > 0
         ? `<div class="card-2 p-3.5 space-y-2" data-quota-burn-card="true">${buildQuotaBurnCurveSvg(options.quotaCurves, {
             selectedPoolId: options.selectedQuotaCurveId,
@@ -1746,10 +1691,10 @@ export function buildModelQuotaGrid(
     return `
         <section class="card model-quota-section" data-quota-window-mode="${esc(windowMode)}" data-quota-direction="${esc(directionMode)}" data-quota-valuation-basis="${esc(valuationBasis)}">
             <div class="model-quota-section-head">
-                <h2 id="model-quota-heading" tabindex="-1">${remaining ? tBiHtml('Remaining quota', '剩余配额') : tBiHtml('Quota used', '已用配额')}</h2>
+                <h2 id="model-quota-heading" tabindex="-1">${remaining ? 'Remaining quota' : 'Quota used'}</h2>
                 ${calibrateBarHtml}
             </div>
-            ${groups.some(g => g.fiveHourQuota || g.weeklyQuota) ? `<p class="q-note">${tBiHtml('The two limits apply separately.', '两段限制分别生效，比例不能相加。')} ${remaining ? tBiHtml('Ticks mark time left.', '刻度表示剩余时间。') : tBiHtml('Ticks mark elapsed time.', '刻度表示已过时间。')}</p>` : ''}
+            ${groups.some(g => g.fiveHourQuota || g.weeklyQuota) ? `<p class="q-note">${'The two limits apply separately.'} ${remaining ? 'Ticks mark time left.' : 'Ticks mark elapsed time.'}</p>` : ''}
             ${v2ControlsHtml}
             ${disclaimerHtml}
             ${bodyHtml}
@@ -1762,16 +1707,13 @@ export function buildDefaultModelCard(userInfo: UserStatusInfo | null): string {
     const defaultTip = richTipAttrs(
         'models-default-model-label',
         'Default Model',
-        '默认模型',
         `${userInfo.defaultModelLabel} is selected automatically when you start a new conversation unless you choose another model.`,
-        `新建对话时默认选用 ${userInfo.defaultModelLabel}，除非你在界面中手动切换其他模型。`,
         'Reported by your signed-in account profile.',
-        '数据来源：当前登录账号的默认模型配置。',
     );
     return `
         <section class="card default-model-card">
-            <h2>${ICON.bolt} <span>${tBiHtml('Default Model', '默认模型')}</span></h2>
-            <div class="default-model"><span>${tBiHtml('Current default', '当前默认')}:</span> <strong${defaultTip}>${esc(userInfo.defaultModelLabel)}</strong></div>
+            <h2>${ICON.bolt} <span>${'Default Model'}</span></h2>
+            <div class="default-model"><span>${'Current default'}:</span> <strong${defaultTip}>${esc(userInfo.defaultModelLabel)}</strong></div>
             ${userInfo.userTierDescription
             ? `<p class="raw-desc">${esc(userInfo.userTierDescription)}</p>`
             : ''}
@@ -1781,33 +1723,30 @@ export function buildDefaultModelCard(userInfo: UserStatusInfo | null): string {
 function buildLimitsSection(userInfo: UserStatusInfo): string {
     const pl = userInfo.planLimits;
     const limits = [
-        { key: 'max-input', field: 'maxNumChatInputTokens', en: 'Chat input', zh: '聊天输入', unitEn: 'tokens', unitZh: 'tokens' },
-        { key: 'premium-messages', field: 'maxNumPremiumChatMessages', en: 'Premium messages', zh: '高级消息数' },
-        { key: 'custom-instructions', field: 'maxCustomChatInstructionCharacters', en: 'Custom instructions', zh: '自定义指令', unitEn: 'characters', unitZh: '字符' },
-        { key: 'pinned-context', field: 'maxNumPinnedContextItems', en: 'Pinned context', zh: '固定上下文', unitEn: 'items', unitZh: '项' },
-        { key: 'local-index', field: 'maxLocalIndexSize', en: 'Local index size', zh: '本地索引大小' },
-        { key: 'flex-credits', field: 'monthlyFlexCreditPurchaseAmount', en: 'Monthly Flex credit purchase amount', zh: '每月 Flex 积分购买量' },
-    ] satisfies { key: string; field: keyof UserStatusInfo['planLimits']; en: string; zh: string; unitEn?: string; unitZh?: string }[];
-    const rows = limits.map(({ key, field, en, zh, unitEn, unitZh }) => {
+        { key: 'max-input', field: 'maxNumChatInputTokens', en: 'Chat input', unitEn: 'tokens' },
+        { key: 'premium-messages', field: 'maxNumPremiumChatMessages', en: 'Premium messages' },
+        { key: 'custom-instructions', field: 'maxCustomChatInstructionCharacters', en: 'Custom instructions', unitEn: 'characters' },
+        { key: 'pinned-context', field: 'maxNumPinnedContextItems', en: 'Pinned context', unitEn: 'items' },
+        { key: 'local-index', field: 'maxLocalIndexSize', en: 'Local index size' },
+        { key: 'flex-credits', field: 'monthlyFlexCreditPurchaseAmount', en: 'Monthly Flex credit purchase amount' },
+    ] satisfies { key: string; field: keyof UserStatusInfo['planLimits']; en: string; unitEn?: string; }[];
+    const rows = limits.map(({ key, field, en, unitEn }) => {
         const value = pl?.[field];
         if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < -1) { return ''; }
         const amount = value === -1
-            ? tBiHtml('No numeric limit (−1)', '未给定数值上限（−1）')
-            : esc(formatNumber(value)) + (unitEn && unitZh ? ` ${tBiHtml(unitEn, unitZh)}` : '');
-        const tip = richTipAttrs(`profile-limit-${key}`, en, zh,
-            `Account configuration field: planInfo.${field}.`, `账号计划字段：planInfo.${field}。`);
+            ? 'No numeric limit (−1)'
+            : esc(formatNumber(value)) + (unitEn ? ` ${escapeHtml(unitEn)}` : '');
+        const tip = richTipAttrs(`profile-limit-${key}`, en,
+            `Account configuration field: planInfo.${field}.`);
         return `<div class="profile-metric-card" data-plan-limit="${key}"${tip}>
-            <dt class="profile-metric-label">${tBiHtml(en, zh)}</dt>
+            <dt class="profile-metric-label">${escapeHtml(en)}</dt>
             <dd class="profile-metric-value">${amount}</dd>
         </div>`;
     }).join('');
     return `<section class="profile-tech-section">
-        <h3 class="profile-sub-heading">${ICON.shield} <span>${tBiHtml('Account plan parameters', '账号计划参数')}</span></h3>
-        ${rows ? `<p class="spec-description">${tBiHtml(
-            'Configuration reported by the host. For the current context window and remaining model quota, see Overview.',
-            '以下为宿主返回的账号配置。当前会话的上下文窗口和模型剩余配额可在概览查看。',
-        )}</p><dl class="profile-metric-grid">${rows}</dl>`
-            : `<p class="empty-msg">${tBiHtml('The host has not reported plan parameters.', '宿主尚未上报计划参数。')}</p>`}
+        <h3 class="profile-sub-heading">${ICON.shield} <span>${'Account plan parameters'}</span></h3>
+        ${rows ? `<p class="spec-description">${'Configuration reported by the host. For the current context window and remaining model quota, see Overview.'}</p><dl class="profile-metric-grid">${rows}</dl>`
+            : `<p class="empty-msg">${'The host has not reported plan parameters.'}</p>`}
     </section>`;
 }
 
@@ -1815,60 +1754,54 @@ function buildFeatureAndTeamGrid(userInfo: UserStatusInfo): string {
     interface CapabilityChip {
         id: string;
         labelEn: string;
-        labelZh: string;
         descEn: string;
-        descZh: string;
         enabled: boolean;
     }
 
     const renderChip = (prefix: string, f: CapabilityChip): string => {
         const stateEn = f.enabled ? 'Enabled' : 'Disabled';
-        const stateZh = f.enabled ? '已启用' : '未启用';
-        const ariaLabel = `${tBi(f.labelEn, f.labelZh)}: ${tBi(stateEn, stateZh)}`;
+        const ariaLabel = `${f.labelEn}: ${stateEn}`;
         const tip = richTipAttrs(
             `${prefix}-${f.id}`,
             f.labelEn,
-            f.labelZh,
             f.descEn,
-            f.descZh,
             `Account status: ${stateEn}.`,
-            `当前账号状态：${stateZh}。`,
         );
-        return `<span class="feature-tag${f.enabled ? ' enabled' : ''}" role="status" aria-label="${esc(ariaLabel)}" data-flag-state="${f.enabled ? 'enabled' : 'disabled'}"${tip}><span class="feature-tag-state" aria-hidden="true">${f.enabled ? '✓' : '×'}</span><span>${tBiHtml(f.labelEn, f.labelZh)}</span></span>`;
+        return `<span class="feature-tag${f.enabled ? ' enabled' : ''}" role="status" aria-label="${esc(ariaLabel)}" data-flag-state="${f.enabled ? 'enabled' : 'disabled'}"${tip}><span class="feature-tag-state" aria-hidden="true">${f.enabled ? '✓' : '×'}</span><span>${escapeHtml(f.labelEn)}</span></span>`;
     };
 
     const allFeatures: CapabilityChip[] = [
-        { id: 'web-search', labelEn: 'Web Search', labelZh: '网页搜索', descEn: 'Live web search for docs.', descZh: '允许智能体联网检索。', enabled: !!userInfo.cascadeWebSearchEnabled },
-        { id: 'browser', labelEn: 'Browser', labelZh: '浏览器', descEn: 'Built-in browser subagent.', descZh: '允许内置浏览器子智能体。', enabled: !!userInfo.browserEnabled },
-        { id: 'knowledge-base', labelEn: 'Knowledge Base', labelZh: '知识库', descEn: 'Cross-session workspace knowledge indexing.', descZh: '跨会话工作区知识库索引。', enabled: !!userInfo.knowledgeBaseEnabled },
-        { id: 'commit-msg', labelEn: 'Commit Msg', labelZh: '提交信息', descEn: 'AI-generated Git commit messages.', descZh: '自动生成 Git 提交信息。', enabled: !!userInfo.canGenerateCommitMessages },
-        { id: 'auto-run', labelEn: 'Auto Run', labelZh: '自动执行', descEn: 'Permits auto-running terminal commands.', descZh: '允许自动执行终端命令。', enabled: !!userInfo.cascadeCanAutoRunCommands },
-        { id: 'background', labelEn: 'Background', labelZh: '后台', descEn: 'Allows background agent execution.', descZh: '允许后台运行任务。', enabled: !!userInfo.canAllowCascadeInBackground },
-        { id: 'buy-credits', labelEn: 'Buy Credits', labelZh: '购买积分', descEn: 'Can purchase extra AI Credits.', descZh: '支持额外加购 AI 积分。', enabled: !!userInfo.canBuyMoreCredits },
-        { id: 'fast-autocomplete', labelEn: 'Fast Autocomplete', labelZh: '快速补全', descEn: 'Low-latency inline autocomplete.', descZh: '低延迟行内代码补全。', enabled: !!userInfo.hasAutocompleteFastMode },
-        { id: 'sticky-premium', labelEn: 'Sticky Premium', labelZh: '锁定高级', descEn: 'Keeps premium model across new chats.', descZh: '新建对话保持高级模型。', enabled: !!userInfo.allowStickyPremiumModels },
-        { id: 'command-models', labelEn: 'Command Models', labelZh: '命令模型', descEn: 'Premium models for inline quick-edit.', descZh: '行内快捷编辑使用高级模型。', enabled: !!userInfo.allowPremiumCommandModels },
-        { id: 'tab-jump', labelEn: 'Tab Jump', labelZh: 'Tab 跳转', descEn: 'Predicts next edit location on Tab.', descZh: '按 Tab 跳转下一编辑处。', enabled: !!userInfo.hasTabToJump },
-        { id: 'custom-icon', labelEn: 'Custom Icon', labelZh: '自定义图标', descEn: 'Custom Antigravity app icon.', descZh: '允许自定义应用图标。', enabled: !!userInfo.canCustomizeAppIcon },
+        { id: 'web-search', labelEn: 'Web Search', descEn: 'Live web search for docs.', enabled: !!userInfo.cascadeWebSearchEnabled },
+        { id: 'browser', labelEn: 'Browser', descEn: 'Built-in browser subagent.', enabled: !!userInfo.browserEnabled },
+        { id: 'knowledge-base', labelEn: 'Knowledge Base', descEn: 'Cross-session workspace knowledge indexing.', enabled: !!userInfo.knowledgeBaseEnabled },
+        { id: 'commit-msg', labelEn: 'Commit Msg', descEn: 'AI-generated Git commit messages.', enabled: !!userInfo.canGenerateCommitMessages },
+        { id: 'auto-run', labelEn: 'Auto Run', descEn: 'Permits auto-running terminal commands.', enabled: !!userInfo.cascadeCanAutoRunCommands },
+        { id: 'background', labelEn: 'Background', descEn: 'Allows background agent execution.', enabled: !!userInfo.canAllowCascadeInBackground },
+        { id: 'buy-credits', labelEn: 'Buy Credits', descEn: 'Can purchase extra AI Credits.', enabled: !!userInfo.canBuyMoreCredits },
+        { id: 'fast-autocomplete', labelEn: 'Fast Autocomplete', descEn: 'Low-latency inline autocomplete.', enabled: !!userInfo.hasAutocompleteFastMode },
+        { id: 'sticky-premium', labelEn: 'Sticky Premium', descEn: 'Keeps premium model across new chats.', enabled: !!userInfo.allowStickyPremiumModels },
+        { id: 'command-models', labelEn: 'Command Models', descEn: 'Premium models for inline quick-edit.', enabled: !!userInfo.allowPremiumCommandModels },
+        { id: 'tab-jump', labelEn: 'Tab Jump', descEn: 'Predicts next edit location on Tab.', enabled: !!userInfo.hasTabToJump },
+        { id: 'custom-icon', labelEn: 'Custom Icon', descEn: 'Custom Antigravity app icon.', enabled: !!userInfo.canCustomizeAppIcon },
     ];
     const featureTags = allFeatures.map(f => renderChip('profile-flag', f)).join('');
 
     const tc = userInfo.teamConfig;
     const teamFeatures: CapabilityChip[] = [
-        { id: 'mcp-servers', labelEn: 'MCP Servers', labelZh: 'MCP 服务', descEn: 'Org policy for external MCP tool servers.', descZh: '团队策略：允许外部 MCP 工具服务。', enabled: !!tc?.allowMcpServers },
-        { id: 'auto-run-cmd', labelEn: 'Auto Run Cmd', labelZh: '自动执行命令', descEn: 'Org policy for auto shell commands.', descZh: '团队策略：允许自动执行命令。', enabled: !!tc?.allowAutoRunCommands },
-        { id: 'browser-experimental', labelEn: 'Browser Experimental', labelZh: '浏览器实验', descEn: 'Org policy for experimental browser features.', descZh: '团队策略：允许实验性浏览器功能。', enabled: !!tc?.allowBrowserExperimentalFeatures },
+        { id: 'mcp-servers', labelEn: 'MCP Servers', descEn: 'Org policy for external MCP tool servers.', enabled: !!tc?.allowMcpServers },
+        { id: 'auto-run-cmd', labelEn: 'Auto Run Cmd', descEn: 'Org policy for auto shell commands.', enabled: !!tc?.allowAutoRunCommands },
+        { id: 'browser-experimental', labelEn: 'Browser Experimental', descEn: 'Org policy for experimental browser features.', enabled: !!tc?.allowBrowserExperimentalFeatures },
     ];
     const teamTags = teamFeatures.map(f => renderChip('profile-team', f)).join('');
 
     return `
         <div class="profile-two-col">
             <section class="profile-tech-section profile-panel-card">
-                <h3 class="profile-sub-heading">${ICON.bolt} <span>${tBiHtml('Feature Flags', '功能开关')}</span></h3>
+                <h3 class="profile-sub-heading">${ICON.bolt} <span>${'Feature Flags'}</span></h3>
                 <div class="profile-chip-grid">${featureTags}</div>
             </section>
             <section class="profile-tech-section profile-panel-card">
-                <h3 class="profile-sub-heading">${ICON.shield} <span>${tBiHtml('Team Config', '团队配置')}</span></h3>
+                <h3 class="profile-sub-heading">${ICON.shield} <span>${'Team Config'}</span></h3>
                 <div class="profile-chip-grid">${teamTags}</div>
             </section>
         </div>`;

@@ -1,3 +1,4 @@
+import { fixtureLink } from './helpers/filesystem-links';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -526,13 +527,13 @@ describe('§1.2 & §3.3 SwarmTopologyRegistry: read-only allowlist, filesystem s
         // 1. Real POSIX symlink on members.json -> rejected!
         const symSwarmDir = path.join(brainRoot, 'sym-leaf', '.system_generated', 'swarm');
         fs.mkdirSync(symSwarmDir, { recursive: true });
-        fs.symlinkSync(outsideManifest, path.join(symSwarmDir, 'members.json'));
+        fixtureLink(outsideManifest, path.join(symSwarmDir, 'members.json'), 'leaf');
         const symRes = await safeReadManifestFile(brainRoot, 'sym-leaf', 'members.json');
         expect(symRes.ok).toBe(false);
         if (!symRes.ok) { expect(symRes.reason).toBe('symlink_or_junction'); }
 
         // 2. Real POSIX symlink on ancestor directory -> rejected!
-        fs.symlinkSync(outsideDir, path.join(brainRoot, 'sym-ancestor'));
+        fixtureLink(outsideDir, path.join(brainRoot, 'sym-ancestor'), 'directory');
         const ancRes = await safeReadManifestFile(brainRoot, 'sym-ancestor', 'members.json');
         expect(ancRes.ok).toBe(false);
         if (!ancRes.ok) { expect(ancRes.reason).toBe('symlink_or_junction'); }

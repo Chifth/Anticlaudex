@@ -13,7 +13,6 @@
 
 import { parseContextBreakdown } from '../../src/context-breakdown';
 import { DailyStore } from '../../src/daily-store';
-import { setLanguageInMemory } from '../../src/i18n-core';
 import { setAvailableImageModelIds } from '../../src/models';
 import { PricingStore } from '../../src/pricing-store';
 import { buildMonitorDocumentHtml } from '../../src/webview-document';
@@ -23,7 +22,6 @@ if (lang !== 'en' && lang !== 'zh') {
     throw new Error(`Unknown fixture language: ${String(lang)}`);
 }
 
-setLanguageInMemory(lang);
 // Pass M21 BEFORE M470 so getAvailableImageModelSpecs() proves catalog ordering puts M470 ahead of M21!
 setAvailableImageModelIds(['MODEL_PLACEHOLDER_M21', 'MODEL_PLACEHOLDER_M470']);
 
@@ -424,8 +422,6 @@ dailyStore.init(bucket);
 const html = buildMonitorDocumentHtml({
     surface: 'app-sidecar',
     version: '2.0.0',
-    languagePreference: lang,
-    primaryCompactLang: lang,
     initialTab: 'overview',
     now: nowMs,
     backendStatus: 'connected',

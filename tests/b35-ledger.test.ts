@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { aggregateCliCallsByDay, buildCalendarExportCsv } from '../src/cli-usage-scanner';
 import { DailyStore, type GMModelCycleStats } from '../src/daily-store';
-import { getLanguage, setLanguageInMemory } from '../src/i18n-core';
+import { getLanguage } from '../src/i18n-core';
 import { buildPricingTabContent } from '../src/pricing-panel';
 import { PricingStore } from '../src/pricing-store';
 import { buildCalendarDashboardContent, buildCalendarExportData, buildCalendarTabContent } from '../src/webview-calendar-tab';
@@ -11,7 +11,6 @@ const days = ['2026-11-25', '2026-11-26', '2026-11-27'];
 const date = days[2];
 const base = { now, sourceFilter: 'ide', language: 'en', selectedDate: date } as const;
 const initial = getLanguage();
-afterEach(() => { setLanguageInMemory(initial); });
 
 function ledger() {
     const model = (inputTokens: number, estimatedCost?: number): GMModelCycleStats => ({
@@ -86,13 +85,13 @@ describe('B35 calendar and pricing scopes', () => {
     it('shares matching notices without conflating unpriced, partial and zero-cost periods', () => {
         const store = ledger();
         const header = (copyRegister: 'plain' | 'technical' = 'plain') =>
-            buildCalendarDashboardContent(store, 2026, 11, { ...base, language: 'zh', copyRegister }).split('</section>')[0];
+            buildCalendarDashboardContent(store, 2026, 11, { ...base, language: 'en', copyRegister }).split('</section>')[0];
         const common = header();
-        expect(common.match(/已知小计/g)).toHaveLength(1);
+        expect(common.match(/All estimates are partial totals\./g)).toHaveLength(1);
         expect(common.match(/aria-describedby="calCostCoverage"/g)).toHaveLength(4);
-        expect(common).toContain('<span>词元</span>');
-        expect(header('technical')).toContain('<span>Token</span>');
-        expect(common).not.toContain('按日汇总');
+        expect(common).toContain('<span>Tokens</span>');
+        expect(header('technical')).toContain('<span>Tokens</span>');
+        expect(common).not.toContain('Daily rollup');
         const snapshot = store.serialize();
         for (const day of days) {
             const cycle = snapshot.records[day].cycles[0];
@@ -101,16 +100,16 @@ describe('B35 calendar and pricing scopes', () => {
         }
         store.restoreSnapshot(snapshot);
         const none = header();
-        expect(none.match(/暂无估价/g)).toHaveLength(1);
-        expect(none).not.toMatch(/已知小计|\$0\.00/);
+        expect(none.match(/No estimate/g)).toHaveLength(1);
+        expect(none).not.toMatch(/Partial total|\$0\.00/);
         snapshot.records[date].cycles[0].estimatedCost = 0;
         store.restoreSnapshot(snapshot);
         const mixed = header();
         expect(mixed).not.toContain('id="calCostCoverage"');
         const today = mixed.split('data-cal-kpi="today"')[1].split('</article>')[0];
         expect(today).toContain('$0.00');
-        expect(today).not.toMatch(/暂无估价|已知小计/);
-        expect(mixed.split('data-cal-kpi="month"')[1].split('</article>')[0]).toContain('已知小计 · 1/3 天有金额');
+        expect(today).not.toMatch(/No estimate|Partial total/);
+        expect(mixed.split('data-cal-kpi="month"')[1].split('</article>')[0]).toContain('Partial total · 1/3 days with amounts');
     });
 
     it('distinguishes an explicit zero from missing day costs and preserves absent-period gaps', () => {
@@ -137,13 +136,12 @@ describe('B35 calendar and pricing scopes', () => {
         expect(missing).not.toContain('0.00×');
     });
 
-    it.each(['en', 'zh', 'both'] as const)('keeps monthly amounts when the current ledger is empty (%s)', lang => {
-        setLanguageInMemory(lang);
+    it.each(['en'] as Array<'en' | 'zh' | 'both'>)('keeps monthly amounts when the current ledger is empty (%s)', lang => {
         const html = buildPricingTabContent(null, new PricingStore(), ledger().getMonthCostBreakdown(2026, 11),
             [], [], false, { ledgerDateKey: date, now: +now });
         expect(html).toContain('$12.00');
         expect(html).toContain('2/3');
-        expect(html).toContain(lang === 'zh' ? '当前账本暂无可展示的模型明细' : 'No model details in the current ledger');
+        expect(html).toContain('No model details in the current ledger');
         expect(html).not.toMatch(/first recorded call|首笔|\+ current|\+ 当前/);
         expect(html).toContain('id="pricingResetBtn"');
         expect(html).toContain('class="prc-monthly-card"');

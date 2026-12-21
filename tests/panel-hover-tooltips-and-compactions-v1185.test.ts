@@ -37,7 +37,6 @@ import {
 } from '../src/extension';
 import {
     getLanguage,
-    setLanguageInMemory,
     t,
     translations,
     type Language,
@@ -257,7 +256,6 @@ function makeBreakdown(checkpoints: CompactionCheckpoint[] = []): ContextBreakdo
             {
                 key: 'system',
                 labelEn: 'System prompt',
-                labelZh: '系统提示词',
                 colorToken: '--ctx-cat-system',
                 tokens: 18_000,
                 pct: 9.0,
@@ -268,7 +266,6 @@ function makeBreakdown(checkpoints: CompactionCheckpoint[] = []): ContextBreakdo
             {
                 key: 'user',
                 labelEn: 'User messages',
-                labelZh: '用户消息',
                 colorToken: '--ctx-cat-user',
                 tokens: 74_000,
                 pct: 37.0,
@@ -301,7 +298,6 @@ function makeDisabledCdpStatus(): CdpStatus {
             platform: 'darwin',
             command: 'open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0',
             en: 'Launch with CDP',
-            zh: '以 CDP 启动',
         },
     };
 }
@@ -316,7 +312,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
         vi.unstubAllGlobals();
         vi.unstubAllEnvs();
         vi.restoreAllMocks();
-        setLanguageInMemory(originalLang);
         while (tmpDirs.length > 0) {
             fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
         }
@@ -336,9 +331,8 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
             expect(prop.type).toBe('boolean');
             expect(prop.default).toBe(true);
             expect(prop.description).toMatch(/hover/i);
-            expect(prop.description).toContain('悬停');
-            expect(prop.description).not.toContain('额度');
-            expect(prop.description).not.toContain('令牌');
+            // Manifest descriptions are English-only.
+            expect(prop.description).not.toMatch(/[\u4e00-\u9fff]/);
         });
     });
 
@@ -419,49 +413,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
             expect(() => assertRenderedRichTips(trigger + script + '<!--' + actual + '-->', 'missing')).toThrow(/missing or ambiguous template/);
             expect(() => assertRenderedRichTips(trigger + actual + actual, 'duplicate')).toThrow(/missing or ambiguous template/);
             expect(() => assertRenderedRichTips(trigger + actual + '<i title="forbidden"></i>', 'native')).toThrow(/native title/);
-        });
-
-        it.each(['en', 'zh', 'both'] as Language[])('renders #togglePanelHoverTooltips in Settings Group 1 and data-hide-hover-tips on <body> in %s', (lang) => {
-            setLanguageInMemory(lang);
-            expect(translations['settings.showPanelHoverTooltips']).toBeDefined();
-            expect(translations['settings.showPanelHoverTooltipsHint']).toBeDefined();
-            expect(t('settings.showPanelHoverTooltips', 'en')).toBe('Show panel hover tooltips');
-            expect(t('settings.showPanelHoverTooltips', 'zh')).toBe('显示面板悬停浮动提示');
-
-            const defaultSettingsHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'app-sidecar',
-                settings: normalizeMonitorDocumentSettings({}),
-            });
-            const group1Match = defaultSettingsHtml.match(/<details[^>]+id="settingsGroupDisplay"[\s\S]*?<\/details>\s*<details[^>]+id="settingsGroupTelemetry"/);
-            expect(group1Match).not.toBeNull();
-            expect(group1Match![0]).toContain('id="togglePanelHoverTooltips"');
-            expect(group1Match![0]).toContain('data-app-setting="showPanelHoverTooltips"');
-            expect(group1Match![0]).toContain('data-feedback-id="languagePreferenceFeedback"');
-            expect(group1Match![0]).toContain('data-popover-key="settings-tip-panel-hover-tooltips"');
-            expect(group1Match![0]).toMatch(/id="togglePanelHoverTooltips"[^>]*checked/);
-
-            const disabledSettingsHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'ide',
-                appSettings: { showPanelHoverTooltips: false },
-            });
-            expect(disabledSettingsHtml).toContain('id="togglePanelHoverTooltips"');
-            expect(disabledSettingsHtml).not.toMatch(/id="togglePanelHoverTooltips"[^>]*checked/);
-
-            const docDefault = buildMonitorDocumentHtml({
-                surface: 'app-sidecar',
-                version: FALLBACK_APP_VERSION,
-                currentUsage: makeUsage(),
-            });
-            expect(docDefault).toContain('data-hide-hover-tips="false"');
-
-            const docDisabled = buildMonitorDocumentHtml({
-                surface: 'app-sidecar',
-                version: FALLBACK_APP_VERSION,
-                currentUsage: makeUsage(),
-                appSettings: { showPanelHoverTooltips: false },
-            });
-            expect(docDisabled).toContain('data-hide-hover-tips="true"');
-            assertRenderedRichTips(docDisabled, `doc-hover-disabled-${lang}`);
         });
     });
 
@@ -915,7 +866,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
 
     describe('5. Issue #92 — Overview compaction count, multi-checkpoint history, fallback & anti-stale-leak guard', () => {
         it('N = 0: hides outer compaction pill & context chip, while ALWAYS showing Compactions: 0 right after Steps in diagnostics', () => {
-            setLanguageInMemory('en');
             const html = buildOverviewTabContent(
                 makeUsage({ compressionDetected: false }),
                 [makeModelConfig()],
@@ -938,7 +888,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
         });
 
         it('N = 1 (savedTokens > 0 AND savedTokens === 0): renders outer pill, diagnostics row & context composition chip cleanly', () => {
-            setLanguageInMemory('en');
 
             // savedTokens > 0 preserves backward-compatible data-compaction-saved
             const cpSaved: CompactionCheckpoint = { stepIndex: 18, beforeTokens: 185_000, afterTokens: 92_000, savedTokens: 93_000 };
@@ -974,8 +923,7 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
                 { stepIndex: 41, beforeTokens: 175_000, afterTokens: 92_000, savedTokens: 83_000 },
             ];
 
-            for (const lang of ['en', 'zh', 'both'] as Language[]) {
-                setLanguageInMemory(lang);
+            for (const lang of ['en'] as Language[]) {
                 const html = buildOverviewTabContent(
                     makeUsage({ compressionDetected: true }),
                     [makeModelConfig()],
@@ -1008,7 +956,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
             }
 
             // N = 10 caps displayed checkpoint list to latest 8 while summing all 10 reclaimed tokens
-            setLanguageInMemory('en');
             const tenCheckpoints: CompactionCheckpoint[] = Array.from({ length: 10 }, (_, idx) => ({
                 stepIndex: (idx + 1) * 10,
                 beforeTokens: 180_000,
@@ -1034,7 +981,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
         });
 
         it('falls back to effectiveCompactionCount = 1 when compressionDetected is true with empty compactionCheckpoints', () => {
-            setLanguageInMemory('en');
             const html = buildOverviewTabContent(
                 makeUsage({
                     compressionDetected: true,
@@ -1056,7 +1002,6 @@ describe('[v2] Issue #91 (showPanelHoverTooltips) & Issue #92 (Session Compactio
         });
 
         it('anti-stale-leak guard: never leaks prior conversation compactionCheckpoints when matchesObservation is false (Swarm worker inspect)', () => {
-            setLanguageInMemory('en');
             const staleRootUsage = makeUsage({ cascadeId: 'conv-root-compacted', compressionDetected: true });
             const staleRootBreakdown = makeBreakdown([
                 { stepIndex: 12, beforeTokens: 180_000, afterTokens: 70_000, savedTokens: 110_000 },

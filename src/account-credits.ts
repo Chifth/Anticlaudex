@@ -1,5 +1,5 @@
 import { getDaysUntilBillingDay } from './billing-day';
-import { tBi } from './i18n';
+
 import type { CreditInfo } from './models';
 
 const IGNORED_CREDIT_TYPES = new Set([
@@ -27,13 +27,13 @@ export function parseCreditBalance(value: unknown): number | null {
 export function formatCreditTypeLabel(creditType: string): string {
     const key = creditKey(creditType);
     const labelMap: Record<string, readonly [string, string]> = {
-        GOOGLE_ONE_AI: ['Google AI credits', 'Google AI 积分'],
-        GOOGLE_AI: ['Google AI credits', 'Google AI 积分'],
-        GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio 积分'],
+        GOOGLE_ONE_AI: ['Google AI credits', 'Google AI credits'],
+        GOOGLE_AI: ['Google AI credits', 'Google AI credits'],
+        GOOGLE_AI_STUDIO: ['Google AI Studio credits', 'Google AI Studio credits'],
     };
     const mapped = Object.hasOwn(labelMap, key) ? labelMap[key] : undefined;
-    if (mapped) { return tBi(mapped[0], mapped[1]); }
-    return key ? key.replace(/_/g, ' ') : tBi('AI credits', 'AI 积分');
+    if (mapped) { return mapped[0]; }
+    return key ? key.replace(/_/g, ' ') : 'AI credits';
 }
 
 export function currentAICredits(credits: readonly CreditInfo[]): CreditInfo[] {

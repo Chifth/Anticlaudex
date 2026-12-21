@@ -41,7 +41,7 @@ function render(requests: RequestLedgerRow[], useMap = true, historyNotice?: str
     const packed = html.match(/<template data-sx-source>(.*?)<\/template>/s)?.[1];
     if (!packed) { throw new Error('Missing session data'); }
     const source = JSON.parse(packed) as SessionsSource;
-    source.language = 'zh';
+    source.language = 'en';
     return { source, html, view:sessionsView(source) };
 }
 const state = { metric:'tokens', top:'tokens', histogram:'requests' } as const;
@@ -60,10 +60,10 @@ describe('Sessions dashboard projection', () => {
         expect(view.count(3)).toBe('3 / —');
         const live = render([call(1,a)], true, '仅显示实时请求');
         expect(live.view.analytics(selectSessions(live.source, defaultSessionFilters()),
-            defaultSessionFilters(), state, false)).toContain('<dt>请求</dt><dd>1 / —</dd>');
+            defaultSessionFilters(), state, false)).toContain('<dt>Requests</dt><dd>1 / —</dd>');
         const empty = render([]);
         expect(empty.view.analytics(selectSessions(empty.source, defaultSessionFilters()),
-            defaultSessionFilters(), state, false)).toContain('<dt>请求</dt><dd>0</dd>');
+            defaultSessionFilters(), state, false)).toContain('<dt>Requests</dt><dd>0</dd>');
     });
     it('keeps real IDs only in file action targets, including the active session and its hover text', () => {
         const names = ['Session #ACED01', 'Session #ACED02'];
@@ -82,30 +82,6 @@ describe('Sessions dashboard projection', () => {
             expect(actions).toContain('data-tip-meta="' + names[i] + '"');
         }
         expect(html.replace(/data-cascade-id="[^"]*"/g, '')).not.toMatch(/78cf42b1|42bf19ce|PRIVATE/i);
-    });
-
-    it.each(['zh','en'] as const)('keeps the compact summary behind a named chart toggle in %s', language => {
-        const { source } = render([call(1,a)]);
-        const f = defaultSessionFilters();
-        const html = sessionsView({...source,language}).analytics(selectSessions(source,f),f,state,false);
-        const toggle = html.match(/<button [^>]*data-sx-charts[^>]*>([^<]+)/)?.[1];
-        expect(toggle).toContain(language === 'zh' ? '汇总与图表' : 'Summary & charts');
-        expect(html).toContain('class="sx-summary"');
-        expect(getSessionsStyles()).toMatch(/@media \(max-height:\d+px\)\s*\{\s*\.sx:not\(\[data-charts=true\]\) \.sx-summary\s*\{\s*display:none/);
-    });
-
-    it.each(['zh','en'] as const)('explains unknown costs without losing measured zeroes in %s', language => {
-        const { source } = render([call(1,a,{source:'history',costUsdWithCache:null}),call(2,b,{costUsdWithCache:0})]);
-        const view = sessionsView({...source,language});
-        const filters = defaultSessionFilters();
-        const result = selectSessions(source,filters);
-        const unknownCost = language === 'zh' ? '未知' : 'Unknown';
-        const unpriced = result.results.find(r => r.item.key === a.sessionHandle)!;
-        expect(view.line(unpriced)).toContain(unknownCost);
-        expect(view.detail(unpriced.item)).toContain(unknownCost);
-        const html = view.analytics(result,filters,state,false);
-        expect(html).toContain('$0.00+');
-        expect(html).toContain(language === 'zh' ? '未计入' : 'excluded');
     });
 
     it('uses only the display projection, separates same-name projects and keeps management actions', () => {
@@ -133,9 +109,9 @@ describe('Sessions dashboard projection', () => {
         expect(matchesSessionRequest({...one,display:undefined,sessionHandle:'s:1'},'s:1')).toBe(false);
         expect(source.items[0].calls.map(c => c.id)).toEqual([one.id,handle('r',2)]);
         const html = view.detail(source.items[0],one.id);
-        expect(html).toContain('请求时上下文');
+        expect(html).toContain('Context at request');
         expect(html).toContain('−12');
-        expect(html).toContain('压缩');
+        expect(html).toContain('Compact');
         expect(html).toContain('data-sx-id="' + one.id + '"');
         expect(html).not.toContain('main');
     });
@@ -183,7 +159,7 @@ describe('Sessions dashboard projection', () => {
         const result = selectSessions(source,f);
         expect(result.totals).toMatchObject({requests:0, cost:null, tokens:null, focus:null, cacheRead:null});
         const html = view.analytics(result,f,state,true);
-        expect(html).toContain('暂无请求');
+        expect(html).toContain('No requests');
         expect(html).toContain('data-sx-metric="sessions" aria-pressed="true"');
         expect(html).not.toMatch(/\$0|0\/0|data-sx-open|NaN|Infinity/);
         expect(buildTurnTrajectoryDrawerHtml({id:'absent', title:'None', usedK:22},0))

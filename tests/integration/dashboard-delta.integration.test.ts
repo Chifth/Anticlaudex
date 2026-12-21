@@ -9,7 +9,7 @@ import { getHostBridgeScript } from '../../src/app/host-bridge';
 import { buildDisplayMetadata, withDisplayMetadata } from '../../src/core/display-identity';
 import { DailyStore } from '../../src/daily-store';
 import { parseGMEntry } from '../../src/gm/parser';
-import { getLanguage, setLanguageInMemory } from '../../src/i18n-core';
+import { getLanguage } from '../../src/i18n-core';
 import { buildCalendarDashboardContent, buildCalendarExportData, type CalendarSourceFilter } from '../../src/webview-calendar-tab';
 import { buildMonitorDocumentHtml, buildMonitorTabsPayload } from '../../src/webview-document';
 
@@ -36,7 +36,7 @@ function fixture(lang: 'en' | 'zh', store: DailyStore) {
         surface: 'ide' as const, now: now.getTime(), privacyMasked: true, backendStatus: 'connected' as const,
         dailyStore: store, calendarOptions: { now, sourceFilter: 'ide' as const, selectedDates: dates, selectedDate: dates[0] },
     }, buildDisplayMetadata({
-        scope: { host: 'ide', windowId: 'panel', explicitPrivacy: strict }, language: lang, secret: new Uint8Array(32).fill(3),
+        scope: { host: 'ide', windowId: 'panel', explicitPrivacy: strict }, secret: new Uint8Array(32).fill(3),
     }, {
         trajectories: [], fallbacks: [], active: [], settled: [],
         requestHistory: Array.from({ length: count }, (_, i) => ({ cascadeId: 'private-' + i, calls: [
@@ -68,11 +68,12 @@ function fixture(lang: 'en' | 'zh', store: DailyStore) {
         Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => new Promise((_, reject) => finish = reject) } });
         </script>`,
         extraBodyEndHtml: `<script>
+        let lastSelector = '';
         (async () => {
             const frames = ${JSON.stringify(frames).replaceAll('<', '\\u003c')};
             const errors = [];
             const check = (ok, label) => { if (!ok) errors.push(label); };
-            const $ = s => document.querySelector(s);
+            const $ = s => { lastSelector = s; return document.querySelector(s); };
             const update = (tabs, displayPolicy = 'local') => window.dispatchEvent(new MessageEvent('message', {
                 data: { command: 'updateTabs', tabs, displayPolicy, privacyMasked: true }
             }));
@@ -82,7 +83,11 @@ function fixture(lang: 'en' | 'zh', store: DailyStore) {
                 button.click();
             }
             $('[data-action=calendarFilterSource][data-cal-source=all]').click();
+            update({ accountPopoverHasReady: true });
             update(frames.noDays);
+            check($('.acct-popover-dot'), 'calendar delta cleared account readiness');
+            update({ accountPopoverHasReady: false });
+            check(!$('.acct-popover-dot'), 'stale account readiness');
             $('[data-cal-export=json]').click();
             update(frames.year);
             $('[data-cal-export=csv]').click();
@@ -158,8 +163,14 @@ function fixture(lang: 'en' | 'zh', store: DailyStore) {
             field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
             update(frames.two);
             $('#tabBtn-requests').click();
+            // The fork defaults to today. Include the fixed historical fixture.
+            const range = $('#reqTimeRange');
+            range.value = 'all';
+            range.dispatchEvent(new Event('change', { bubbles: true }));
             $('#reqExportCsvBtn').click();
-            $('#displayPrivacyToggle').click();
+            // The fork receives the display policy from the host and has no
+            // separate display-name button in the top bar.
+            check(document.body.dataset.displayPolicy === 'local', 'initial local policy');
             update(frames.strict, 'strict');
             document.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
             check(document.querySelectorAll('.sx-row').length === 1, 'pending local session after masking');
@@ -188,8 +199,19 @@ function fixture(lang: 'en' | 'zh', store: DailyStore) {
             await settle();
             check(!$('#reqDrawerFeedback textarea'), 'stale single row');
             check(document.documentElement.scrollWidth <= innerWidth, 'overflow');
+            $('#tabBtn-settings').click();
+            const section = $('#settingsGroupTelemetry');
+            const toggle = () => new Promise(resolve => {
+                section.addEventListener('toggle', resolve, { once: true });
+                section.querySelector('summary').click();
+            });
+            await toggle();
+            check(state.detailsOpen[section.id] === section.open, 'missing native toggle');
+            window.__ACM_WEBVIEW_CLIENT__.unmount();
+            await toggle();
+            check(state.detailsOpen[section.id] !== section.open, 'disposed client still saved toggles');
             parent.document.body.textContent = JSON.stringify({ errors, commands: sent.filter(m => m.command.startsWith('calendarExport')) });
-        })().catch(e => parent.document.body.textContent = 'failed-' + e.message);
+        })().catch(e => parent.document.body.textContent = 'failed-' + lastSelector + ' ' + e.message);
         </script>`,
     });
 }
@@ -225,14 +247,17 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                 extraHeadHtml: `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
                 <script>
                 const sent = [], frames = ${JSON.stringify(frames).replaceAll('<', '\\u003c')};
-                let index = 0, reply;
+                const replies = [];
+                let index = 0;
                 const app = ${app};
                 if (app) {
-                    window.sidecar = { fetch: async (url, options) => ({ ok: true, status: 200, json: async () => {
-                        if (!options.body) return { unchanged: false, snapshot: structuredClone(frames[index]) };
+                    window.sidecar = { fetch: async (url, options) => {
+                        if (!options.body) return { ok: true, status: 200, json: async () =>
+                            ({ unchanged: false, snapshot: structuredClone(frames[index]) }) };
                         sent.push(JSON.parse(options.body));
-                        return new Promise(resolve => reply = resolve);
-                    } }) };
+                        const response = new Promise(resolve => replies.push(resolve));
+                        return { ok: true, status: 200, json: () => response };
+                    } };
                 } else {
                     window.acquireVsCodeApi = () => ({ getState: () => ({}), setState() {}, postMessage: message => sent.push(message) });
                 }
@@ -248,23 +273,34 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                     const key = value => input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: value }));
                     const post = data => window.dispatchEvent(new MessageEvent('message', { data }));
                     const changes = () => sent.filter(message => message.key === 'customFxRate');
-                    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+                    // Keep the exchange in the load event's microtask checkpoint. Chrome
+                    // can dump the result without advancing a virtual clock.
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
                     const update = async next => {
                         index = next;
                         if (app) await window.__ACM_BRIDGE__.pollNow(true);
                         else post({ command: 'updateTabs', tabs: frames[index].tabs, ...frames[index].data.appSettings, privacyMasked: true });
-                        await settle();
                     };
                     const finish = async (ok, customFxRate, setting = 'customFxRate') => {
                         const result = { command: ok ? 'configSaved' : 'configSaveFailed', key: setting };
                         const sync = { command: 'syncSettingsControls', ...frames[index].data.appSettings,
                             customFxCurrency: customFxRate ? 'JPY' : null, customFxRate };
-                        if (app) reply({ ok, messages: [result, sync] });
-                        else { post(result); post(sync); }
-                        await settle();
+                        if (!app) { post(result); post(sync); return; }
+                        if (!select.disabled || replies.length !== 1 || sent.at(-1)?.key !== setting) {
+                            throw Error('unexpected pending write: ' + setting);
+                        }
+                        // finishCurrency unlocks the selector after the bridge applies the reply.
+                        await new Promise(resolve => {
+                            const observer = new MutationObserver(() => {
+                                if (select.disabled) return;
+                                observer.disconnect();
+                                resolve();
+                            });
+                            observer.observe(select, { attributes: true, attributeFilter: ['disabled'] });
+                            replies.shift()({ ok, messages: [result, sync] });
+                        });
                     };
                     field('costCurrencyHistoryCard').open = true;
-                    await settle();
                     await update(0);
                     check(input.placeholder === '1.38' && select.value === 'CAD', 'initial CAD');
                     await update(1);
@@ -279,7 +315,6 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                         && feedback.textContent.includes('CAD') && input.dataset.customFxCurrency === 'CAD', 'unsubmitted CAD draft');
                     await update(0);
                     key('Enter');
-                    await settle();
                     check(changes().at(-1)?.expectedCurrency === 'CAD' && changes().at(-1)?.value === 1.4, 'CAD retry');
                     Object.assign(frames[1].data.appSettings, { customFxCurrency: 'JPY', customFxRate: 150 });
                     await update(1);
@@ -289,21 +324,18 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                     check(!input.readOnly && input.value === '150' && input.dataset.customFxCurrency === 'JPY', 'use latest JPY');
                     edit('');
                     input.dispatchEvent(new Event('change', { bubbles: true }));
-                    await settle();
                     check(changes().at(-1)?.expectedCurrency === 'JPY' && changes().at(-1)?.value === null, 'JPY clear');
                     await finish(true, null);
                     check(!input.value && !input.readOnly && !input.dataset.customFxCurrency, 'clear confirmed');
                     edit('152');
                     key('Enter');
                     key('Enter');
-                    await settle();
                     check(changes().length === 3 && changes().at(-1)?.value === 152, 'no duplicate write');
                     await finish(true, 152);
                     check(input.value === '152' && !input.readOnly && select.value === 'JPY', 'JPY saved');
                     if (app) {
                         edit('153');
                         key('Enter');
-                        await settle();
                         frames[1].data.appSettings.customFxRate = 156;
                         await update(1);
                         await finish(true, 153);
@@ -313,7 +345,6 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                         const prior = input.value;
                         select.value = 'CAD';
                         select.dispatchEvent(new Event('change', { bubbles: true }));
-                        await settle();
                         check(select.disabled && input.readOnly && sent.at(-1).value === 'CAD' && !sent.at(-1).expectedCurrency, 'switch pending');
                         if (accepted) index = 0;
                         await finish(accepted, accepted ? null : Number(prior), 'displayCurrency');
@@ -334,15 +365,15 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                     check(about.getAttribute('aria-pressed') === 'true' &&
                         field('tab-about').offsetHeight > 0, 'About after refresh');
                     field('tabBtn-overview').click();
-                    await settle();
                     check(about.getAttribute('aria-pressed') === 'false' && !field('tab-about').offsetHeight &&
                         field('tabBtn-overview').getAttribute('aria-selected') === 'true' &&
                         field('tab-overview').offsetHeight > 0, 'Overview after About');
+                    check(!replies.length, 'unanswered action');
                     parent.document.body.textContent = JSON.stringify(errors);
                 })().catch(error => parent.document.body.textContent = 'failed-' + error.message);
                 </script>`,
             });
-            const output = renderOffline(html, app ? 360 : 1100, 800, 2000);
+            const output = renderOffline(html, app ? 360 : 1100, 800);
             expect(output.match(/<body>([^<]*)<\/body>/)?.[1] ?? output.slice(-160)).toBe('[]');
         } finally {
             await provider.dispose();
@@ -353,7 +384,6 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
     it.each([['zh', 320], ['en', 1100]] as const)('keeps visible exports and IME edits across refresh (%s, %i)', (lang, width) => {
         const previous = getLanguage();
         try {
-            setLanguageInMemory(lang);
             const store = new DailyStore();
             store.restoreSnapshot({ version: 1, records: Object.fromEntries(
                 [...dates, '2026-11-25', '2026-11-27'].map((date, i) => [date, { date, cycles: [{
@@ -364,7 +394,7 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
             ) });
             const output = renderOffline(fixture(lang, store), width, 600, 1200);
             const result = output.match(/<body>([^<]*)<\/body>/)?.[1] ?? output.slice(-160);
-            expect(result.slice(0, 160)).toMatch(/^\{/);
+            expect(result.slice(0, 160), result.slice(0, 160)).toMatch(/^\{/);
             const { errors, commands } = JSON.parse(result) as { errors: string[]; commands: {
                 command: string; surfaceFilter?: CalendarSourceFilter; selectedDates?: string[]; startDate?: string; endDate?: string;
             }[] };
@@ -385,7 +415,6 @@ describe.skipIf(!chrome)('Dashboard scope in offline Chromium', () => {
                 expect.soft(bundle.rows.map(row => row.date)).toEqual(expected[i]);
             }
         } finally {
-            setLanguageInMemory(previous);
         }
     });
 });

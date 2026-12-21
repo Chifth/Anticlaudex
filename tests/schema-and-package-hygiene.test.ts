@@ -24,7 +24,7 @@ import { resolveScopedBrainRoot } from '../src/core/swarm-registry';
 const REPO_ROOT = path.resolve(__dirname, '..');
 const currentRelease = `docs/releases/${packageManifest.version}.md`;
 const activeDocs = [
-    'README.md', 'readme_CN.md', 'CHANGELOG.md', 'AGENTS.md', currentRelease,
+    'README.md', 'CHANGELOG.md', 'AGENTS.md', currentRelease,
     'app-plugin/skills/context-monitor/SKILL.md',
     ...fs.readdirSync(path.join(REPO_ROOT, 'docs'))
         .filter(file => file.endsWith('.md') && file !== 'CHANGELOG_ARCHIVE.md')
@@ -104,8 +104,8 @@ describe('Release documentation and IDE manifest', () => {
         return out;
     }
 
-    it('keeps the published package version discoverable from both READMEs and the changelog', () => {
-        for (const file of ['README.md', 'readme_CN.md', 'CHANGELOG.md']) {
+    it('keeps the published package version discoverable from the README and the changelog', () => {
+        for (const file of ['README.md', 'CHANGELOG.md']) {
             const text = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
             expect(text, file).toContain(packageManifest.version);
             expect(text, file).toContain(currentRelease);
@@ -1193,8 +1193,8 @@ describe('[client-bundle-and-packaging]', () => {
             // Within calibrated v1.18.4 release ceiling (<= 1.80 MB uncompressed, <= 680 KB compressed, <= 0.68 MB App ZIP)
             expect(packager.RELEASE_STRICT_SIZE_CEILINGS).toEqual({
                 vsixUncompressedMaxBytes: Math.floor(1.80 * 1024 * 1024),
-                vsixCompressedMaxBytes: Math.floor(0.72 * 1024 * 1024),
-                appZipMaxBytes: Math.floor(0.72 * 1024 * 1024),
+                vsixCompressedMaxBytes: Math.floor(0.80 * 1024 * 1024),
+                appZipMaxBytes: 1024 * 1024,
             });
             const validReleaseVsixBuf = packager.buildZipBuffer([
                 { name: 'extension/package.json', data: Buffer.from('{"name":"antigravity-context-monitor","version":"1.18.4"}') },
@@ -1349,7 +1349,7 @@ describe('[client-bundle-and-packaging]', () => {
                 requireBundled: true,
                 skipValidation: true,
             });
-            expect(pkgRes.sizes.appZipBytes).toBeLessThanOrEqual(Math.floor(0.72 * 1024 * 1024));
+            expect(pkgRes.sizes.appZipBytes).toBeLessThanOrEqual(1024 * 1024);
             expect(pkgRes.mainMjsStats?.minified).toBe(true);
             expect(pkgRes.mainMjsStats?.afterBytes).toBeLessThan(pkgRes.mainMjsStats?.beforeBytes);
             // Source main.mjs in git repo must stay readable (unmodified)

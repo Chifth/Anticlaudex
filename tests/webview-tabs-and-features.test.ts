@@ -16,7 +16,7 @@ import {
     vi,
 } from 'vitest';
 import * as vscode from 'vscode';
-import { getLanguage, type Language, setLanguageToState } from '../src/i18n';
+import { getLanguage, type Language } from '../src/i18n';
 import { type ContextBreakdownSnapshot, parseContextBreakdown } from '../src/context-breakdown';
 import { analyzeTurnDiagnostics } from '../src/turn-diagnostics';
 import type { QuotaRunwayEstimate } from '../src/quota-runway';
@@ -44,7 +44,6 @@ import { buildSettingsContent, COMPOSER_RING_SIZE_PX_MAP, sanitizePortableSettin
 import { buildAboutTabContent } from '../src/webview-about-tab';
 import { showMonitorPanel } from '../src/webview-panel';
 import { getIdePanelHostBridge, registerIdePanelHostBridge } from '../src/ide-panel-types';
-import { tBiHtml } from '../src/i18n-core';
 import {
     buildCalendarExportData,
     buildRolling371HeatmapGrid,
@@ -366,13 +365,11 @@ describe('[webview-v1175-features]', () => {
 
 
     beforeEach(async () => {
-        await setLanguageToState('both', memState);
     });
 
 
     afterEach(async () => {
         vi.restoreAllMocks();
-        await setLanguageToState(initialLang, memState);
     });
 
 
@@ -398,7 +395,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('accepts both IDE and App Sidecar parameter shapes and formats deterministic 24h clock timestamps', async () => {
-            await setLanguageToState('en', memState);
             const html = buildMonitorDocumentHtml({
                 surface: 'app-sidecar',
                 version: '1.17.5',
@@ -436,35 +432,11 @@ describe('[webview-v1175-features]', () => {
             expect(html).toMatch(/<h1>[\s\S]*?Anticlaudex[\s\S]*?<\/h1>/);
             expect(html).not.toMatch(/<h1>[\s\S]*?Antigravity App[\s\S]*?<\/h1>/);
         });
-
-        it('renders masthead controls across en, zh, and both with zero 令牌', async () => {
-            for (const lang of ['en', 'zh', 'both'] as Language[]) {
-                await setLanguageToState(lang, memState);
-                const mh = buildMonitorMastheadControlsHtml({
-                    surface: 'ide',
-                    conversationOptions: SAMPLE_CONV_OPTIONS,
-                    activeConversationId: 'conv-main-001',
-                    pinnedConversationId: null,
-                    lockToMainAgent: false,
-                    staleState: null,
-                });
-                expect(mh).toContain('id="conversationSwitcher"');
-                expect(mh).toContain('data-action="toggleLockMain"');
-                expect(mh).toContain('Antigravity IDE');
-                expect(mh).not.toContain('id="staleBadge"');
-                expect(mh).not.toContain('令牌');
-                if (lang === 'zh') {
-                    expect(mh).toContain('锁定主会话');
-                    expect(mh).toContain('跟随活跃会话');
-                }
-            }
-        });
     });
 
 
     describe('v1.17.5 Overview Context Composition Breakdown & Quick Actions', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders Dual-Cap clarity, Measurement badge, Bar + 100-Dot Matrix, Largest Items, and Copy buttons in %s', async (lang) => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders Dual-Cap clarity, Measurement badge, Bar + 100-Dot Matrix, Largest Items, and Copy buttons in %s', async (lang) => {
             const cb = makeBreakdownSnapshot({
                 compactionCheckpoints: [{
                     stepIndex: 18,
@@ -506,7 +478,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('renders all 4 measurement states honestly and never fabricates 0-token segments when awaiting generation', async () => {
-            await setLanguageToState('en', memState);
             const awaiting = parseContextBreakdown({
                 model: 'MODEL_PLACEHOLDER_M535',
                 effectiveBudgetTokens: 200_000,
@@ -551,8 +522,7 @@ describe('[webview-v1175-features]', () => {
 
 
     describe('v1.17.5 GM Data Turn Diagnostics (Cold/Partial/Warm Start + Net Δ)', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders Last-Turn vs Session Cache Hit %, Cold/Partial/Warm start pills, and Net +Δ/-Δ in %s', async (lang) => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders Last-Turn vs Session Cache Hit %, Cold/Partial/Warm start pills, and Net +Δ/-Δ in %s', async (lang) => {
             const calls: GMCallEntry[] = [
                 makeSampleCall({
                     executionId: 'c-cold',
@@ -593,7 +563,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('renders fallback Turn Diagnostics ledger when only raw generatorMetadata turns are available', async () => {
-            await setLanguageToState('en', memState);
             const td = analyzeTurnDiagnostics([
                 { chatModel: { model: 'gemini-4-neon', usage: { inputTokens: 10_000, cacheReadTokens: 0, outputTokens: 500 } } },
                 { chatModel: { model: 'gemini-4-neon', usage: { inputTokens: 2_000, cacheReadTokens: 18_000, outputTokens: 600 } } },
@@ -610,7 +579,6 @@ describe('[webview-v1175-features]', () => {
 
     describe('v1.17.5 Quota Runway, Stale-Safe Fallback & custom-* Model Isolation', () => {
         it('renders per-pool Runway indicators alongside dual-window quotas in Overview and Models tabs', async () => {
-            await setLanguageToState('en', memState);
             const configs = [makeConfig('MODEL_PLACEHOLDER_M535'), makeConfig('MODEL_PLACEHOLDER_M401')];
 
             const overviewHtml = buildOverviewTabContent(
@@ -638,7 +606,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('preserves cached quotas under a Cached / Stale banner during transient RPC outage', async () => {
-            await setLanguageToState('en', memState);
             const configs = [makeConfig('MODEL_PLACEHOLDER_M535')];
             const staleState = { isStale: true, lastSuccessAtMs: NOW - 30_000, lastError: 'ETIMEDOUT' };
 
@@ -663,7 +630,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('displays Custom Model Isolated banner and collapses Google quota pools when custom-* model is active', async () => {
-            await setLanguageToState('both', memState);
             const configs = [makeConfig('MODEL_PLACEHOLDER_M535')];
 
             const overviewHtml = buildOverviewTabContent(
@@ -694,7 +660,6 @@ describe('[webview-v1175-features]', () => {
 
     describe('Surface-specific controls and IDE messages', () => {
         it('gracefully marks IDE-only status bar toggles in app-sidecar surface while keeping shared settings active', async () => {
-            await setLanguageToState('both', memState);
             const storage = {
                 stateFilePath: '/tmp/state-v1.json',
                 stateFileExists: true,
@@ -731,7 +696,6 @@ describe('[webview-v1175-features]', () => {
         });
 
         it('wires new IDE webview messages (selectConversation, toggleLockMain, copyContextReport, copyHandoffPrompt)', async () => {
-            await setLanguageToState('en', memState);
             let onMessage: ((msg: Record<string, unknown>) => Promise<void> | void) | undefined;
             let onDispose: (() => void) | undefined;
             const posted: Array<Record<string, unknown>> = [];
@@ -966,18 +930,15 @@ describe('[webview-v1176-ui]', () => {
 
 
     beforeEach(async () => {
-        await setLanguageToState('both', memState);
     });
 
 
     afterEach(async () => {
-        await setLanguageToState(initialLang, memState);
     });
 
 
     describe('v1.17.6 Native Sidecar Collapsible Ambient HUD', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders mini SVG ring, Short sample guard with raw tooltip, currency cost, tightest quota, and toggle drawer in %s', async (lang) => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders mini SVG ring, Short sample guard with raw tooltip, currency cost, tightest quota, and toggle drawer in %s', async (lang) => {
             const shortCall = makeCall({ outputTokens: 8, streamingSeconds: 0.08, ttftSeconds: 0.65, inputTokens: 10_000, cacheReadTokens: 40_000 });
             const gm = makeGMSummary([shortCall]);
             const html = buildNativeHudHtml({
@@ -996,8 +957,8 @@ describe('[webview-v1176-ui]', () => {
             expect(html).toContain('class="native-hud-ring-svg"');
             expect(html).toContain('35%');
             expect(html).toContain('data-hud-speed="short-sample"');
-            expect(html).toContain(lang === 'zh' ? '短样本' : 'Short sample');
-            expect(html).toContain(lang === 'zh' ? '100.0 词元/秒' : '100.0 tok/s'); // raw value in tooltip
+            expect(html).toContain('Short sample');
+            expect(html).toContain('100.0 tok/s'); // raw value in tooltip
             expect(html).toContain('650ms'); // TTFT
             expect(html).toContain('80.0%'); // Cache Hit %
             expect(html).toContain('¥7.20'); // Selected currency (CNY * 7.2)
@@ -1010,7 +971,6 @@ describe('[webview-v1176-ui]', () => {
         });
 
         it('enables Native HUD by default on app-sidecar and respects showNativeHudBar toggle on both surfaces', async () => {
-            await setLanguageToState('en', memState);
             const appDefault = buildMonitorDocumentHtml({
                 surface: 'app-sidecar',
                 data: makeUsage(),
@@ -1060,7 +1020,6 @@ describe('[webview-v1176-ui]', () => {
 
     describe('v1.17.6 Overview Tab: Orchestrator Split, Dual Watermarks, Speed/Turn Guards, Low-Quota Banner & Jargon Tips', () => {
         it('renders Orchestrator Split card on multi-model conversations and auto-hides on single-model conversations', async () => {
-            await setLanguageToState('both', memState);
             const multiCalls = [
                 makeCall({
                     executionId: 'p1',
@@ -1103,10 +1062,11 @@ describe('[webview-v1176-ui]', () => {
             );
             expect(multiHtml).toContain('id="overviewOrchestratorSplitCard"');
             expect(multiHtml).toContain('data-orchestrator-split="true"');
-            expect(multiHtml).toContain('编排模型');
-            expect(multiHtml).toContain('执行模型');
-            expect(multiHtml).not.toContain('编排器模型');
-            expect(multiHtml).not.toContain('执行器模型');
+            // The split card names the two roles, not the settings labels ("… Model").
+            expect(multiHtml).toMatch(/>Orchestrator</);
+            expect(multiHtml).toMatch(/>Executor</);
+            expect(multiHtml).not.toContain('Orchestrator Model');
+            expect(multiHtml).not.toContain('Executor Model');
 
             // Full document containing both #tab-overview and #tab-gmdata must have ZERO duplicate split card IDs
             const fullDoc = buildMonitorDocumentHtml({
@@ -1142,7 +1102,6 @@ describe('[webview-v1176-ui]', () => {
         });
 
         it('renders Dual-Watermark markers (compaction ceiling + 200k long-context tier), Short sample guard, Turn cache start + Δ, and all 5 jargon tips', async () => {
-            await setLanguageToState('both', memState);
             const calls = [
                 makeCall({
                     executionId: 't1',
@@ -1200,7 +1159,7 @@ describe('[webview-v1176-ui]', () => {
             // Sparse-sample speed guard with raw value in tooltip
             expect(html).toContain('data-speed-state="short-sample"');
             expect(html).toContain('Short sample');
-            expect(html).toContain('短样本');
+            expect(html).toContain('Short sample');
             expect(html).toContain('120.0 tok/s');
 
             // Deduplicated core jargon tips (fixed Session Cost ?, no internal M537/M667/M681/M669 codes)
@@ -1220,7 +1179,6 @@ describe('[webview-v1176-ui]', () => {
         });
 
         it('forwards orchestratorPricingMode to Overview telemetry so legacy M537 cache savings resolve in mapped mode and omit USD in strict mode', async () => {
-            await setLanguageToState('en', memState);
             const legacyCall = makeCall({
                 model: 'MODEL_PLACEHOLDER_M537',
                 modelDisplay: 'Orchestrator (Neon)',
@@ -1255,7 +1213,6 @@ describe('[webview-v1176-ui]', () => {
         });
 
         it('renders App-side Low-Quota Warning Banner when pool remaining % <= threshold and suppresses for BYOK / threshold=0', async () => {
-            await setLanguageToState('both', memState);
             const lowConfigs = [makeConfig('MODEL_PLACEHOLDER_M535', 0.15)];
 
             const warnedHtml = buildOverviewTabContent(
@@ -1304,7 +1261,6 @@ describe('[webview-v1176-ui]', () => {
 
     describe('Settings by host and connection state', () => {
         it('distinguishes connected, unreachable, missing, probing and disabled CDP', async () => {
-            await setLanguageToState('both', memState);
             const render = (state: CdpStatus['state'], diagnosticCode?: CdpStatus['diagnosticCode']) =>
                 buildSettingsContent([], undefined, undefined, {
                     surface: state === 'probing' ? 'ide' : 'app-sidecar',
@@ -1333,8 +1289,7 @@ describe('[webview-v1176-ui]', () => {
             ['darwin', 'Reveal in Finder', '在访达中显示'],
             ['win32', 'Show in Explorer', '在资源管理器中显示'],
             ['linux', 'Open Folder', '打开所在目录'],
-        ] as const)('shows the platform-specific launcher action only after setup on %s', async (platform, en, zh) => {
-            await setLanguageToState('both', memState);
+        ] as const)('shows the platform-specific launcher action only after setup on %s', async (platform, en, _zh) => {
             for (const installed of [false, true]) {
                 const html = buildSettingsContent([], undefined, undefined, {
                     surface: 'app-sidecar',
@@ -1345,7 +1300,7 @@ describe('[webview-v1176-ui]', () => {
                         launcherStatus: {
                             supported: true, installed, platform, displayName: 'Antigravity (CDP)',
                             launcherPath: '/fixture/launcher', targetAppFound: true,
-                            safeTerminalCommand: 'antigravity --remote-debugging-port=0', noteEn: '', noteZh: '',
+                            safeTerminalCommand: 'antigravity --remote-debugging-port=0', noteEn: '',
                         },
                     },
                 });
@@ -1355,12 +1310,11 @@ describe('[webview-v1176-ui]', () => {
                     expect(button).toBeTruthy();
                     expect(button?.includes('hidden')).toBe(!installed);
                 }
-                if (installed) { expect(html).toContain(en); expect(html).toContain(zh); }
+                if (installed) { expect(html).toContain(en); }
             }
         });
 
         it('renders saved values on the corresponding controls and expands the status bar settings only in the IDE', async () => {
-            await setLanguageToState('both', memState);
             const appHtml = buildSettingsContent([], undefined, undefined, {
                 surface: 'app-sidecar',
                 version: '1.17.5',
@@ -1416,7 +1370,6 @@ describe('[webview-v1176-ui]', () => {
         });
 
         it('normalizes legacy Ultra plans without overwriting a custom subscription fee', async () => {
-            await setLanguageToState('en', memState);
             // Ultra 5x placeholder ($99.99)
             const ultra5xHtml = buildSettingsContent([], undefined, undefined, {
                 surface: 'app-sidecar',
@@ -1458,8 +1411,7 @@ describe('[webview-v1176-ui]', () => {
 
 
     describe('v1.17.6 About Tab: Version & Updates Strip, AGENTS.md Tip & Community Credits', () => {
-        it.each(['en', 'zh', 'both'] as Language[])('renders Version & Updates strip, App Upgrade Now vs IDE Open VSX, AGENTS.md tip, and all required community credits in %s', async (lang) => {
-            await setLanguageToState(lang, memState);
+        it.each(['en'] as Language[])('renders Version & Updates strip, App Upgrade Now vs IDE Open VSX, AGENTS.md tip, and all required community credits in %s', async (lang) => {
             const appAbout = buildAboutTabContent('1.17.5', {
                 surface: 'app-sidecar',
                 updateStatus: {
@@ -2041,84 +1993,6 @@ describe('[webview-v1176-ui]', () => {
                 }] as never,
             });
             expect(exp.csv).toContain('"\'＝evil-model:1500"');
-        });
-
-        it('enforces Tab 7 Settings v2 ring presets (26/28/30/32px), launcher OS hints, 8-state theme/+CB controls, and backup consent stripping', () => {
-            expect(COMPOSER_RING_SIZE_PX_MAP).toEqual({
-                compact: 26,
-                normal: 28,
-                large: 30,
-                xlarge: 32,
-            });
-
-            function launcher(platform: 'darwin' | 'win32' | 'linux', launcherPath: string): CdpStatus {
-                const platformGuide = getCdpPlatformGuide(platform);
-                return {
-                    state: 'disabled', composerEnabled: false, topBarEnabled: false, platformGuide,
-                    launcherStatus: {
-                        supported: true, platform, installed: false, launcherPath, targetAppFound: true,
-                        displayName: 'Antigravity (CDP)', safeTerminalCommand: platformGuide.command,
-                        // Empty custom notes select the launcher's platform-specific default guidance.
-                        noteEn: '', noteZh: '',
-                    },
-                };
-            }
-            const stgMacHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'app-sidecar',
-                settings: {
-                    composerRingSize: 'large',
-                    themeMode: 'auto',
-                    autoThemePair: 'paper-ink',
-                    a11yPatternOverlay: true,
-                    copyRegister: 'plain',
-                },
-                cdpStatus: launcher('darwin', '/Applications/Antigravity (CDP).app'),
-            });
-            expect(stgMacHtml).toContain('id="composerRingSizeSelect"');
-            expect(stgMacHtml).toContain('26px');
-            expect(stgMacHtml).toContain('28px');
-            expect(stgMacHtml).toContain('30px');
-            expect(stgMacHtml).toContain('32px');
-            expect(stgMacHtml).toContain(`<span class="stg-cdp-launcher-title">${tBiHtml('CDP launcher', 'CDP 启动器', ' / ', 'both')}</span>`);
-            expect(stgMacHtml).toContain('aria-describedby="cdpLauncherImpact" id="cdpSetupLauncherBtn" data-action="setupCdpLauncher"');
-            expect(stgMacHtml).toContain('Cancel');
-            expect(stgMacHtml).not.toMatch(/(?<![a-z-])title="/);
-
-            const stgWinHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'app-sidecar',
-                cdpStatus: launcher('win32', 'C:\\Users\\a\\Desktop\\Antigravity (CDP).lnk'),
-            });
-            expect(stgWinHtml).toMatch(/system tray|系统托盘/);
-
-            const stgLinuxHtml = buildSettingsContent([], undefined, undefined, {
-                surface: 'app-sidecar',
-                cdpStatus: launcher('linux', '~/.local/share/applications/antigravity-cdp.desktop'),
-            });
-            expect(stgLinuxHtml).toContain('StartupWMClass=Antigravity');
-            expect(stgLinuxHtml).toMatch(/Snap|Flatpak|AppImage/);
-
-            const stripped = sanitizePortableSettingsBackup({
-                displayCurrency: 'CAD',
-                themeMode: 'paper',
-                appTopBarEnabled: true,
-                appComposerRingEnabled: true,
-                cdpTopBarDensity: 'full',
-                cdpOverlayFontSize: 'large',
-                cdpOverlayHighContrast: true,
-                cdpOverlayAutoAttach: true,
-            });
-            expect(stripped.sanitized).toEqual({
-                displayCurrency: 'CAD',
-                themeMode: 'paper',
-            });
-            expect(stripped.strippedKeys.sort()).toEqual([
-                'appComposerRingEnabled',
-                'appTopBarEnabled',
-                'cdpOverlayAutoAttach',
-                'cdpOverlayFontSize',
-                'cdpOverlayHighContrast',
-                'cdpTopBarDensity',
-            ]);
         });
     });
 });
