@@ -25,6 +25,7 @@ import type { TurnDiagnosticsSummary } from './turn-diagnostics';
 import type { QuotaRunwayEstimate } from './quota-runway';
 import type { ConversationOption, WindowSelectionState } from './conversation-selector';
 import type { LowQuotaWarningState, MonitorStaleState } from './webview-overview-tab';
+import type { AckableQuotaAlertStage, ActiveQuotaAlertBannerItem } from './core/quota-alert-coordinator';
 import type { CliDailyUsageRecord } from './cli-usage-scanner';
 import type { UpdateCheckResult } from './app/sidecar-types';
 import type { PublishedMonitorObservation } from './core/context-display';
@@ -36,7 +37,7 @@ import type {
     ProviderCacheSizes,
 } from './providers/types';
 import type { RoadmapSnapshot } from './providers/plan-orchestrator';
-import type { CliDetectionResult } from './providers/plan-cli-runner';
+import type { CliDetectionResult, PlanRunState } from './providers/plan-cli-runner';
 import { DEFAULT_APP_SETTINGS } from './durable-state';
 import { getRuntimeVersion } from './core/version';
 
@@ -112,6 +113,8 @@ export interface PanelPayload {
     updateStatus?: UpdateStatusView | null;
     /** v1.17.6 Low-quota warning banner state (when active). */
     lowQuotaWarning?: LowQuotaWarningState | null;
+    /** Cross-window weekly quota alerts & recovery notices with Acknowledge action. */
+    quotaAlerts?: ActiveQuotaAlertBannerItem[] | null;
     /** v1.18.0 D9 Unified immutable observation shared with IDE Status Bar. */
     publishedObservation?: PublishedMonitorObservation | null;
     /** v1.18.0 D9 Per-window 3-field lock & inspect selection state. */
@@ -133,6 +136,8 @@ export interface PanelPayload {
     roadmapPlans?: RoadmapSnapshot | null;
     /** Phase 2 CLI tool detection snapshot (read-only). */
     planCliStatuses?: CliDetectionResult[] | null;
+    /** Active / recent headless CLI run states keyed by planId. */
+    planRunStates?: Record<string, PlanRunState> | null;
     /** v2.1 Plain-first vs Developer technical terminology register. */
     copyRegister?: 'plain' | 'technical';
     /** v2.1 Primary theme mode ('auto' | 'paper' | 'ink' | 'light' | 'dark'). */
@@ -214,6 +219,9 @@ export interface IdePanelHostBridge {
     getQuotaCapSummary?(options?: { privacyMasked?: boolean }): QuotaCapUiSummary | null;
     getAgyUsageCliStatus?(options?: { privacyMasked?: boolean }): Partial<AgyUsageCliUiStatus> | null;
     getLatestQuotaSummary?(): UserQuotaSummary | null;
+    refreshExternalProviders?(force?: boolean): void;
+    acknowledgeQuotaAlert?(alertKey: string, stage?: AckableQuotaAlertStage): boolean;
+    getQuotaAlerts?(options?: { privacyMasked?: boolean }): ActiveQuotaAlertBannerItem[];
 }
 
 function makeFallbackCommittedReceipt(): DurableStateCommitReceipt {

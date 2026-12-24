@@ -5,22 +5,31 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     assignPlanRole,
     buildPlanHandoffPrompt,
+    cleanCompletedPlans,
     clearPlanOrchestratorCache,
     collectProviderQuotaStandings,
     createPlanScaffold,
+    detectAvailableProviders,
+    inspectWorkspaceOnboarding,
     linkPlanSession,
     nextFreePlanId,
     parsePlanMarkdown,
     recommendProviderByQuota,
+    recommendRoleSwitches,
     redactRoadmapPlansForPrivacy,
+    resolveEffectiveRoleDefaults,
     resolvePlanFilePath,
     resolvePlansConfig,
     resolvePlansDir,
     scanRoadmapPlans,
     togglePlanCheckbox,
     updatePlanStatus,
+    writePlanHandoffFile,
 } from '../src/providers/plan-orchestrator';
+import { DEFAULT_APP_SETTINGS, normalizeAppSettings } from '../src/durable-state';
 import { buildPlansOrchestratorSection } from '../src/webview-plans-section';
+import { buildMonitorTabsPayload } from '../src/webview-document';
+import { buildDisplayMetadata, withDisplayMetadata } from '../src/core/display-identity';
 import { sessionsView } from '../src/webview-sessions-view';
 import type { SessionsSource } from '../src/webview-sessions-data';
 import { CANONICAL_TABS, ROUTE_MAP } from '../src/core/tab-routes';
@@ -501,8 +510,468 @@ describe('plan-orchestrator core', () => {
         expect(maskedHtml).toContain('data-plan-id="plan-1"');
         expect(maskedHtml).toContain('Item 1');
         expect(maskedHtml).toContain('Note 1');
+        // Global guide/init/role buttons must stay enabled even while privacy mask is active
+        expect(maskedHtml).toContain('id="plansGuideBtn" data-action="startPlanGuide">');
+        expect(maskedHtml).toContain('id="plansRefreshBtn" data-action="refreshPlans" data-guide-anchor="refresh">');
 
         expect(resolvePlanFilePath(plansDir, snap, { planId: '01-secret-client' })).toBe(fp);
         expect(resolvePlanFilePath(plansDir, snap, { relPath: '../../etc/passwd' })).toBe('');
+    });
+
+    it('creates onboarding demo plan inspecting .agents/, AGENTS.md, duplicates, and adapts to 1-provider PC', () => {
+        const ws = makeTmpDir();
+        fs.writeFileSync(path.join(ws, 'AGENTS.md'), '# Unified Rules\n', 'utf8');
+        fs.writeFileSync(path.join(ws, 'CLAUDE.md'), '# Duplicate\n', 'utf8');
+        fs.writeFileSync(path.join(ws, 'TODO.md'), '- Fix bug\n', 'utf8');
+
+        const check = inspectWorkspaceOnboarding(ws);
+        expect(check.hasAgentsMd).toBe(true);
+        expect(check.hasAgentsDir).toBe(false);
+        expect(check.duplicateRuleFiles).toEqual(['CLAUDE.md']);
+        expect(check.foundDocFiles).toContain('TODO.md');
+
+        const plansDir = resolvePlansDir(ws);
+        const created = createPlanScaffold(plansDir, {
+            initRoadmap: true,
+            workspaceRoot: ws,
+            availableProviders: ['antigravity'],
+        });
+        expect(created.ok).toBe(true);
+        const planFolderName = path.basename(path.dirname(created.planPath));
+        expect(path.basename(created.planPath)).toBe('plan.md');
+        expect(planFolderName).toMatch(/^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-project-onboarding$/);
+        expect(fs.existsSync(path.join(plansDir, planFolderName, 'todo'))).toBe(true);
+        expect(fs.existsSync(path.join(plansDir, planFolderName, 'done'))).toBe(true);
+        expect(fs.existsSync(path.join(plansDir, 'execution-log.md'))).toBe(true);
+        expect(fs.readFileSync(path.join(plansDir, 'roadmap.md'), 'utf8')).toContain('## Summary');
+
+        const md = fs.readFileSync(created.planPath, 'utf8');
+        expect(md).toContain('planner: antigravity');
+        expect(md).toContain('implementer: antigravity');
+        expect(md).toContain('reviewer: antigravity');
+        expect(md).toContain('Only **1 AI provider**');
+        expect(md).toContain('CLAUDE.md');
+        expect(md).toContain('1 streaming worker per task');
+        expect(md).toContain('<= 15%');
+    });
+
+    it('persists handoff transfer .md files in todo/, moves them to done/, updates execution-log & roadmap stats, and cleans completed plans safely', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        const created = createPlanScaffold(plansDir, {
+            initRoadmap: true,
+            workspaceRoot: ws,
+            availableProviders: ['claude-code', 'antigravity'],
+        });
+        expect(created.ok).toBe(true);
+        const snap0 = scanRoadmapPlans(ws);
+        const plan = snap0.plans[0];
+        expect(plan.id).toMatch(/^\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-project-onboarding$/);
+
+        // Also create an active second plan that must NOT be deleted when cleaning done plans
+        const activePlan = createPlanScaffold(plansDir, {
+            id: '2026-12-21-04-00-keep-me',
+            title: 'Keep Active Plan',
+            initRoadmap: false,
+            workspaceRoot: ws,
+        });
+        expect(activePlan.ok).toBe(true);
+
+        const handoff = buildPlanHandoffPrompt(plan, 'continue', {
+            overrideProvider: 'antigravity',
+            availableProviders: ['claude-code', 'antigravity'],
+            checkpointReason: 'Claude Code hit 5h limit (0% remaining)',
+        });
+        expect(handoff.prompt).toContain('Continue Plan (Checkpoint Transfer)');
+        expect(handoff.prompt).toContain('at most **1 active streaming worker per task**');
+        expect(handoff.prompt).toContain(`/todo/`);
+        expect(handoff.prompt).toContain('<= 15%');
+
+        const saved = writePlanHandoffFile(plansDir, plan, handoff, {
+            workspaceRoot: ws,
+            reason: 'Claude Code 5h limit hit',
+            updateStatus: 'in_progress',
+            nowMs: Date.UTC(2026, 11, 21, 1, 0),
+        });
+        expect(saved.ok).toBe(true);
+        expect(saved.handoff?.relPath).toContain(`${plan.id}/todo/01-continue-antigravity.md`);
+        expect(fs.existsSync(saved.handoff!.filePath)).toBe(true);
+
+        const planRaw = fs.readFileSync(plan.filePath, 'utf8');
+        expect(planRaw).toContain('## Handoff Log');
+        expect(planRaw).toContain('01-continue-antigravity.md');
+
+        const roadmapRaw = fs.readFileSync(path.join(plansDir, 'roadmap.md'), 'utf8');
+        expect(roadmapRaw).toContain('`in_progress`');
+        expect(roadmapRaw).toContain('## Summary');
+
+        // Subtask file must NOT inflate top-level plans[]
+        clearPlanOrchestratorCache();
+        const snap1 = scanRoadmapPlans(ws);
+        expect(snap1.plans).toHaveLength(2);
+        const onboarding1 = snap1.plans.find(p => p.id === plan.id)!;
+        expect(onboarding1.handoffs).toHaveLength(1);
+        expect(onboarding1.handoffs![0].bucket).toBe('todo');
+
+        // Completing the plan moves todo/*.md -> done/*.md and updates roadmap.md & execution-log.md
+        updatePlanStatus(plan.filePath, plansDir, 'done', { workspaceRoot: ws });
+        const snapDone = scanRoadmapPlans(ws);
+        const onboardingDone = snapDone.plans.find(p => p.id === plan.id)!;
+        expect(onboardingDone.handoffs).toHaveLength(1);
+        expect(onboardingDone.handoffs![0].bucket).toBe('done');
+        expect(fs.existsSync(path.join(onboardingDone.planDir!, 'done', '01-continue-antigravity.md'))).toBe(true);
+        expect(fs.existsSync(path.join(onboardingDone.planDir!, 'todo', '01-continue-antigravity.md'))).toBe(false);
+
+        const roadmapDone = fs.readFileSync(path.join(plansDir, 'roadmap.md'), 'utf8');
+        expect(roadmapDone).toContain('- [x] [Project Onboarding & Checkup]');
+        expect(roadmapDone).toContain('`done`');
+        expect(fs.readFileSync(path.join(plansDir, 'execution-log.md'), 'utf8')).toContain('status:done');
+
+        // UI separates Active & To Do vs Completed and renders Clean Done button
+        const uiHtml = buildPlansOrchestratorSection({ roadmapPlans: snapDone });
+        expect(uiHtml).toContain('To Do &amp; Active (1)');
+        expect(uiHtml).toContain('Completed (1)');
+        expect(uiHtml).toContain('Clean Done (1)');
+
+        // Privacy redaction removes handoff filenames & reasons & planDir
+        const redacted = redactRoadmapPlansForPrivacy(snapDone)!;
+        const redactedOnboarding = redacted.plans.find(p => p.handoffs?.length)!;
+        expect(redactedOnboarding.planDir).toBeNull();
+        expect(redactedOnboarding.handoffs?.[0].id).toBe('handoff-1');
+        expect(redactedOnboarding.handoffs?.[0].reason).toBeUndefined();
+        expect(JSON.stringify(redacted)).not.toContain('01-continue-antigravity');
+        expect(JSON.stringify(redacted)).not.toContain('Claude Code 5h limit hit');
+
+        // cleanCompletedPlans deletes ONLY done plan folder, keeps active plan, roadmap.md, execution-log.md
+        const cleaned = cleanCompletedPlans(plansDir, { workspaceRoot: ws });
+        expect(cleaned.ok).toBe(true);
+        expect(cleaned.removedCount).toBe(1);
+        expect(cleaned.removedIds).toEqual([plan.id]);
+        expect(fs.existsSync(onboardingDone.planDir!)).toBe(false);
+        expect(fs.existsSync(activePlan.planPath)).toBe(true);
+        expect(fs.existsSync(path.join(plansDir, 'roadmap.md'))).toBe(true);
+        expect(fs.existsSync(path.join(plansDir, 'execution-log.md'))).toBe(true);
+        expect(fs.readFileSync(path.join(plansDir, 'execution-log.md'), 'utf8')).toContain('clean-done');
+    });
+
+    it('detects available providers, adapts defaults, and recommends switches by tightest 5h/7d window', () => {
+        const extSnap = {
+            claudeCode: {
+                available: true,
+                quota: {
+                    provider: 'claude-code',
+                    label: 'Claude Code',
+                    fiveHour: { usedPercent: 10, remainingPercent: 90, resetAtMs: null, windowMinutes: 300 },
+                    weekly: { usedPercent: 99, remainingPercent: 1, resetAtMs: null, windowMinutes: 10080 },
+                    source: 'live',
+                    updatedAtMs: 1000,
+                },
+            },
+            codex: {
+                available: false,
+                quota: null,
+            },
+        } as unknown as Parameters<typeof collectProviderQuotaStandings>[0]['externalProviders'];
+
+        const avail = detectAvailableProviders({
+            externalProviders: extSnap,
+            enableClaudeCode: true,
+            enableCodex: true,
+        });
+        expect(avail.available).toEqual(['antigravity', 'claude-code']);
+        expect(avail.unavailable).toEqual(['codex']);
+
+        const adapted = resolveEffectiveRoleDefaults(
+            { planner: 'claude-code', implementer: 'antigravity', reviewer: 'codex' },
+            avail.available,
+        );
+        expect(adapted.reviewer).toBe('claude-code');
+
+        const standings = collectProviderQuotaStandings({
+            externalProviders: extSnap,
+            quotaSummary: {
+                groups: [
+                    {
+                        displayName: 'Gemini',
+                        fiveHour: { bucketId: 'g-5h', window: '5h', displayName: '5h', remainingFraction: 0.85, resetTime: null, resetAt: null },
+                        weekly: { bucketId: 'g-7d', window: 'weekly', displayName: '7d', remainingFraction: 0.72, resetTime: null, resetAt: null },
+                        buckets: [],
+                    },
+                    {
+                        displayName: 'Claude',
+                        fiveHour: { bucketId: 'c-5h', window: '5h', displayName: '5h', remainingFraction: 0.4, resetTime: null, resetAt: null },
+                        weekly: { bucketId: 'c-7d', window: 'weekly', displayName: '7d', remainingFraction: 0, resetTime: null, resetAt: null },
+                        buckets: [],
+                    },
+                ],
+            },
+            lowQuotaThresholdPct: 15,
+        });
+        const agy = standings.find(s => s.provider === 'antigravity')!;
+        expect(agy.fiveHourRemainingPct).toBe(85);
+        expect(agy.weeklyRemainingPct).toBe(72);
+        expect(agy.isExhausted).toBe(false);
+        const claude = standings.find(s => s.provider === 'claude-code')!;
+        expect(claude.effectiveRemainingPct).toBe(1);
+        expect(claude.bottleneckWindow).toBe('7d');
+        expect(claude.isLowQuota).toBe(true);
+
+        const switches = recommendRoleSwitches(
+            { planner: 'claude-code', implementer: 'antigravity', reviewer: 'codex' },
+            standings,
+            { lowQuotaThresholdPct: 15 },
+        );
+        expect(switches.some(s => s.role === 'planner' && s.suggestedProvider === 'antigravity' && s.reason === 'low')).toBe(true);
+        expect(switches.some(s => s.role === 'reviewer' && s.suggestedProvider === 'antigravity' && s.reason === 'unavailable')).toBe(true);
+        expect(switches.some(s => s.role === 'implementer')).toBe(false);
+
+        const html = buildPlansOrchestratorSection({
+            roadmapPlans: null,
+            standings,
+            recommendations: {
+                planner: recommendProviderByQuota('planner', standings),
+                implementer: recommendProviderByQuota('implementer', standings),
+                reviewer: recommendProviderByQuota('reviewer', standings),
+            },
+            defaultRoles: { planner: 'claude-code', implementer: 'antigravity', reviewer: 'codex' },
+            availableProviders: avail.available,
+            planGuideDismissed: false,
+        });
+        expect(html).toContain('plans-defaults-bar');
+        expect(html).toContain('plans-role-cards');
+        expect(html).toContain('data-role-card="planner"');
+        expect(html).toContain('data-role-card="implementer"');
+        expect(html).toContain('data-role-card="reviewer"');
+        expect(html).toContain('data-action="switchPlanDefaultProvider"');
+        expect(html).toContain('Switch → Gemini');
+        expect(html).not.toContain('plans-switch-banner');
+        expect(html).toContain('data-guide-dismissed="false"');
+        expect(html).toContain('data-template="onboarding"');
+        expect(html).toContain('? Guide');
+        expect(html).toContain('2 AIs available');
+    });
+
+    it('defaults and normalizes planGuideDismissed in AppSettings', () => {
+        expect(DEFAULT_APP_SETTINGS.planGuideDismissed).toBe(false);
+        expect(normalizeAppSettings({}).planGuideDismissed).toBe(false);
+        expect(normalizeAppSettings({ planGuideDismissed: true }).planGuideDismissed).toBe(true);
+    });
+
+    it('blocks duplicate folder initialization both in createPlanScaffold and in empty-state UI', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        fs.mkdirSync(plansDir, { recursive: true });
+        const snap = scanRoadmapPlans(ws);
+        expect(snap.exists).toBe(true);
+        expect(snap.plans).toHaveLength(0);
+
+        const html = buildPlansOrchestratorSection({ roadmapPlans: snap });
+        expect(html).toContain('data-plans-dir-exists="true"');
+        expect(html).toContain('.agents/plans/ Exists');
+        expect(html).toContain('disabled aria-disabled="true"');
+
+        const dupInit = createPlanScaffold(plansDir, { initRoadmap: true, template: 'onboarding', workspaceRoot: ws });
+        expect(dupInit.ok).toBe(false);
+        expect(dupInit.created).toBe(false);
+        expect(fs.existsSync(path.join(plansDir, '01-project-onboarding.md'))).toBe(false);
+    });
+
+    it('forwards roadmapPlans and planGuideDismissed through buildMonitorTabsPayload resolveExtras()', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        createPlanScaffold(plansDir, {
+            id: '2026-12-21-03-01-active-demo',
+            title: 'Active Demo Task',
+            initRoadmap: true,
+            workspaceRoot: ws,
+        });
+        const done = createPlanScaffold(plansDir, {
+            id: '2026-12-21-02-59-done-demo',
+            title: 'Done Demo Task',
+            initRoadmap: false,
+            workspaceRoot: ws,
+        });
+        updatePlanStatus(done.planPath, plansDir, 'done', { workspaceRoot: ws });
+        const snap = scanRoadmapPlans(ws);
+
+        const tabs = buildMonitorTabsPayload({
+            currentUsage: null,
+            allTrajectories: [],
+            allTrajectoryUsages: [],
+            modelConfigs: [],
+            privacyMasked: false,
+            roadmapPlans: snap,
+            planGuideDismissed: true,
+        });
+        expect(tabs.sessions).toContain('Active Demo Task');
+        expect(tabs.sessions).toContain('Done Demo Task');
+        expect(tabs.sessions).toContain('To Do &amp; Active (1)');
+        expect(tabs.sessions).toContain('Completed (1)');
+        expect(tabs.sessions).toContain('Clean Done (1)');
+        expect(tabs.sessions).toContain('data-guide-dismissed="true"');
+    });
+
+    it('never treats YYYY-MM-DD-HH-MM folder prefixes as sequential numeric IDs (2026 != 2027-task)', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        createPlanScaffold(plansDir, {
+            id: '2026-12-21-03-01-alpha',
+            title: 'Alpha',
+            initRoadmap: true,
+            workspaceRoot: ws,
+        });
+        expect(nextFreePlanId(plansDir, 'task')).toBe('01-task');
+    });
+
+    it('renders the real workspace .agents/plans/ folders cleanly through buildMonitorTabsPayload (read-only)', () => {
+        const wsRoot = path.resolve(__dirname, '..');
+        const realPlansDir = path.join(wsRoot, '.agents', 'plans');
+        if (!fs.existsSync(realPlansDir)) { return; }
+
+        clearPlanOrchestratorCache();
+        const realSnap = scanRoadmapPlans(wsRoot);
+        expect(realSnap.exists).toBe(true);
+        expect(realSnap.plans.length).toBeGreaterThanOrEqual(1);
+
+        // Unmasked full document tabs render
+        const unmasked = buildMonitorTabsPayload({
+            currentUsage: null,
+            allTrajectories: [],
+            allTrajectoryUsages: [],
+            modelConfigs: [],
+            privacyMasked: false,
+            roadmapPlans: realSnap,
+            planGuideDismissed: true,
+        });
+        expect(unmasked.sessions).toContain('id="plans-orchestrator-section"');
+        expect(unmasked.sessions).toContain('data-plans-group="active"');
+        expect(unmasked.sessions).toContain('Roadmap .md');
+        expect(unmasked.sessions).toContain('Execution Log');
+        for (const p of realSnap.plans) {
+            expect(unmasked.sessions).toContain(p.id);
+        }
+
+        // Default IDE/App local mode (account PII masked, displayPolicy='local') must keep plan actions interactive
+        const localDisplay = buildDisplayMetadata(
+            { scope: { host: 'ide', windowId: 'test-local-win', explicitPrivacy: false }, secret: Buffer.alloc(32, 1) },
+            { trajectories: [], fallbacks: [], active: [], settled: [] },
+        );
+        const localDefault = buildMonitorTabsPayload(withDisplayMetadata({
+            currentUsage: null,
+            allTrajectories: [],
+            allTrajectoryUsages: [],
+            modelConfigs: [],
+            privacyMasked: true,
+            roadmapPlans: realSnap,
+            planGuideDismissed: true,
+        }, localDisplay));
+        expect(localDefault.sessions).toContain('data-privacy-masked="false"');
+        expect(localDefault.sessions).toContain(realSnap.plans[0].id);
+        expect(localDefault.sessions).not.toContain('data-action="buildPlanHandoff" data-plan-id="' + realSnap.plans[0].id + '" data-plan-mode="implement" disabled');
+
+        // Strict Privacy Shield render must still show groups/counts without leaking absolute workspace path or plan ids
+        const strictDisplay = buildDisplayMetadata(
+            { scope: { host: 'ide', windowId: 'test-strict-win', explicitPrivacy: true }, secret: Buffer.alloc(32, 2) },
+            { trajectories: [], fallbacks: [], active: [], settled: [] },
+        );
+        const masked = buildMonitorTabsPayload(withDisplayMetadata({
+            currentUsage: null,
+            allTrajectories: [],
+            allTrajectoryUsages: [],
+            modelConfigs: [],
+            privacyMasked: true,
+            roadmapPlans: redactRoadmapPlansForPrivacy(realSnap),
+            planGuideDismissed: true,
+        }, strictDisplay));
+        expect(masked.sessions).toContain('data-privacy-masked="true"');
+        expect(masked.sessions).toContain('data-plans-group="active"');
+        expect(masked.sessions).not.toContain(wsRoot);
+    });
+
+    it('auto-moves leftover todo handoff files to done when scanning a plan manually marked done and includes move step in review prompt', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        const created = createPlanScaffold(plansDir, { id: '2026-12-21-10-00-auto-done-move', title: 'Auto move done tasks' });
+        expect(created.ok).toBe(true);
+
+        const initialSnap = scanRoadmapPlans(ws);
+        const plan = initialSnap.plans[0];
+        const reviewPrompt = buildPlanHandoffPrompt(plan, 'review', { overrideProvider: 'antigravity' });
+        expect(reviewPrompt.prompt).toContain(`.agents/plans/${plan.id}/done/`);
+
+        const todoDir = path.join(plansDir, plan.id, 'todo');
+        fs.mkdirSync(todoDir, { recursive: true });
+        const todoFile = path.join(todoDir, '01-implement-antigravity.md');
+        fs.writeFileSync(todoFile, [
+            '---',
+            'id: 01-implement-antigravity',
+            `plan_id: ${plan.id}`,
+            'mode: implement',
+            'target_provider: antigravity',
+            'status: open',
+            '---',
+            '# Handoff',
+        ].join('\n'), 'utf8');
+
+        // Simulate reviewer agent directly editing plan.md frontmatter to status: done without moving todo files
+        const rawPlan = fs.readFileSync(created.planPath, 'utf8');
+        fs.writeFileSync(created.planPath, rawPlan.replace(/status:\s*todo/, 'status: done'), 'utf8');
+
+        clearPlanOrchestratorCache();
+        const afterSnap = scanRoadmapPlans(ws);
+        const donePlan = afterSnap.plans[0];
+        expect(donePlan.status).toBe('done');
+        expect(donePlan.handoffs).toHaveLength(1);
+        expect(donePlan.handoffs![0].bucket).toBe('done');
+        expect(fs.existsSync(todoFile)).toBe(false);
+        const movedFile = path.join(plansDir, plan.id, 'done', '01-implement-antigravity.md');
+        expect(fs.existsSync(movedFile)).toBe(true);
+        expect(fs.readFileSync(movedFile, 'utf8')).toContain('status: done');
+    });
+
+    it('renders Run/Stop dispatch actions, clickable CLI setup chips, and live run status banner', () => {
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        createPlanScaffold(plansDir, { id: '2026-12-21-12-30-run-ui', title: 'Run UI test' });
+        const snap = scanRoadmapPlans(ws);
+        const plan = snap.plans[0];
+
+        const runningHtml = buildPlansOrchestratorSection({
+            roadmapPlans: snap,
+            cliStatuses: [
+                { provider: 'claude-code', available: false, resolvedPath: null, version: null, source: 'missing', extensionDetected: true },
+                { provider: 'codex', available: true, resolvedPath: 'codex.exe', version: '0.173.0', source: 'extension', extensionDetected: true, authReady: true },
+            ],
+            planRunStates: {
+                [plan.id]: {
+                    planId: plan.id,
+                    phase: 'running',
+                    provider: 'codex',
+                    mode: 'implement',
+                    round: 0,
+                    maxRounds: 3,
+                    worktreeBranch: null,
+                    startedAtMs: 1000,
+                    finishedAtMs: null,
+                    lastMessage: 'Editing src/foo.ts',
+                    sessionId: 'codex:t1',
+                },
+            },
+            sessionKeyByRawId: { 'codex:t1': 's:0123456789abcdef01234567' },
+        });
+        expect(runningHtml).toContain('data-action="cancelPlanCliRun"');
+        expect(runningHtml).toContain('data-action="openCliSetupGuide"');
+        expect(runningHtml).toContain('Plugin Only — Setup');
+        expect(runningHtml).toContain('Editing src/foo.ts');
+        expect(runningHtml).toContain('data-sx-open="s:0123456789abcdef01234567"');
+
+        const idleHtml = buildPlansOrchestratorSection({
+            roadmapPlans: snap,
+            cliStatuses: [
+                { provider: 'antigravity', available: false, resolvedPath: null, version: null, source: 'missing' },
+            ],
+        });
+        expect(idleHtml).toContain('data-action="runPlanCli"');
+        expect(idleHtml).toContain('(Setup)');
     });
 });

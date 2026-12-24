@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { formatAccountDisplayLabel, isHashedAccountId } from './v2-state-projection';
+export { isHashedAccountId };
 
 export interface AccountIdentityRecord {
     email: string;

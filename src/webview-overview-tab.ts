@@ -1,4 +1,5 @@
 import { aiCreditTotal } from './account-credits';
+import type { ActiveQuotaAlertBannerItem } from './core/quota-alert-coordinator';
 import {
     formatClockTime,
     formatNumber,
@@ -303,6 +304,8 @@ export interface OverviewExtras extends OverviewTelemetryInput {
     quotaNotificationThreshold?: number;
     /** v1.17.6: Explicit pre-computed low-quota warning banner state. */
     lowQuotaWarning?: LowQuotaWarningState | null;
+    /** Cross-window weekly quota alerts & recovery notifications with Acknowledge action. */
+    quotaAlerts?: ActiveQuotaAlertBannerItem[] | null;
     /** v1.17.6: Pre-computed user-turn cache start & +Δ net growth summary. */
     turnCacheInfo?: UserTurnCacheSummary | null;
     /** v1.17.6: Pre-computed dual context watermarks (compaction limit + 200k tier). */
@@ -668,6 +671,58 @@ export function buildLowQuotaWarningBannerHtml(
         </div>
         <div class="low-quota-pools">${poolChips}</div>
     </div>`;
+}
+
+/**
+ * Render cross-window weekly quota drop (<=30% / <=10%) & recovery alerts with
+ * per-network/account labels and a synced Acknowledge button.
+ */
+export function buildQuotaAlertsBannerHtml(
+    alerts: readonly ActiveQuotaAlertBannerItem[] | null | undefined,
+    now = Date.now(),
+): string {
+    if (!alerts || !Array.isArray(alerts) || alerts.length === 0) {
+        return '';
+    }
+    const cards = alerts.map((item) => {
+        const isRecovery = item.kind === 'recovery';
+        const isCrit = item.kind === 'drop' && item.stage === 'crit10';
+        const cardCls = isRecovery ? 'is-recovery' : (isCrit ? 'is-drop-crit' : 'is-drop-warn');
+        const badgeText = isRecovery
+            ? (item.recoveryKind === 'cached-timer' ? 'Timer reset · Ready' : '100% Recovered')
+            : (isCrit ? '≤ 10%' : '≤ 30%');
+        const pctPart = typeof item.remainingPercent === 'number' && Number.isFinite(item.remainingPercent)
+            ? `${Math.round(item.remainingPercent)}%`
+            : '';
+        const resetPart = item.weeklyResetAtMs && item.weeklyResetAtMs > now
+            ? ` · ${formatResetDurationHtml(new Date(item.weeklyResetAtMs).toISOString(), now)}`
+            : '';
+        const detailText = isRecovery
+            ? (item.recoveryKind === 'cached-timer'
+                ? 'Known weekly limit timer expired — ready to switch/re-login.'
+                : 'Weekly limit recovered to 100%.')
+            : `Weekly limit ${pctPart ? `remaining: ${pctPart}` : 'low'}${resetPart ? '' : ' (4h reminder active)'}`;
+        const ackStageAttr = item.stage ? ` data-alert-stage="${esc(item.stage)}"` : '';
+        const accountsBtn = isRecovery
+            ? `<button type="button" class="quota-alert-accounts-btn" data-action="openAccountPopoverFromAlert" data-alert-key="${esc(item.alertKey)}">Accounts</button>`
+            : '';
+        return `<div class="quota-alert-card ${cardCls}" data-quota-alert-item="true" data-alert-key="${esc(item.alertKey)}" data-alert-kind="${esc(item.kind)}">
+            <div class="quota-alert-main">
+                <div class="quota-alert-title-row">
+                    <span class="quota-alert-badge">${esc(badgeText)}</span>
+                    <strong class="quota-alert-network">${esc(item.networkLabel)}</strong>
+                    <span class="quota-alert-account">${esc(item.accountLabel)}</span>
+                </div>
+                <div class="quota-alert-detail">${esc(detailText)}${resetPart ? ` <span class="low-quota-reset">${resetPart}</span>` : ''}</div>
+            </div>
+            <div class="quota-alert-actions">
+                ${accountsBtn}
+                <button type="button" class="quota-alert-ack-btn" data-action="acknowledgeQuotaAlert" data-alert-key="${esc(item.alertKey)}"${ackStageAttr}>Acknowledge</button>
+            </div>
+        </div>`;
+    }).join('');
+
+    return `<div class="quota-alerts-stack" id="quotaAlertsBanner" role="region" aria-label="Weekly Quota Alerts" data-quota-alerts-banner="true">${cards}</div>`;
 }
 
 type JargonKey = 'ttft' | 'dual-cap' | 'session-cost';
@@ -3202,6 +3257,7 @@ export function buildOverviewTabContent(
             : evaluateLowQuotaWarning(groups, telemetry?.quotaNotificationThreshold, isCustomModelActive, now))
         : null;
     const lowQuotaBannerHtml = buildLowQuotaWarningBannerHtml(resolvedLowQuota, now);
+    const quotaAlertsBannerHtml = buildQuotaAlertsBannerHtml(telemetry?.quotaAlerts, now);
     const activeRoute = active ? resolveActiveOrchestratorRoute(active) : null;
     const credits = aiCreditTotal(userInfo?.availableCredits || []);
     const expiryHtml = creditExpiryHtml(getDaysUntilBillingDay(billingDay, new Date(now)));
@@ -3332,6 +3388,7 @@ export function buildOverviewTabContent(
         </header>
         ${staleBannerHtml}
         ${d9SelectionBannersHtml}
+        ${quotaAlertsBannerHtml}
         ${lowQuotaBannerHtml}
         ${recoveryBriefHtml}
         ${allProvidersStripHtml}

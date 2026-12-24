@@ -1388,6 +1388,8 @@ modelInternalId\tsettings-tip-model-internal-id\tShow Model Internal ID\tAppends
                     <button type="button" class="action-btn" id="storageOptimizeBtn" data-action="optimizeStorage" disabled>Optimize storage</button>
                 </div>
                 <div id="storageSummary" role="status" aria-live="polite" class="stg-hint-note">Check local history size and space available for cleanup.</div>
+                ${stateWithinBudget === 'false'
+                    ? `<p id="storageBloatHint" class="stg-hint-note" role="status">${'Main storage file exceeds the 1.50 MB budget. Run Check storage and Optimize storage to reclaim obsolete versions safely.'}</p>` : ''}
                 <div id="storageConfirm" hidden>
                     <p>Remove obsolete storage versions? Current history and the previous recovery point will be kept.</p>
                     <button type="button" class="action-btn" id="storageConfirmBtn" data-action="confirmOptimizeStorage">Remove obsolete versions</button>

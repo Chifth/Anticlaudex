@@ -118,6 +118,12 @@ export const SDK_ONLY_ACTION_COMMANDS: ReadonlySet<string> = new Set([
     'historyAction',
     'registerWorkspaces',
     'toggleConversation',
+    'runPlanCli',
+    'cancelPlanCliRun',
+    'openCliSetupGuide',
+    'recheckPlanCliTools',
+    'installPlanCliTool',
+    'setPlanCliPath',
 ]);
 
 /** Standalone grants only these dashboard actions. Future SDK commands require explicit review here. */

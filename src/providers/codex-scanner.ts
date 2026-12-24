@@ -141,10 +141,63 @@ export function formatCodexModelDisplay(modelSlug: string, effort?: string, cata
 export class CodexScanner {
     private fileCache = new Map<string, IncrementalFileEntry<CodexFileParseState>>();
     private catalogCache = new Map<string, { mtimeMs: number; models: Map<string, CodexModelCatalogEntry> }>();
+    private identityCache = new Map<string, { mtimeMs: number; size: number; identity: { email?: string; name?: string; planType?: string } | null }>();
 
     clearCache(): void {
         this.fileCache.clear();
         this.catalogCache.clear();
+        this.identityCache.clear();
+    }
+
+    /**
+     * Read ONLY non-secret OpenID profile claims (email, name, plan) from local `~/.codex/auth.json`
+     * `tokens.id_token` payload. Access/refresh tokens and API keys are never extracted or retained.
+     */
+    private readCodexAccountIdentity(
+        roots: readonly string[],
+    ): { email?: string; name?: string; planType?: string } | null {
+        for (const root of roots) {
+            const authPath = path.join(root, 'auth.json');
+            try {
+                if (!fs.existsSync(authPath)) { continue; }
+                const st = fs.statSync(authPath);
+                if (!st.isFile() || st.size <= 0 || st.size > 256 * 1024) { continue; }
+                const cached = this.identityCache.get(authPath);
+                if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+                    if (cached.identity) { return cached.identity; }
+                    continue;
+                }
+                let identity: { email?: string; name?: string; planType?: string } | null = null;
+                const parsed = asRecord(JSON.parse(fs.readFileSync(authPath, 'utf8')));
+                const tokens = asRecord(parsed?.tokens);
+                const idToken = typeof tokens?.id_token === 'string' ? tokens.id_token : '';
+                const parts = idToken ? idToken.split('.') : [];
+                if (parts.length === 3 && parts[1]) {
+                    const claims = asRecord(JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')));
+                    if (claims) {
+                        const email = typeof claims.email === 'string' && claims.email.trim()
+                            ? claims.email.trim() : undefined;
+                        const name = typeof claims.name === 'string' && claims.name.trim()
+                            ? claims.name.trim() : undefined;
+                        const authNs = asRecord(claims['https://api.openai.com/auth']);
+                        const planType = typeof authNs?.chatgpt_plan_type === 'string' && authNs.chatgpt_plan_type.trim()
+                            ? authNs.chatgpt_plan_type.trim() : undefined;
+                        if (email || name || planType) {
+                            identity = {
+                                ...(email ? { email } : {}),
+                                ...(name ? { name } : {}),
+                                ...(planType ? { planType } : {}),
+                            };
+                        }
+                    }
+                }
+                this.identityCache.set(authPath, { mtimeMs: st.mtimeMs, size: st.size, identity });
+                if (identity) { return identity; }
+            } catch {
+                // Ignore missing or unreadable auth profile claims
+            }
+        }
+        return null;
     }
 
     private loadModelCatalog(roots: readonly string[]): Map<string, CodexModelCatalogEntry> {
@@ -411,6 +464,8 @@ export class CodexScanner {
         } : null;
 
         const periodUsage = computeProviderPeriodUsage(conversations, nowMs, customPricing, quota?.fiveHour?.resetAtMs);
+        const accountIdentity = this.readCodexAccountIdentity(roots);
+        const resolvedPlan = freshestQuota?.planType || accountIdentity?.planType || undefined;
 
         return {
             provider: 'codex',
@@ -421,11 +476,12 @@ export class CodexScanner {
             conversations,
             workspaceBySessionId,
             lastActivityBySessionId,
-            quota,
+            quota: quota ? { ...quota, ...(resolvedPlan ? { planType: resolvedPlan } : {}) } : null,
             todayTotals,
             periodUsage,
             sessionCostUsd,
-            activeAccountLabel: freshestQuota?.planType ? `ChatGPT ${freshestQuota.planType}` : undefined,
+            ...(accountIdentity ? { accountIdentity } : {}),
+            activeAccountLabel: resolvedPlan ? `ChatGPT ${resolvedPlan}` : undefined,
             isRunning,
             lastCompletedAtMs: maxCompletedAtMs > 0 ? maxCompletedAtMs : null,
             runningSessionId,

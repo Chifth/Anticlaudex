@@ -64,6 +64,13 @@ describe('Settings and shared wording', () => {
         expect(empty).toContain('id="storageCheckBtn"');
         expect(empty).toContain('id="storageOptimizeBtn" data-action="optimizeStorage" disabled');
         expect(empty).toContain('data-state-within-budget="true"');
+        expect(empty).not.toContain('id="storageBloatHint"');
+        const bloated = storageCard(buildSettingsContent([], {
+            stateFileExists: true, stateFilePath: '[masked]', stateFileSizeBytes: 2_000_000,
+            stateFileOpenWarnBytes: 1024, calendarDayCount: 5,
+        }, undefined, options));
+        expect(bloated).toContain('data-state-within-budget="false"');
+        expect(bloated).toContain('id="storageBloatHint"');
     });
 
     it.each(['checking', 'applying', 'applied', 'throttled', 'error'] as const)(

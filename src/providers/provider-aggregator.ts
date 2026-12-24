@@ -530,18 +530,23 @@ export function buildExternalProviderAccountSnapshots(
         addWindow('7d', '7d', agg.quota?.weekly);
 
         allResetTimes.sort();
-        const planRaw = agg.quota?.planType?.trim() || '';
+        const planRaw = (agg.quota?.planType || agg.accountIdentity?.planType || '').trim();
         const planName = planRaw || meta.defaultPlan;
         const tierName = agg.activeAccountLabel || (planRaw ? `${meta.defaultPlan} ${planRaw}` : meta.defaultPlan);
         const lastSeenMs = agg.quota?.updatedAtMs ?? agg.lastScanAtMs ?? nowMs;
         const credits = typeof agg.quota?.creditsBalance === 'number' && Number.isFinite(agg.quota.creditsBalance)
             ? [{ creditType: `${meta.shortPrefix} Credits`, creditAmount: agg.quota.creditsBalance }]
             : undefined;
+        const identityEmail = (agg.accountIdentity?.email || '').trim();
+        const identityName = (agg.accountIdentity?.name || '').trim();
+        const resolvedName = identityName && identityName.toLowerCase() !== meta.name.toLowerCase()
+            ? `${meta.name} · ${identityName}`
+            : meta.name;
 
         out.push({
-            email: meta.sourceNote,
+            email: identityEmail || meta.sourceNote,
             accountHandle: `provider:${meta.provider}`,
-            name: meta.name,
+            name: resolvedName,
             planName,
             tierName,
             earliestResetTime: allResetTimes[0] || '',

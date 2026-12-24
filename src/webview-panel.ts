@@ -72,17 +72,19 @@ import {
     type WindowSelectionState,
 } from './conversation-selector';
 import type { LowQuotaWarningState, MonitorStaleState } from './webview-overview-tab';
+import type { AckableQuotaAlertStage, ActiveQuotaAlertBannerItem } from './core/quota-alert-coordinator';
 import {
     buildMonitorDocumentHtml,
     buildMonitorTabsPayload,
     type MonitorDocumentBuildParams,
 } from './webview-document';
-import type {
-    AgentActivityStateMap,
-    AntigravityPoolContexts,
-    ClaudeBridgeInstallStatus,
-    MultiProviderSnapshot,
-    ProviderCacheSizes,
+import {
+    redactExternalProvidersForPrivacy,
+    type AgentActivityStateMap,
+    type AntigravityPoolContexts,
+    type ClaudeBridgeInstallStatus,
+    type MultiProviderSnapshot,
+    type ProviderCacheSizes,
 } from './providers/types';
 import {
     inspectClaudeBridgeStatus,
@@ -91,20 +93,27 @@ import {
 } from './providers/claude-bridge-setup';
 import { execFile } from 'child_process';
 import {
+    LOW_QUOTA_HANDOFF_THRESHOLD_PCT,
     assignPlanRole,
     buildPlanHandoffPrompt,
+    cleanCompletedPlans,
+    collectProviderQuotaStandings,
     createPlanScaffold,
+    detectAvailableProviders,
     linkPlanSession,
-    nextFreePlanId,
     normalizeOrchestratorProvider,
     normalizePlanStatus,
+    recommendProviderByQuota,
     redactRoadmapPlansForPrivacy,
+    resolveEffectiveRoleDefaults,
     resolvePlanFilePath,
     resolvePlansConfig,
     resolvePlansDir,
     scanRoadmapPlans,
     togglePlanCheckbox,
     updatePlanStatus,
+    writePlanHandoffFile,
+    type OrchestratorProvider,
     type PlanHandoffMode,
     type PlanRole,
     type RoadmapSnapshot,
@@ -113,8 +122,13 @@ import {
     buildCliInvocation,
     detectAllCliTools,
     PlanCliProbeScheduler,
+    PlanCliWorkflowHost,
+    redactCliStatusesForPrivacy,
+    redactPlanRunStatesForPrivacy,
     resolveCliProfile,
     type CliDetectionResult,
+    type CliInstallMethodId,
+    type PlanRunState,
 } from './providers/plan-cli-runner';
 import { buildProfileContent } from './webview-profile-tab';
 import {
@@ -489,6 +503,7 @@ let lastCdpStatus: CdpStatus | null = null;
 let ideCdpProbeSeq = 0;
 let ideCdpProbeInFlight: Promise<void> | null = null;
 let lastLowQuotaWarning: LowQuotaWarningState | null | undefined;
+let lastQuotaAlerts: ActiveQuotaAlertBannerItem[] | null | undefined;
 let lastPublishedObservation: PublishedMonitorObservation | null = null;
 let lastWindowSelectionState: WindowSelectionState | null = null;
 let lastSwarmTopology: SwarmTopologySnapshot | null = null;
@@ -503,6 +518,57 @@ let lastRoadmapPlans: RoadmapSnapshot | null = null;
 let lastPlanCliStatuses: CliDetectionResult[] | null = null;
 const panelPlanCliProbeScheduler = new PlanCliProbeScheduler({
     probeAll: (overrides) => detectAllCliTools(overrides),
+});
+let panelPlanCliRunStates: Record<string, PlanRunState> = {};
+const panelPlanCliWorkflow = new PlanCliWorkflowHost({
+    getWorkspaceRoot: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '',
+    getPlansConfig: () => {
+        const bridge = getIdePanelHostBridge();
+        return resolvePlansConfig(bridge.getSharedAppSettings(), vscode.workspace.getConfiguration('anticlaudex'));
+    },
+    getOverridePaths: () => getIdePanelHostBridge().getSharedAppSettings().planCliPaths,
+    saveOverridePath: async (provider, nextPath) => {
+        const bridge = getIdePanelHostBridge();
+        await bridge.updateSharedAppSetting('planCliPaths', { [provider]: nextPath });
+        lastAppSettings = bridge.getSharedAppSettings();
+    },
+    enableCliRunner: async () => {
+        const bridge = getIdePanelHostBridge();
+        await bridge.updateSharedAppSetting('planCliRunnerEnabled', true);
+        lastAppSettings = bridge.getSharedAppSettings();
+    },
+    getClaudeHomeDir: () => getIdePanelHostBridge().getSharedAppSettings().claudeHomeDir || undefined,
+    getCodexHomeDir: () => getIdePanelHostBridge().getSharedAppSettings().codexHomeDir || undefined,
+    isPrivacyMasked: () => panelDisplayPolicy !== 'local',
+    onPlansUpdated: () => {
+        const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
+        if (!wsRoot) { return; }
+        const bridge = getIdePanelHostBridge();
+        const cfg = resolvePlansConfig(bridge.getSharedAppSettings(), vscode.workspace.getConfiguration('anticlaudex'));
+        lastRoadmapPlans = scanRoadmapPlans(wsRoot, { plansDir: cfg.plansDir, defaults: cfg.defaults });
+        postCurrentTabs();
+    },
+    onProvidersRefreshNeeded: () => {
+        getIdePanelHostBridge().refreshExternalProviders?.(true);
+    },
+    onCliStatusesUpdated: (statuses) => {
+        lastPlanCliStatuses = statuses;
+        postCurrentTabs();
+    },
+    onRunStateChanged: (state) => {
+        panelPlanCliRunStates = panelPlanCliWorkflow.getRunStatesRecord();
+        const outState = panelDisplayPolicy !== 'local'
+            ? redactPlanRunStatesForPrivacy({ [state.planId]: state })?.[state.planId] ?? state
+            : state;
+        safePostMessage({
+            command: 'planCliRunUpdate',
+            ok: state.phase !== 'failed',
+            planId: state.planId,
+            runState: outState,
+            messageEn: state.lastMessage || undefined,
+        });
+        postCurrentTabs();
+    },
 });
 let lastProviderCacheSizes: ProviderCacheSizes | null = null;
 let lastAntigravityPoolContexts: AntigravityPoolContexts | null = null;
@@ -2186,6 +2252,7 @@ function cachePayload(p: PanelPayload): void {
     if ('appSettings' in p) { lastAppSettings = p.appSettings; }
     if ('updateStatus' in p) { lastUpdateStatus = p.updateStatus ?? null; }
     if ('lowQuotaWarning' in p) { lastLowQuotaWarning = p.lowQuotaWarning; }
+    if ('quotaAlerts' in p) { lastQuotaAlerts = p.quotaAlerts; }
     if ('publishedObservation' in p) { lastPublishedObservation = p.publishedObservation ?? null; }
     if ('windowSelectionState' in p) { lastWindowSelectionState = p.windowSelectionState ?? null; }
     if ('swarmTopology' in p) { lastSwarmTopology = p.swarmTopology ?? null; }
@@ -2319,6 +2386,12 @@ export function showMonitorPanel(p: PanelPayload): void {
         parentId?: string | null;
         goal?: string;
         initRoadmap?: boolean;
+        template?: string;
+        reason?: string;
+        method?: string;
+        path?: string;
+        autoApprove?: boolean;
+        ignoreAuthWarning?: boolean;
         filePath?: string;
         relPath?: string;
         mtimeMs?: number;
@@ -2374,6 +2447,8 @@ export function showMonitorPanel(p: PanelPayload): void {
         pool?: string;
         window?: string;
         impliedCapUsd?: number;
+        alertKey?: string;
+        stage?: string;
     }) => {
         if (panelHostNonce !== ownerNonce || !msg || typeof msg !== 'object') { return; }
         if (msg.command === 'statusBarSurface' && panel?.visible) {
@@ -3032,7 +3107,18 @@ export function showMonitorPanel(p: PanelPayload): void {
             || msg.command === 'linkPlanSession'
             || msg.command === 'buildPlanHandoff'
             || msg.command === 'previewPlanCliCommand'
+            || msg.command === 'runPlanCli'
+            || msg.command === 'cancelPlanCliRun'
+            || msg.command === 'openCliSetupGuide'
+            || msg.command === 'recheckPlanCliTools'
+            || msg.command === 'installPlanCliTool'
+            || msg.command === 'setPlanCliPath'
+            || msg.command === 'browsePlanCliPath'
+            || msg.command === 'openCliInstallTerminal'
             || msg.command === 'openPlanFile'
+            || msg.command === 'openRoadmapFile'
+            || msg.command === 'openExecutionLog'
+            || msg.command === 'cleanCompletedPlans'
         ) {
             const bridge = getIdePanelHostBridge();
             const shared = bridge.getSharedAppSettings();
@@ -3057,6 +3143,81 @@ export function showMonitorPanel(p: PanelPayload): void {
                 relPath: msg.relPath,
                 filePath: msg.filePath,
             });
+            if (msg.command === 'openCliSetupGuide' || msg.command === 'recheckPlanCliTools') {
+                const targetProv = typeof msg.provider === 'string' && msg.provider.trim()
+                    ? normalizeOrchestratorProvider(msg.provider)
+                    : undefined;
+                const payload = await panelPlanCliWorkflow.handleOpenSetupGuide(targetProv);
+                safePostMessage(payload);
+                return;
+            }
+            if (msg.command === 'installPlanCliTool') {
+                const targetProv = normalizeOrchestratorProvider(msg.provider);
+                const m = String(msg.method || 'npm');
+                const method: CliInstallMethodId = (m === 'native' || m === 'winget' || m === 'brew') ? m : 'npm';
+                const payload = await panelPlanCliWorkflow.handleInstallCliTool(targetProv, method);
+                safePostMessage(payload);
+                return;
+            }
+            if (msg.command === 'setPlanCliPath') {
+                const targetProv = normalizeOrchestratorProvider(msg.provider);
+                const payload = await panelPlanCliWorkflow.handleSetOverridePath(targetProv, typeof msg.path === 'string' ? msg.path : '');
+                safePostMessage(payload);
+                return;
+            }
+            if (msg.command === 'browsePlanCliPath') {
+                const targetProv = normalizeOrchestratorProvider(msg.provider);
+                if (typeof vscode.window?.showOpenDialog === 'function') {
+                    const picked = await vscode.window.showOpenDialog({
+                        canSelectFiles: true,
+                        canSelectFolders: false,
+                        canSelectMany: false,
+                        openLabel: `Select ${targetProv} CLI binary`,
+                    });
+                    const chosen = picked?.[0]?.fsPath || '';
+                    if (chosen) {
+                        const payload = await panelPlanCliWorkflow.handleSetOverridePath(targetProv, chosen);
+                        safePostMessage(payload);
+                    }
+                }
+                return;
+            }
+            if (msg.command === 'openCliInstallTerminal') {
+                const targetProv = normalizeOrchestratorProvider(msg.provider);
+                const isLogin = msg.mode === 'login';
+                const guides = await panelPlanCliWorkflow.detectAllAndUpdate();
+                const guideMsg = panelPlanCliWorkflow.buildSetupGuideMessage(guides, { targetProvider: targetProv });
+                const guideList = (guideMsg.guides as Array<{ provider: string; loginCommand: string; installOptions: Array<{ command: string; availableOnHost: boolean }> }>);
+                const g = guideList.find(item => item.provider === targetProv);
+                const cmdText = isLogin
+                    ? (g?.loginCommand || '')
+                    : (g?.installOptions.find(o => o.availableOnHost)?.command || g?.installOptions[0]?.command || '');
+                if (cmdText && typeof vscode.window?.createTerminal === 'function') {
+                    const term = vscode.window.createTerminal({ name: 'Anticlaudex CLI Setup' });
+                    term.show(false);
+                    term.sendText(cmdText, true);
+                    safePostMessage({
+                        command: 'planActionResult',
+                        ok: true,
+                        messageEn: `Sent "${cmdText}" to VS Code terminal. Click Re-check when done.`,
+                    });
+                } else {
+                    safePostMessage({
+                        command: 'planActionResult',
+                        ok: false,
+                        error: 'Terminal launcher unavailable here — copy and run the command in your system terminal.',
+                    });
+                }
+                return;
+            }
+            if (msg.command === 'cancelPlanCliRun') {
+                const planId = typeof msg.planId === 'string' ? msg.planId : '';
+                const payload = panelPlanCliWorkflow.handleCancelRun(planId);
+                panelPlanCliRunStates = panelPlanCliWorkflow.getRunStatesRecord();
+                safePostMessage(payload);
+                postCurrentTabs();
+                return;
+            }
             if (msg.command === 'refreshPlans') {
                 rescan();
                 const probeFlight = panelPlanCliProbeScheduler.maybeProbe({
@@ -3076,14 +3237,25 @@ export function showMonitorPanel(p: PanelPayload): void {
             } else if (msg.command === 'createPlanScaffold') {
                 const existingCount = lastRoadmapPlans?.plans.length ?? 0;
                 const explicitId = typeof msg.planId === 'string' && msg.planId.trim() ? msg.planId.trim() : '';
-                const nextId = explicitId || nextFreePlanId(plansDir, 'task');
+                const initRoadmap = Boolean(msg.initRoadmap ?? existingCount === 0);
+                const template = msg.template === 'onboarding' ? 'onboarding' : (initRoadmap && !explicitId ? 'onboarding' : 'default');
+                const availSummary = detectAvailableProviders({
+                    externalProviders: lastExternalProviders,
+                    cliStatuses: lastPlanCliStatuses,
+                    enableClaudeCode: shared.enableClaudeCode !== false,
+                    enableCodex: shared.enableCodex !== false,
+                });
+                const effectiveDefaults = resolveEffectiveRoleDefaults(defaults, availSummary.available);
                 const out = createPlanScaffold(plansDir, {
-                    id: nextId,
+                    ...(explicitId ? { id: explicitId } : {}),
                     title: typeof msg.title === 'string' ? msg.title : undefined,
                     parentId: typeof msg.parentId === 'string' ? msg.parentId : null,
                     goal: typeof msg.goal === 'string' ? msg.goal : undefined,
-                    defaults,
-                    initRoadmap: Boolean(msg.initRoadmap ?? existingCount === 0),
+                    defaults: effectiveDefaults,
+                    initRoadmap,
+                    template,
+                    workspaceRoot: wsRoot,
+                    availableProviders: availSummary.available,
                 });
                 const okCreated = out.ok && out.created;
                 if (okCreated) { rescan(); }
@@ -3091,7 +3263,10 @@ export function showMonitorPanel(p: PanelPayload): void {
                     command: 'planActionResult',
                     ok: okCreated,
                     error: out.error || (!out.created ? 'Plan already exists.' : undefined),
-                    messageEn: 'Plan created in .agents/plans/.',
+                    messageEn: template === 'onboarding'
+                        ? 'Initialized .agents/plans/ with Project Onboarding & Checkup task.'
+                        : 'Plan created in .agents/plans/.',
+                    createdTemplate: template,
                 });
             } else if (msg.command === 'updatePlanStatus') {
                 const fp = resolveTargetFile();
@@ -3154,6 +3329,30 @@ export function showMonitorPanel(p: PanelPayload): void {
                 });
                 if (out.ok || out.stale) { rescan(); }
                 safePostMessage({ command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Checklist updated.' });
+            } else if (msg.command === 'cleanCompletedPlans') {
+                const cleaned = cleanCompletedPlans(plansDir, { workspaceRoot: wsRoot });
+                if (cleaned.ok) { rescan(); }
+                safePostMessage({
+                    command: 'planActionResult',
+                    ok: cleaned.ok,
+                    error: cleaned.error,
+                    messageEn: cleaned.removedCount > 0
+                        ? `Removed ${cleaned.removedCount} completed plan folder(s).`
+                        : 'No completed plans to clean.',
+                });
+            } else if (msg.command === 'openRoadmapFile' || msg.command === 'openExecutionLog') {
+                const targetName = msg.command === 'openRoadmapFile' ? 'roadmap.md' : 'execution-log.md';
+                const fp = path.join(plansDir, targetName);
+                if (!fs.existsSync(fp)) {
+                    safePostMessage({ command: 'planActionResult', ok: false, error: `${targetName} not created yet.` });
+                } else {
+                    try {
+                        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(fp));
+                        await vscode.window.showTextDocument(doc, { preview: false });
+                    } catch (err) {
+                        safePostMessage({ command: 'planActionResult', ok: false, error: err instanceof Error ? err.message : String(err) });
+                    }
+                }
             } else if (msg.command === 'openPlanFile') {
                 const fp = resolveTargetFile();
                 if (!fp) {
@@ -3166,31 +3365,76 @@ export function showMonitorPanel(p: PanelPayload): void {
                         safePostMessage({ command: 'planActionResult', ok: false, error: err instanceof Error ? err.message : String(err) });
                     }
                 }
-            } else if (msg.command === 'buildPlanHandoff' || msg.command === 'previewPlanCliCommand') {
+            } else if (msg.command === 'buildPlanHandoff' || msg.command === 'previewPlanCliCommand' || msg.command === 'runPlanCli') {
                 const snap = lastRoadmapPlans ?? scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults });
                 const planId = typeof msg.planId === 'string' ? msg.planId : '';
                 const plan = planId ? (snap.plans.find(p => p.id === planId) ?? null) : null;
                 const modeRaw = String(msg.mode || 'implement');
-                const mode: PlanHandoffMode = (modeRaw === 'plan' || modeRaw === 'review' || modeRaw === 'fix') ? modeRaw : 'implement';
-                const gitDiffStat = mode === 'review'
+                const mode: PlanHandoffMode = (modeRaw === 'plan' || modeRaw === 'review' || modeRaw === 'fix' || modeRaw === 'continue') ? modeRaw : 'implement';
+                const overrideProvider: OrchestratorProvider | undefined = typeof msg.provider === 'string' && msg.provider.trim()
+                    ? normalizeOrchestratorProvider(msg.provider)
+                    : (mode === 'plan' ? defaults.planner : undefined);
+                const availSummary = detectAvailableProviders({
+                    externalProviders: lastExternalProviders,
+                    cliStatuses: lastPlanCliStatuses,
+                    enableClaudeCode: shared.enableClaudeCode !== false,
+                    enableCodex: shared.enableCodex !== false,
+                });
+                const lowThresh = typeof shared.quotaNotificationThreshold === 'number' && shared.quotaNotificationThreshold > 0
+                    ? Math.max(10, Math.min(50, shared.quotaNotificationThreshold))
+                    : LOW_QUOTA_HANDOFF_THRESHOLD_PCT;
+                const standings = collectProviderQuotaStandings({
+                    externalProviders: lastExternalProviders,
+                    quotaSummary: lastQuotaSummary,
+                    cliStatuses: lastPlanCliStatuses,
+                    enableClaudeCode: shared.enableClaudeCode !== false,
+                    enableCodex: shared.enableCodex !== false,
+                    lowQuotaThresholdPct: lowThresh,
+                });
+                const bestFallback = recommendProviderByQuota('implementer', standings, overrideProvider)
+                    .find(r => r.available !== false)?.provider;
+                const gitDiffStat = (mode === 'review' || mode === 'continue')
                     ? await new Promise<string>((resolve) => {
                         execFile('git', ['diff', '--stat'], { cwd: wsRoot, timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => {
                             resolve(err ? '' : String(stdout ?? '').trim().slice(0, 4000));
                         });
                     })
                     : '';
+                const checkpointReason = mode === 'continue'
+                    ? (typeof msg.reason === 'string' && msg.reason.trim()
+                        ? msg.reason.trim()
+                        : 'Low quota checkpoint transfer to provider with highest remaining headroom')
+                    : undefined;
                 const handoff = buildPlanHandoffPrompt(plan, mode, {
                     workspaceRoot: wsRoot,
                     roadmapPath: snap.roadmapPath,
                     gitDiffStat,
+                    overrideProvider,
+                    availableProviders: availSummary.available,
+                    fallbackProvider: bestFallback,
+                    lowQuotaThresholdPct: lowThresh,
+                    checkpointReason,
                 });
+                if (msg.command === 'runPlanCli') {
+                    const runOutcome = await panelPlanCliWorkflow.handleRunPlan(plan, handoff, {
+                        autoApprove: Boolean(msg.autoApprove),
+                        ignoreAuthWarning: Boolean(msg.ignoreAuthWarning),
+                        reason: checkpointReason,
+                    });
+                    panelPlanCliRunStates = panelPlanCliWorkflow.getRunStatesRecord();
+                    safePostMessage(runOutcome.messagePayload);
+                    postCurrentTabs();
+                    return;
+                }
                 if (msg.command === 'previewPlanCliCommand') {
+                    const det = (lastPlanCliStatuses ?? []).find(s => s.provider === handoff.targetProvider);
                     const spec = buildCliInvocation(
                         plan,
                         mode,
                         handoff.prompt,
                         resolveCliProfile(handoff.targetProvider, shared.planCliPaths),
                         wsRoot,
+                        { resolvedBinaryPath: det?.resolvedPath },
                     );
                     safePostMessage({
                         command: 'planCliPreviewResult',
@@ -3202,11 +3446,29 @@ export function showMonitorPanel(p: PanelPayload): void {
                             : 'Phase 2 CLI runner is disabled by default — use 1-click handoff or enable in Settings.',
                     });
                 } else {
-                    await vscode.env.clipboard.writeText(handoff.prompt);
-                    if (plan && mode === 'implement' && plan.status === 'todo') {
-                        updatePlanStatus(plan.filePath, plansDir, 'in_progress', { workspaceRoot: wsRoot, defaults, expectedMtimeMs: plan.mtimeMs });
-                        rescan();
+                    let handoffRelPath: string | undefined;
+                    if (plan) {
+                        const nextStatus = mode === 'implement' && plan.status === 'todo'
+                            ? 'in_progress'
+                            : (mode === 'continue' && plan.status === 'todo' ? 'in_progress' : undefined);
+                        const saved = writePlanHandoffFile(plansDir, plan, handoff, {
+                            workspaceRoot: wsRoot,
+                            defaults,
+                            reason: checkpointReason,
+                            updateStatus: nextStatus,
+                        });
+                        if (saved.ok && saved.handoff) {
+                            handoffRelPath = saved.handoff.relPath;
+                            if (mode === 'continue') {
+                                assignPlanRole(plan.filePath, plansDir, plan.status === 'review' ? 'reviewer' : 'implementer', handoff.targetProvider, {
+                                    workspaceRoot: wsRoot,
+                                    defaults,
+                                });
+                            }
+                            rescan();
+                        }
                     }
+                    await vscode.env.clipboard.writeText(handoff.prompt);
                     safePostMessage({
                         command: 'planHandoffResult',
                         ok: true,
@@ -3214,6 +3476,7 @@ export function showMonitorPanel(p: PanelPayload): void {
                         planId: handoff.planId,
                         targetProvider: handoff.targetProvider,
                         prompt: handoff.prompt,
+                        handoffRelPath,
                         maxRoundsWarning: handoff.maxRoundsWarning,
                     });
                 }
@@ -3801,6 +4064,19 @@ export function showMonitorPanel(p: PanelPayload): void {
             if (panel) {
                 renderDocument();
             }
+        } else if (msg.command === 'acknowledgeQuotaAlert') {
+            const alertKey = typeof msg.alertKey === 'string' ? msg.alertKey.trim() : '';
+            const rawStage = typeof msg.stage === 'string' ? msg.stage.trim() : '';
+            const stage: AckableQuotaAlertStage | undefined = rawStage === 'crit10' || rawStage === 'warn30'
+                ? rawStage
+                : undefined;
+            const ok = alertKey ? Boolean(getIdePanelHostBridge().acknowledgeQuotaAlert?.(alertKey, stage)) : false;
+            if (ok) {
+                lastQuotaAlerts = getIdePanelHostBridge().getQuotaAlerts?.({ privacyMasked: panelPrivacyMasked })
+                    ?? (Array.isArray(lastQuotaAlerts) ? lastQuotaAlerts.filter(a => a.alertKey !== alertKey) : lastQuotaAlerts);
+            }
+            safePostMessage({ command: 'quotaAlertAcknowledged', ok, alertKey });
+            postCurrentTabs();
         } else if (msg.command === 'dismissAppOnboarding') {
             const nextDismissed = msg.dismissed === undefined && msg.value === undefined
                 ? true
@@ -4451,6 +4727,7 @@ function makeDocumentParams(
         active: lastTodayLedgerActive, settled: lastLedgerSettled, archive,
         ledgerHandle: panelPrivacyMasked ? opaqueArchiveIdentity : undefined,
     });
+    const resolvedQuotaAlerts = bridge.getQuotaAlerts?.({ privacyMasked: panelPrivacyMasked }) ?? lastQuotaAlerts;
     if (!panelPrivacyMasked) {
         return withDisplayMetadata<ExtendedDocumentParams>({
             surface: 'ide',
@@ -4497,6 +4774,7 @@ function makeDocumentParams(
             ...(rawCdpStatus ? { cdpStatus: rawCdpStatus } : {}),
             updateStatus: effectiveUpdateStatus,
             ...(lastLowQuotaWarning !== undefined ? { lowQuotaWarning: lastLowQuotaWarning } : {}),
+            ...(resolvedQuotaAlerts !== undefined ? { quotaAlerts: resolvedQuotaAlerts } : {}),
             ...observationFields,
             ...(lastSwarmTopology ? { swarmTopology: lastSwarmTopology } : {}),
             paused,
@@ -4513,7 +4791,9 @@ function makeDocumentParams(
             agentActivityState: lastAgentActivityState,
             roadmapPlans: lastRoadmapPlans,
             planCliStatuses: lastPlanCliStatuses,
+            planRunStates: panelPlanCliRunStates,
             planCliRunnerEnabled: Boolean(effectiveAppSettings.planCliRunnerEnabled),
+            planGuideDismissed: Boolean(effectiveAppSettings.planGuideDismissed),
             providerFilter: effectiveAppSettings.dashboardProviderFilter,
             claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, false),
             contextBreakdown: lastContextBreakdown,
@@ -4726,6 +5006,7 @@ function makeDocumentParams(
         ...(redactedCdpStatus ? { cdpStatus: redactedCdpStatus } : {}),
         updateStatus: effectiveUpdateStatus,
         ...(lastLowQuotaWarning !== undefined ? { lowQuotaWarning: lastLowQuotaWarning } : {}),
+        ...(resolvedQuotaAlerts !== undefined ? { quotaAlerts: resolvedQuotaAlerts } : {}),
         ...observationFields,
         ...(redactedSwarmTopology ? { swarmTopology: redactedSwarmTopology } : {}),
         paused,
@@ -4734,14 +5015,22 @@ function makeDocumentParams(
         quotaCapSummary: resolvedIdeQuotaCapSummary,
         agyUsageCliStatus: resolvedIdeQuotaCapSummary?.agyUsageCliStatus ?? resolvedIdeCliStatus,
         showQuotaValue: effectiveShowQuotaValue,
-        externalProviders: lastExternalProviders,
+        externalProviders: redactExternalProvidersForPrivacy(lastExternalProviders, true) ?? null,
         ...(lastExternalProvidersLoading ? { externalProvidersLoading: true } : {}),
         providerCacheSizes: lastProviderCacheSizes,
         antigravityPoolContexts: lastAntigravityPoolContexts,
         agentActivityState: lastAgentActivityState,
-        roadmapPlans: redactRoadmapPlansForPrivacy(lastRoadmapPlans),
-        planCliStatuses: lastPlanCliStatuses,
+        roadmapPlans: panelDisplayPolicy !== 'local'
+            ? redactRoadmapPlansForPrivacy(lastRoadmapPlans)
+            : lastRoadmapPlans,
+        planCliStatuses: panelDisplayPolicy !== 'local'
+            ? redactCliStatusesForPrivacy(lastPlanCliStatuses)
+            : lastPlanCliStatuses,
+        planRunStates: panelDisplayPolicy !== 'local'
+            ? redactPlanRunStatesForPrivacy(panelPlanCliRunStates)
+            : panelPlanCliRunStates,
         planCliRunnerEnabled: Boolean(effectiveAppSettings.planCliRunnerEnabled),
+        planGuideDismissed: Boolean(effectiveAppSettings.planGuideDismissed),
         providerFilter: effectiveAppSettings.dashboardProviderFilter,
         claudeBridgeStatus: readSafeClaudeBridgeStatus(effectiveAppSettings.claudeHomeDir, panelPrivacyMasked),
         contextBreakdown: redactContextBreakdownForPrivacy(lastContextBreakdown, privacyCtx),

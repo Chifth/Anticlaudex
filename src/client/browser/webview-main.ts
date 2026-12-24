@@ -757,6 +757,22 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     }, true);
     // Bubble after the session controller has committed the input. Only the latest
     // accepted session patch may replace the composing field.
+    // ── Plan tour state (declared early to avoid TDZ when controllers mount) ──
+    interface PlanTourStepDef {
+        selector: string;
+        title: string;
+        body: string;
+        tip?: string;
+    }
+    let planTourActive = false;
+    let planTourAutoAttempted = false;
+    let planTourDismissedLocal = false;
+    let planTourStepIndex = 0;
+    let planTourSteps: PlanTourStepDef[] = [];
+    let planTourRingEl: HTMLElement | null = null;
+    let planTourPopoverEl: HTMLElement | null = null;
+    let planTourHighlightedEl: HTMLElement | null = null;
+
     addTrackedListener(document, 'compositionend', flushPendingSessions);
     function flushPendingSessions(): void {
         if (pendingSessions === undefined) { return; }
@@ -770,6 +786,8 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         lastTabHtmls.sessions = html;
         sessionsCtrl?.refresh();
         applyPrivacyMask();
+        if (planTourActive) { positionPlanTourStep(); }
+        else { maybeAutoStartPlanGuide(); }
         const next = pane.querySelector<HTMLInputElement>('#historySearchInput');
         if (focused && next) {
             next.focus({ preventScroll: true });
@@ -1124,6 +1142,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                     });
                 }
                 sessionsCtrl?.refresh();
+                if (norm === 'sessions' || norm === 'chats' || norm === 'chat-history') {
+                    maybeAutoStartPlanGuide();
+                }
             }
         } catch { /* ignore in minimal mock VMs */ }
     }
@@ -3319,18 +3340,24 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         }
         if (msg.command === 'planHandoffResult' || msg.command === 'planCliPreviewResult') {
             const text = String(msg.prompt || msg.displayCommand || '');
+            const modeLabel = String(msg.mode || '');
             const titleText = msg.command === 'planCliPreviewResult'
                 ? 'Phase 2 CLI Command Preview'
-                : `Handoff Prompt (${String(msg.mode || '')})`;
+                : (modeLabel === 'continue'
+                    ? 'Checkpoint & Transfer Prompt'
+                    : `Handoff Prompt (${modeLabel})`);
+            const savedRel = typeof msg.handoffRelPath === 'string' && msg.handoffRelPath ? msg.handoffRelPath : '';
             if (msg.command === 'planHandoffResult' && text && navigator.clipboard?.writeText) {
                 void navigator.clipboard.writeText(text).catch(() => {});
             }
             const fb = msg.ok
                 ? (msg.command === 'planHandoffResult'
-                    ? 'Handoff prompt copied to clipboard.'
+                    ? (savedRel
+                        ? `Prompt copied & saved to ${savedRel}`
+                        : 'Handoff prompt copied to clipboard.')
                     : 'CLI command preview ready.')
                 : String(msg.error || a11yStrings.settingsSaveFailed || 'Error');
-            flashFeedback('plansFeedback', fb, 5000);
+            flashFeedback('plansFeedback', fb, 5500);
             announcePolite(fb);
             if (msg.ok && text && document.body) {
                 document.querySelectorAll('body > dialog.plans-dialog').forEach(d => d.remove());
@@ -3343,7 +3370,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 const metaNote = document.createElement('small');
                 metaNote.textContent = msg.maxRoundsWarning
                     ? 'Warning: max review rounds reached — consider escalating to planner.'
-                    : (typeof msg.note === 'string' ? msg.note : '');
+                    : (savedRel
+                        ? `Saved transfer file: ${savedRel}`
+                        : (typeof msg.note === 'string' ? msg.note : ''));
                 const actions = document.createElement('div');
                 actions.className = 'plans-dialog-actions';
                 const copyBtn = document.createElement('button');
@@ -3367,12 +3396,34 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                 if (typeof dlg.showModal === 'function') { dlg.showModal(); } else { dlg.setAttribute('open', ''); }
             }
         }
+        if (msg.command === 'planCliSetupGuide' || msg.command === 'planCliInstallResult') {
+            renderOrUpdateCliSetupDialog(msg);
+            if (typeof msg.messageEn === 'string' && msg.messageEn) {
+                flashFeedback('plansFeedback', msg.messageEn, 4500);
+                announcePolite(msg.messageEn);
+            } else if (typeof msg.error === 'string' && msg.error) {
+                flashFeedback('plansFeedback', msg.error, 4500);
+                announcePolite(msg.error);
+            }
+        }
+        if (msg.command === 'planCliRunUpdate') {
+            const fb = msg.ok
+                ? String(msg.messageEn || 'CLI worker updated.')
+                : String(msg.error || msg.messageEn || a11yStrings.settingsSaveFailed || 'Error');
+            flashFeedback('plansFeedback', fb, 5000);
+            announcePolite(fb);
+        }
         if (msg.command === 'planActionResult') {
             const fb = msg.ok
                 ? String(msg.messageEn || strings.savedText)
                 : String(msg.error || a11yStrings.settingsSaveFailed || 'Error');
             flashFeedback('plansFeedback', fb, 4000);
             announcePolite(fb);
+            if (msg.ok && msg.createdTemplate === 'onboarding' && planTourActive) {
+                scheduleTimeout(() => {
+                    if (planTourActive) { advancePlanTourAfterInit(); }
+                }, 260);
+            }
         }
         if (msg.command === 'claudeBridgeResult') {
             const setupBtn = byId('setupClaudeBridgeBtn') as HTMLButtonElement | null;
@@ -4625,6 +4676,30 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             switchTab('settings', false, false, 'settings-cdp-card');
             return;
         }
+        const ackAlertBtn = target.closest('[data-action="acknowledgeQuotaAlert"], [data-action="openAccountPopoverFromAlert"]');
+        if (ackAlertBtn) {
+            const act = ackAlertBtn.getAttribute('data-action');
+            const alertKey = (ackAlertBtn.getAttribute('data-alert-key') || '').trim();
+            const rawStage = (ackAlertBtn.getAttribute('data-alert-stage') || '').trim();
+            const stage = rawStage === 'crit10' || rawStage === 'warn30' ? rawStage : undefined;
+            if (act === 'openAccountPopoverFromAlert' && !acctPopoverOpen) {
+                toggleAccountPopover();
+            }
+            const cardEl = ackAlertBtn.closest('[data-quota-alert-item]');
+            const stackEl = cardEl?.parentElement;
+            if (cardEl) { cardEl.remove(); }
+            if (stackEl && stackEl.id === 'quotaAlertsBanner' && stackEl.children.length === 0) {
+                stackEl.remove();
+            }
+            if (alertKey) {
+                sendBridgeOrPost(
+                    { command: 'acknowledgeQuotaAlert', alertKey, ...(stage ? { stage } : {}) },
+                    () => {},
+                    () => {},
+                );
+            }
+            return;
+        }
         const onbToggle = target.closest('[data-action="dismissAppOnboarding"], [data-action="resetAppOnboarding"]');
         if (onbToggle) {
             const dis = onbToggle.getAttribute('data-action') === 'dismissAppOnboarding';
@@ -4788,6 +4863,11 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             return;
         }
 
+        // Close any open role-card dropdown when clicking outside it
+        document.querySelectorAll<HTMLDetailsElement>('.plans-role-card-details[open]').forEach((det) => {
+            if (!det.contains(target)) { det.open = false; }
+        });
+
         // ── Cross-AI Plans & Orchestrator Actions ──
         const planFilterBtn = target.closest<HTMLButtonElement>('[data-plan-filter]');
         if (planFilterBtn) {
@@ -4801,23 +4881,110 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                     const st = card.getAttribute('data-plan-status') || '';
                     card.hidden = filterVal !== 'all' && st !== filterVal;
                 });
+                const activeGroup = section.querySelector<HTMLElement>('[data-plans-group="active"]');
+                const doneGroup = section.querySelector<HTMLDetailsElement>('[data-plans-group="done"]');
+                if (activeGroup) {
+                    activeGroup.hidden = filterVal === 'done';
+                }
+                if (doneGroup) {
+                    doneGroup.hidden = filterVal !== 'all' && filterVal !== 'done';
+                    if (filterVal === 'done') { doneGroup.open = true; }
+                }
+            }
+            return;
+        }
+        if (target.closest('[data-action="promptCleanCompletedPlans"]')) {
+            const box = byId('plansCleanConfirm');
+            if (box) { box.hidden = false; }
+            return;
+        }
+        if (target.closest('[data-action="cancelCleanCompletedPlans"]')) {
+            const box = byId('plansCleanConfirm');
+            if (box) { box.hidden = true; }
+            return;
+        }
+        if (target.closest('[data-action="confirmCleanCompletedPlans"]')) {
+            const box = byId('plansCleanConfirm');
+            if (box) { box.hidden = true; }
+            sendBridgeOrPost({ command: 'cleanCompletedPlans' }, () => {}, () => {
+                flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000);
+            });
+            return;
+        }
+        if (target.closest('[data-action="startPlanGuide"]')) {
+            startPlanGuide(true);
+            return;
+        }
+        const switchRoleBtn = target.closest<HTMLButtonElement>('[data-action="switchPlanDefaultProvider"]');
+        if (switchRoleBtn) {
+            const role = switchRoleBtn.getAttribute('data-plan-role') || '';
+            const provider = switchRoleBtn.getAttribute('data-plan-provider') || '';
+            const settingKey = role === 'planner'
+                ? 'planDefaultPlanner'
+                : (role === 'implementer' ? 'planDefaultImplementer' : (role === 'reviewer' ? 'planDefaultReviewer' : ''));
+            if (settingKey && provider) {
+                document.querySelectorAll<HTMLDetailsElement>('.plans-role-card-details[open]').forEach((det) => {
+                    det.open = false;
+                });
+                sendBridgeOrPost(
+                    { command: 'setAppSetting', key: settingKey, value: provider },
+                    () => {
+                        flashFeedback('plansFeedback', `Switched default ${role} to ${provider}.`, 3500);
+                        announcePolite(`Switched default ${role} to ${provider}.`);
+                    },
+                    () => { flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000); },
+                );
             }
             return;
         }
         const planActionBtn = target.closest<HTMLButtonElement>(
-            '[data-action="buildPlanHandoff"], [data-action="previewPlanCliCommand"], [data-action="createPlanScaffold"], [data-action="refreshPlans"], [data-action="openPlanFile"]',
+            '[data-action="buildPlanHandoff"], [data-action="previewPlanCliCommand"], [data-action="runPlanCli"], [data-action="cancelPlanCliRun"], [data-action="openCliSetupGuide"], [data-action="recheckPlanCliTools"], [data-action="createPlanScaffold"], [data-action="refreshPlans"], [data-action="openPlanFile"], [data-action="openRoadmapFile"], [data-action="openExecutionLog"]',
         );
         if (planActionBtn) {
+            if (planActionBtn.disabled || planActionBtn.getAttribute('aria-disabled') === 'true') {
+                return;
+            }
             const cmd = planActionBtn.getAttribute('data-action') || '';
             const payload: Record<string, unknown> = { command: cmd };
             const planId = planActionBtn.getAttribute('data-plan-id');
             const planMode = planActionBtn.getAttribute('data-plan-mode');
             const planRel = planActionBtn.getAttribute('data-plan-rel');
+            const planProvider = planActionBtn.getAttribute('data-plan-provider');
+            const planTemplate = planActionBtn.getAttribute('data-template');
+            const isInitAction = cmd === 'createPlanScaffold' && planActionBtn.getAttribute('data-init-roadmap') === 'true';
+            if (isInitAction) {
+                const sec = getPlanSection();
+                if (sec?.getAttribute('data-plans-dir-exists') === 'true') {
+                    planActionBtn.disabled = true;
+                    planActionBtn.setAttribute('aria-disabled', 'true');
+                    flashFeedback('plansFeedback', '.agents/plans/ already exists — use + Plan to add a task.', 3500);
+                    return;
+                }
+                planActionBtn.disabled = true;
+                planActionBtn.setAttribute('aria-disabled', 'true');
+                planActionBtn.textContent = 'Initializing…';
+            }
             if (planId) { payload.planId = planId; }
             if (planMode) { payload.mode = planMode; }
             if (planRel) { payload.relPath = planRel; }
-            if (planActionBtn.getAttribute('data-init-roadmap') === 'true') { payload.initRoadmap = true; }
+            if (planProvider) { payload.provider = planProvider; }
+            if (planTemplate) { payload.template = planTemplate; }
+            if (isInitAction) { payload.initRoadmap = true; }
+            if (cmd === 'runPlanCli' && cliSetupAutoApprove) {
+                payload.autoApprove = true;
+            }
+            if (cmd === 'runPlanCli') {
+                flashFeedback('plansFeedback', 'Checking worker CLI & launching…', 3500);
+            }
             sendBridgeOrPost(payload, () => {}, () => {
+                if (isInitAction) {
+                    const sec = getPlanSection();
+                    if (sec?.getAttribute('data-plans-dir-exists') !== 'true') {
+                        planActionBtn.disabled = false;
+                        planActionBtn.removeAttribute('aria-disabled');
+                        planActionBtn.textContent = 'Init .agents/plans/';
+                    }
+                }
                 flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000);
             });
             return;
@@ -6042,7 +6209,18 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         const el = ev.target as HTMLElement | null;
         if (!el) { return; }
         const action = el.getAttribute('data-action');
-        if (action === 'updatePlanStatus' && el instanceof HTMLSelectElement) {
+        if (action === 'setPlanDefaultRole' && el instanceof HTMLSelectElement) {
+            const settingKey = el.getAttribute('data-setting-key') || '';
+            if (settingKey) {
+                sendBridgeOrPost(
+                    { command: 'setAppSetting', key: settingKey, value: el.value },
+                    () => {
+                        flashFeedback('plansFeedback', `Default ${el.getAttribute('data-plan-role') || 'role'} saved.`, 2800);
+                    },
+                    () => { flashFeedback('plansFeedback', a11yStrings.settingsSaveFailed || 'Error', 3000); },
+                );
+            }
+        } else if (action === 'updatePlanStatus' && el instanceof HTMLSelectElement) {
             const rawMtime = Number(el.getAttribute('data-plan-mtime'));
             const payload: Record<string, unknown> = {
                 command: 'updatePlanStatus',
@@ -6077,6 +6255,696 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     };
     document.addEventListener('change', onPlanControlChange);
     cleanups.push(() => document.removeEventListener('change', onPlanControlChange));
+
+    // ── CLI Setup & Connection Guide Dialog (Phase 2 Worker Dispatch) ───────
+    interface CliSetupOptionLike {
+        id: string;
+        label: string;
+        command: string;
+        automated: boolean;
+        availableOnHost: boolean;
+        recommended?: boolean;
+    }
+    interface CliGuideLike {
+        provider: 'claude-code' | 'codex' | 'antigravity';
+        displayName: string;
+        binaryName: string;
+        status: {
+            provider: string;
+            available: boolean;
+            resolvedPath: string | null;
+            version: string | null;
+            source: string;
+            statusNote?: string;
+            extensionDetected?: boolean;
+            authReady?: boolean;
+            authNote?: string;
+        };
+        installOptions: CliSetupOptionLike[];
+        loginCommand: string;
+        quotaNote: string;
+        docsUrl: string;
+    }
+    let cliSetupDialogEl: HTMLDialogElement | null = null;
+    let cliSetupGuides: CliGuideLike[] = [];
+    let cliSetupSelectedProvider: 'claude-code' | 'codex' | 'antigravity' = 'claude-code';
+    let cliSetupNeedsSetup = false;
+    let cliSetupReason: string | null = null;
+    let cliSetupPendingRun: { planId?: string; mode?: string; provider?: string; prompt?: string } | null = null;
+    let cliSetupOverridePaths: Record<string, string> = {};
+    let cliSetupInstallLog = '';
+    let cliSetupBusy = false;
+    let cliSetupAutoApprove = false;
+
+    function closeCliSetupDialog(): void {
+        if (cliSetupDialogEl) {
+            try { cliSetupDialogEl.close(); } catch { /* ignore */ }
+            cliSetupDialogEl.remove();
+            cliSetupDialogEl = null;
+        }
+        cliSetupBusy = false;
+    }
+
+    function paintCliSetupDialogContents(): void {
+        const dlg = cliSetupDialogEl;
+        if (!dlg) { return; }
+        dlg.replaceChildren();
+        const isIdeHost = bridge?.surface === 'vscode';
+
+        const head = document.createElement('div');
+        head.className = 'plans-setup-head';
+        const titleWrap = document.createElement('div');
+        const h4 = document.createElement('h4');
+        h4.textContent = cliSetupNeedsSetup ? 'Connect Worker CLI to Run Task' : 'Worker CLI Setup & Status';
+        const sub = document.createElement('p');
+        sub.className = 'plans-setup-sub';
+        sub.textContent = 'Run tasks directly in Claude Code, Codex, or Antigravity CLI using your subscription quota. Token & cost telemetry sync automatically into Sessions & Calendar.';
+        titleWrap.append(h4, sub);
+        const xBtn = document.createElement('button');
+        xBtn.type = 'button';
+        xBtn.className = 'plans-tour-close';
+        xBtn.setAttribute('aria-label', 'Close');
+        xBtn.textContent = '×';
+        xBtn.addEventListener('click', closeCliSetupDialog);
+        head.append(titleWrap, xBtn);
+        dlg.appendChild(head);
+
+        const tabs = document.createElement('div');
+        tabs.className = 'plans-setup-tabs';
+        for (const guide of cliSetupGuides) {
+            const tabBtn = document.createElement('button');
+            tabBtn.type = 'button';
+            tabBtn.className = `plans-setup-tab${guide.provider === cliSetupSelectedProvider ? ' is-active' : ''}`;
+            const dot = document.createElement('span');
+            const st = guide.status;
+            const dotCls = st.available && st.authReady !== false
+                ? 'is-ready'
+                : ((st.extensionDetected || (st.available && st.authReady === false)) ? 'is-warn' : '');
+            dot.className = `plans-setup-dot${dotCls ? ` ${dotCls}` : ''}`;
+            const lbl = document.createElement('span');
+            lbl.textContent = guide.displayName;
+            tabBtn.append(dot, lbl);
+            tabBtn.addEventListener('click', () => {
+                cliSetupSelectedProvider = guide.provider;
+                paintCliSetupDialogContents();
+            });
+            tabs.appendChild(tabBtn);
+        }
+        dlg.appendChild(tabs);
+
+        const guide = cliSetupGuides.find(g => g.provider === cliSetupSelectedProvider) ?? cliSetupGuides[0];
+        if (!guide) { return; }
+        const st = guide.status;
+        const box = document.createElement('div');
+        box.className = 'plans-setup-box';
+
+        const statusLine = document.createElement('div');
+        statusLine.className = 'plans-setup-status-line';
+        const statusStrong = document.createElement('strong');
+        if (st.available && st.authReady !== false) {
+            statusStrong.textContent = `Ready${st.version ? ` (${st.version})` : ''} — ${st.source === 'extension' ? 'found in IDE extension' : st.source}`;
+        } else if (st.available && st.authReady === false) {
+            statusStrong.textContent = `Installed${st.version ? ` (${st.version})` : ''} — sign-in required`;
+        } else if (st.extensionDetected) {
+            statusStrong.textContent = 'Extension plugin detected — standalone CLI binary not found';
+        } else {
+            statusStrong.textContent = st.statusNote || `${guide.binaryName} CLI is not installed yet`;
+        }
+        const pathSmall = document.createElement('small');
+        pathSmall.textContent = st.resolvedPath || '';
+        statusLine.append(statusStrong, pathSmall);
+        box.appendChild(statusLine);
+
+        if (cliSetupNeedsSetup && cliSetupPendingRun?.provider === guide.provider) {
+            const explain = document.createElement('div');
+            explain.className = 'plans-setup-note';
+            explain.textContent = cliSetupReason === 'auth_required'
+                ? `Sign in with ${guide.loginCommand} below (or enter an API key in your environment), then click Run.`
+                : (st.extensionDetected
+                    ? `You have the ${guide.displayName} extension installed, which runs inside the editor UI, but dispatching tasks from Plans needs the CLI binary. Install it in 1 click below or set its path.`
+                    : `Install ${guide.displayName} CLI below in 1 click (or copy the command) so Anticlaudex can dispatch tasks and link the chat session automatically.`);
+            box.appendChild(explain);
+        }
+
+        // Step 1: Install options
+        const step1 = document.createElement('div');
+        step1.className = 'plans-setup-step';
+        const step1Title = document.createElement('strong');
+        step1Title.textContent = st.available ? '1. CLI Binary (Installed)' : '1. Install CLI';
+        step1.appendChild(step1Title);
+        for (const opt of guide.installOptions) {
+            const row = document.createElement('div');
+            row.className = 'plans-setup-cmd-row';
+            const code = document.createElement('code');
+            code.className = 'plans-setup-cmd';
+            code.textContent = opt.command;
+            const copyCmdBtn = document.createElement('button');
+            copyCmdBtn.type = 'button';
+            copyCmdBtn.className = 'action-btn';
+            copyCmdBtn.textContent = 'Copy';
+            copyCmdBtn.addEventListener('click', () => {
+                if (navigator.clipboard?.writeText) { void navigator.clipboard.writeText(opt.command).catch(() => {}); }
+                flashFeedback('plansFeedback', 'Install command copied.', 2500);
+            });
+            row.append(code, copyCmdBtn);
+            if (opt.automated && opt.availableOnHost) {
+                const autoBtn = document.createElement('button');
+                autoBtn.type = 'button';
+                autoBtn.className = `action-btn${opt.recommended ? ' plans-btn-primary' : ''}`;
+                autoBtn.disabled = cliSetupBusy;
+                autoBtn.textContent = cliSetupBusy ? 'Installing…' : `⚡ Auto-Install (${opt.id})`;
+                autoBtn.addEventListener('click', () => {
+                    cliSetupBusy = true;
+                    cliSetupInstallLog = `Running: ${opt.command}\nPlease wait…`;
+                    paintCliSetupDialogContents();
+                    sendBridgeOrPost(
+                        { command: 'installPlanCliTool', provider: guide.provider, method: opt.id },
+                        () => {},
+                        () => {
+                            cliSetupBusy = false;
+                            cliSetupInstallLog = 'Install request failed.';
+                            paintCliSetupDialogContents();
+                        },
+                    );
+                });
+                row.appendChild(autoBtn);
+            }
+            step1.appendChild(row);
+        }
+        if (isIdeHost) {
+            const termRow = document.createElement('div');
+            termRow.className = 'plans-setup-cmd-row';
+            const termBtn = document.createElement('button');
+            termBtn.type = 'button';
+            termBtn.className = 'action-btn';
+            termBtn.disabled = cliSetupBusy;
+            termBtn.textContent = '>_ Run Install in IDE Terminal';
+            termBtn.addEventListener('click', () => {
+                sendBridgeOrPost({ command: 'openCliInstallTerminal', provider: guide.provider, mode: 'install' }, () => {}, () => {});
+            });
+            termRow.appendChild(termBtn);
+            step1.appendChild(termRow);
+        }
+        box.appendChild(step1);
+
+        // Step 2: Login / Auth
+        const step2 = document.createElement('div');
+        step2.className = 'plans-setup-step';
+        const step2Title = document.createElement('strong');
+        step2Title.textContent = st.authReady === false ? '2. Sign In (Required)' : '2. Sign In (Subscription Quota)';
+        const loginRow = document.createElement('div');
+        loginRow.className = 'plans-setup-cmd-row';
+        const loginCode = document.createElement('code');
+        loginCode.className = 'plans-setup-cmd';
+        loginCode.textContent = guide.loginCommand;
+        const copyLoginBtn = document.createElement('button');
+        copyLoginBtn.type = 'button';
+        copyLoginBtn.className = 'action-btn';
+        copyLoginBtn.textContent = 'Copy';
+        copyLoginBtn.addEventListener('click', () => {
+            if (navigator.clipboard?.writeText) { void navigator.clipboard.writeText(guide.loginCommand).catch(() => {}); }
+            flashFeedback('plansFeedback', 'Login command copied.', 2500);
+        });
+        loginRow.append(loginCode, copyLoginBtn);
+        if (isIdeHost) {
+            const loginTermBtn = document.createElement('button');
+            loginTermBtn.type = 'button';
+            loginTermBtn.className = 'action-btn';
+            loginTermBtn.textContent = '>_ Login in Terminal';
+            loginTermBtn.addEventListener('click', () => {
+                sendBridgeOrPost({ command: 'openCliInstallTerminal', provider: guide.provider, mode: 'login' }, () => {}, () => {});
+            });
+            loginRow.appendChild(loginTermBtn);
+        }
+        const quotaNoteEl = document.createElement('div');
+        quotaNoteEl.className = 'plans-setup-note';
+        quotaNoteEl.textContent = `${st.authNote ? `${st.authNote}. ` : ''}${guide.quotaNote}`;
+        step2.append(step2Title, loginRow, quotaNoteEl);
+        box.appendChild(step2);
+
+        // Step 3: Custom path
+        const step3 = document.createElement('div');
+        step3.className = 'plans-setup-step';
+        const step3Title = document.createElement('strong');
+        step3Title.textContent = '3. Custom CLI Binary Path (Optional)';
+        const pathRow = document.createElement('div');
+        pathRow.className = 'plans-setup-path-row';
+        const pathInput = document.createElement('input');
+        pathInput.type = 'text';
+        pathInput.className = 'plans-setup-path-input';
+        pathInput.placeholder = `Full path to ${guide.binaryName} executable`;
+        pathInput.value = cliSetupOverridePaths[guide.provider] || '';
+        const savePathBtn = document.createElement('button');
+        savePathBtn.type = 'button';
+        savePathBtn.className = 'action-btn';
+        savePathBtn.disabled = cliSetupBusy;
+        savePathBtn.textContent = 'Save & Test';
+        savePathBtn.addEventListener('click', () => {
+            cliSetupBusy = true;
+            paintCliSetupDialogContents();
+            sendBridgeOrPost(
+                { command: 'setPlanCliPath', provider: guide.provider, path: pathInput.value },
+                () => {},
+                () => { cliSetupBusy = false; paintCliSetupDialogContents(); },
+            );
+        });
+        const clearPathBtn = document.createElement('button');
+        clearPathBtn.type = 'button';
+        clearPathBtn.className = 'action-btn';
+        clearPathBtn.disabled = cliSetupBusy;
+        clearPathBtn.textContent = 'Clear';
+        clearPathBtn.addEventListener('click', () => {
+            pathInput.value = '';
+            cliSetupBusy = true;
+            paintCliSetupDialogContents();
+            sendBridgeOrPost(
+                { command: 'setPlanCliPath', provider: guide.provider, path: '' },
+                () => {},
+                () => { cliSetupBusy = false; paintCliSetupDialogContents(); },
+            );
+        });
+        pathRow.append(pathInput, savePathBtn, clearPathBtn);
+        if (isIdeHost) {
+            const browseBtn = document.createElement('button');
+            browseBtn.type = 'button';
+            browseBtn.className = 'action-btn';
+            browseBtn.textContent = 'Browse…';
+            browseBtn.addEventListener('click', () => {
+                sendBridgeOrPost({ command: 'browsePlanCliPath', provider: guide.provider }, () => {}, () => {});
+            });
+            pathRow.appendChild(browseBtn);
+        }
+        step3.append(step3Title, pathRow);
+        box.appendChild(step3);
+
+        if (cliSetupInstallLog) {
+            const logPre = document.createElement('pre');
+            logPre.className = 'plans-setup-log';
+            logPre.textContent = cliSetupInstallLog;
+            box.appendChild(logPre);
+        }
+        dlg.appendChild(box);
+
+        const autoApproveLabel = document.createElement('label');
+        autoApproveLabel.className = 'plans-setup-check';
+        const autoApproveCb = document.createElement('input');
+        autoApproveCb.type = 'checkbox';
+        autoApproveCb.checked = cliSetupAutoApprove;
+        autoApproveCb.addEventListener('change', () => { cliSetupAutoApprove = autoApproveCb.checked; });
+        const autoApproveSpan = document.createElement('span');
+        autoApproveSpan.textContent = 'Auto-approve file edits when running Implement/Fix (--full-auto / acceptEdits)';
+        autoApproveLabel.append(autoApproveCb, autoApproveSpan);
+        dlg.appendChild(autoApproveLabel);
+
+        const actions = document.createElement('div');
+        actions.className = 'plans-dialog-actions';
+        const recheckBtn = document.createElement('button');
+        recheckBtn.type = 'button';
+        recheckBtn.className = 'action-btn';
+        recheckBtn.disabled = cliSetupBusy;
+        recheckBtn.textContent = '↻ Re-check';
+        recheckBtn.addEventListener('click', () => {
+            cliSetupBusy = true;
+            paintCliSetupDialogContents();
+            sendBridgeOrPost(
+                { command: 'recheckPlanCliTools', provider: guide.provider },
+                () => {},
+                () => { cliSetupBusy = false; paintCliSetupDialogContents(); },
+            );
+        });
+        actions.appendChild(recheckBtn);
+
+        if (cliSetupPendingRun?.prompt) {
+            const promptFallback = cliSetupPendingRun.prompt;
+            const copyPromptBtn = document.createElement('button');
+            copyPromptBtn.type = 'button';
+            copyPromptBtn.className = 'action-btn';
+            copyPromptBtn.textContent = 'Copy Prompt Instead';
+            copyPromptBtn.addEventListener('click', () => {
+                if (navigator.clipboard?.writeText) { void navigator.clipboard.writeText(promptFallback).catch(() => {}); }
+                flashFeedback('plansFeedback', 'Prompt copied to clipboard.', 3500);
+                closeCliSetupDialog();
+            });
+            actions.appendChild(copyPromptBtn);
+        }
+
+        if (cliSetupPendingRun?.planId) {
+            const pending = cliSetupPendingRun;
+            const targetGuide = cliSetupGuides.find(g => g.provider === (pending.provider || guide.provider)) ?? guide;
+            const runNowBtn = document.createElement('button');
+            runNowBtn.type = 'button';
+            runNowBtn.className = 'action-btn plans-btn-primary';
+            runNowBtn.disabled = cliSetupBusy || !targetGuide.status.available;
+            runNowBtn.textContent = `▶ Run ${pending.mode || 'implement'} → ${targetGuide.displayName}`;
+            runNowBtn.addEventListener('click', () => {
+                const payload = {
+                    command: 'runPlanCli',
+                    planId: pending.planId,
+                    mode: pending.mode || 'implement',
+                    provider: targetGuide.provider,
+                    autoApprove: cliSetupAutoApprove,
+                    ignoreAuthWarning: true,
+                };
+                closeCliSetupDialog();
+                sendBridgeOrPost(payload, () => {}, () => {});
+            });
+            actions.appendChild(runNowBtn);
+        }
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'action-btn';
+        closeBtn.textContent = 'Close';
+        closeBtn.addEventListener('click', closeCliSetupDialog);
+        actions.appendChild(closeBtn);
+        dlg.appendChild(actions);
+    }
+
+    function renderOrUpdateCliSetupDialog(msg: Record<string, unknown>): void {
+        if (!document.body) { return; }
+        cliSetupBusy = false;
+        if (Array.isArray(msg.guides)) {
+            cliSetupGuides = msg.guides as CliGuideLike[];
+        }
+        if (msg.overridePaths && typeof msg.overridePaths === 'object') {
+            cliSetupOverridePaths = msg.overridePaths as Record<string, string>;
+        }
+        if (msg.command === 'planCliSetupGuide') {
+            const tp = msg.targetProvider;
+            if (tp === 'claude-code' || tp === 'codex' || tp === 'antigravity') {
+                cliSetupSelectedProvider = tp;
+            }
+            cliSetupNeedsSetup = Boolean(msg.needsSetup);
+            cliSetupReason = typeof msg.reason === 'string' ? msg.reason : null;
+            if (typeof msg.planId === 'string' && msg.planId) {
+                cliSetupPendingRun = {
+                    planId: msg.planId,
+                    mode: typeof msg.mode === 'string' ? msg.mode : 'implement',
+                    provider: typeof msg.targetProvider === 'string' ? msg.targetProvider : cliSetupSelectedProvider,
+                    prompt: typeof msg.prompt === 'string' ? msg.prompt : undefined,
+                };
+            } else if (!msg.needsSetup && msg.planId === undefined) {
+                cliSetupPendingRun = null;
+            }
+            if (typeof msg.error === 'string' && msg.error) {
+                cliSetupInstallLog = msg.error;
+            }
+        } else if (msg.command === 'planCliInstallResult') {
+            const out = typeof msg.output === 'string' ? msg.output : '';
+            const err = typeof msg.error === 'string' ? msg.error : '';
+            cliSetupInstallLog = [out, err ? `Error: ${err}` : ''].filter(Boolean).join('\n');
+        }
+
+        if (!cliSetupDialogEl || !document.body.contains(cliSetupDialogEl)) {
+            document.querySelectorAll('body > dialog.plans-dialog').forEach(d => d.remove());
+            const dlg = document.createElement('dialog');
+            dlg.className = 'plans-dialog plans-setup-dialog';
+            dlg.addEventListener('close', () => {
+                if (cliSetupDialogEl === dlg) {
+                    cliSetupDialogEl = null;
+                    cliSetupBusy = false;
+                }
+            });
+            cliSetupDialogEl = dlg;
+            document.body.appendChild(dlg);
+            paintCliSetupDialogContents();
+            if (typeof dlg.showModal === 'function') { dlg.showModal(); } else { dlg.setAttribute('open', ''); }
+        } else {
+            paintCliSetupDialogContents();
+        }
+    }
+
+    // ── One-Time Interactive Cross-AI Planner Spotlight Guide ──
+    function getPlanSection(): HTMLElement | null {
+        return document.getElementById('plans-orchestrator-section');
+    }
+
+    function buildPlanTourSteps(sec: HTMLElement): PlanTourStepDef[] {
+        const isEmpty = sec.getAttribute('data-plans-empty') === 'true';
+        const availCount = Math.max(1, Number(sec.getAttribute('data-available-count') || '3'));
+        const roleTip = availCount === 1
+            ? 'Only 1 AI provider is detected on this PC — it will be used for all roles automatically without blocking.'
+            : (availCount === 2
+                ? '2 AI providers are detected on this PC — split roles between them; the planner adapts automatically.'
+                : 'All 3 AI providers are detected. If 5h or 7d quota runs low, a 1-click Switch banner appears automatically.');
+        if (isEmpty) {
+            return [
+                {
+                    selector: '[data-guide-anchor="role-defaults"]',
+                    title: 'Choose AI Providers by Role',
+                    body: 'Select which AI handles Planner, Implementer, and Reviewer work. Your choices save automatically and adapt to live 5h/7d quota.',
+                    tip: roleTip,
+                },
+                {
+                    selector: '[data-guide-anchor="init"]',
+                    title: 'Initialize .agents/plans/ & Demo Task',
+                    body: 'Click Init .agents/plans/ to create roadmap.md, execution-log.md, and your first dated folder (YYYY-MM-DD-HH-MM-project-onboarding/plan.md).',
+                    tip: 'Click the highlighted button right now to advance automatically, or press Next.',
+                },
+                {
+                    selector: '[data-guide-anchor="planner-prompt"]',
+                    title: 'Create Lean Roadmaps Anytime',
+                    body: 'Use Planner Prompt to ask your Planner AI to decompose new features into self-contained .md files with token-saving and single-worker rules included.',
+                },
+                {
+                    selector: '[data-guide-anchor="refresh"]',
+                    title: 'Sync Updates from Disk',
+                    body: 'Whenever an AI checks off - [x] items, updates statuses, or saves task files in <plan>/todo/ and <plan>/done/, click Refresh to see the latest state.',
+                },
+                {
+                    selector: '#plans-orchestrator-section',
+                    title: 'All Set — Handoffs & Quota Safety',
+                    body: 'Each plan lives in a dated folder with plan.md, todo/, and done/. Use Clean Done anytime to remove completed plan folders. Replay this guide via ? Guide.',
+                },
+            ];
+        }
+        return [
+            {
+                selector: '[data-guide-anchor="role-defaults"]',
+                title: 'Default AI Routing by Role',
+                body: 'Adjust which AI acts as Planner, Implementer, or Reviewer. Selections persist automatically and show live 5h/7d headroom.',
+                tip: roleTip,
+            },
+            {
+                selector: '[data-guide-anchor="primary-action"]',
+                title: 'Launch or Transfer a Task',
+                body: 'Click Implement / Review / Fix Notes to copy a lean prompt AND save a task file inside <plan>/todo/. Completing a plan moves its tasks to done/.',
+                tip: 'Default rule: max 1 streaming worker per task to save tokens. Low quota triggers Checkpoint → Best.',
+            },
+            {
+                selector: '[data-guide-anchor="new-plan"]',
+                title: 'Add New Tasks',
+                body: 'Click + Plan to scaffold a new task file in .agents/plans/, or Planner Prompt to generate a multi-task roadmap.',
+            },
+            {
+                selector: '[data-guide-anchor="refresh"]',
+                title: 'Monitor Progress & Replay Guide',
+                body: 'Agents report completion by checking off - [x] items and syncing roadmap.md. Click Refresh to reload, or ? Guide anytime to replay this tour.',
+            },
+        ];
+    }
+
+    function clearPlanTourHighlight(): void {
+        if (planTourHighlightedEl) {
+            planTourHighlightedEl.classList.remove('plans-tour-highlight');
+            planTourHighlightedEl = null;
+        }
+    }
+
+    function stopPlanTour(persistDismissed: boolean): void {
+        planTourActive = false;
+        clearPlanTourHighlight();
+        if (planTourRingEl) { planTourRingEl.remove(); planTourRingEl = null; }
+        if (planTourPopoverEl) { planTourPopoverEl.remove(); planTourPopoverEl = null; }
+        if (persistDismissed) {
+            planTourDismissedLocal = true;
+            const sec = getPlanSection();
+            if (sec) { sec.setAttribute('data-guide-dismissed', 'true'); }
+            sendBridgeOrPost({ command: 'setAppSetting', key: 'planGuideDismissed', value: true }, () => {}, () => {});
+        }
+    }
+
+    function positionPlanTourStep(): void {
+        if (!planTourActive || !planTourPopoverEl || !planTourRingEl) { return; }
+        const step = planTourSteps[planTourStepIndex];
+        if (!step) { stopPlanTour(true); return; }
+        const sec = getPlanSection();
+        if (!sec) { stopPlanTour(false); return; }
+        const target = sec.querySelector<HTMLElement>(step.selector)
+            || document.querySelector<HTMLElement>(step.selector)
+            || sec;
+        if (planTourHighlightedEl !== target) {
+            clearPlanTourHighlight();
+            target.classList.add('plans-tour-highlight');
+            planTourHighlightedEl = target;
+            try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch { /* ignore */ }
+        }
+        const rect = target.getBoundingClientRect();
+        const pad = 4;
+        const vw = window.innerWidth || 800;
+        const vh = window.innerHeight || 600;
+        const rTop = Math.max(4, rect.top - pad);
+        const rLeft = Math.max(4, rect.left - pad);
+        const rWidth = Math.max(24, Math.min(vw - rLeft - 4, rect.width + pad * 2));
+        const rHeight = Math.max(24, Math.min(vh - rTop - 4, rect.height + pad * 2));
+        planTourRingEl.style.top = `${Math.round(rTop)}px`;
+        planTourRingEl.style.left = `${Math.round(rLeft)}px`;
+        planTourRingEl.style.width = `${Math.round(rWidth)}px`;
+        planTourRingEl.style.height = `${Math.round(rHeight)}px`;
+
+        const popRect = planTourPopoverEl.getBoundingClientRect();
+        const popW = popRect.width || Math.min(340, vw - 24);
+        const popH = popRect.height || 180;
+        let top = rTop + rHeight + 12;
+        if (top + popH > vh - 12) {
+            top = Math.max(12, rTop - popH - 12);
+        }
+        const left = Math.max(12, Math.min(vw - popW - 12, rLeft));
+        planTourPopoverEl.style.top = `${Math.round(top)}px`;
+        planTourPopoverEl.style.left = `${Math.round(left)}px`;
+    }
+
+    function renderPlanTourPopover(): void {
+        if (!planTourActive || !document.body) { return; }
+        const step = planTourSteps[planTourStepIndex];
+        if (!step) { stopPlanTour(true); return; }
+        if (!planTourRingEl) {
+            planTourRingEl = document.createElement('div');
+            planTourRingEl.className = 'plans-tour-ring';
+            planTourRingEl.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(planTourRingEl);
+        }
+        if (!planTourPopoverEl) {
+            planTourPopoverEl = document.createElement('div');
+            planTourPopoverEl.className = 'plans-tour-popover';
+            planTourPopoverEl.setAttribute('role', 'dialog');
+            planTourPopoverEl.setAttribute('aria-label', 'Planner interactive guide');
+            document.body.appendChild(planTourPopoverEl);
+        }
+        planTourPopoverEl.replaceChildren();
+        const head = document.createElement('div');
+        head.className = 'plans-tour-head';
+        const stepBadge = document.createElement('span');
+        stepBadge.className = 'plans-tour-step';
+        stepBadge.textContent = `Step ${planTourStepIndex + 1} of ${planTourSteps.length}`;
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'plans-tour-close';
+        closeBtn.setAttribute('aria-label', 'Close guide');
+        closeBtn.textContent = '×';
+        closeBtn.addEventListener('click', () => stopPlanTour(true));
+        head.append(stepBadge, closeBtn);
+
+        const titleEl = document.createElement('h4');
+        titleEl.className = 'plans-tour-title';
+        titleEl.textContent = step.title;
+
+        const bodyEl = document.createElement('p');
+        bodyEl.className = 'plans-tour-body';
+        bodyEl.textContent = step.body;
+
+        planTourPopoverEl.append(head, titleEl, bodyEl);
+        if (step.tip) {
+            const tipEl = document.createElement('div');
+            tipEl.className = 'plans-tour-tip';
+            tipEl.textContent = step.tip;
+            planTourPopoverEl.appendChild(tipEl);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'plans-tour-actions';
+        const skipBtn = document.createElement('button');
+        skipBtn.type = 'button';
+        skipBtn.className = 'action-btn';
+        skipBtn.textContent = 'Skip';
+        skipBtn.addEventListener('click', () => stopPlanTour(true));
+
+        const nav = document.createElement('div');
+        nav.className = 'plans-tour-nav';
+        if (planTourStepIndex > 0) {
+            const backBtn = document.createElement('button');
+            backBtn.type = 'button';
+            backBtn.className = 'action-btn';
+            backBtn.textContent = 'Back';
+            backBtn.addEventListener('click', () => {
+                planTourStepIndex = Math.max(0, planTourStepIndex - 1);
+                renderPlanTourPopover();
+            });
+            nav.appendChild(backBtn);
+        }
+        const isLast = planTourStepIndex >= planTourSteps.length - 1;
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'action-btn plans-btn-primary';
+        nextBtn.textContent = isLast ? 'Done' : 'Next';
+        nextBtn.addEventListener('click', () => {
+            if (isLast) {
+                stopPlanTour(true);
+            } else {
+                planTourStepIndex += 1;
+                renderPlanTourPopover();
+            }
+        });
+        nav.appendChild(nextBtn);
+        actions.append(skipBtn, nav);
+        planTourPopoverEl.appendChild(actions);
+
+        positionPlanTourStep();
+        scheduleTimeout(() => { if (planTourActive) { positionPlanTourStep(); } }, 220);
+    }
+
+    function startPlanGuide(force = false): void {
+        if (!document.body || typeof document.createElement !== 'function') { return; }
+        const sec = getPlanSection();
+        if (!sec) { return; }
+        if (!force && (planTourDismissedLocal || sec.getAttribute('data-guide-dismissed') === 'true')) {
+            return;
+        }
+        planTourSteps = buildPlanTourSteps(sec);
+        if (!planTourSteps.length) { return; }
+        planTourStepIndex = 0;
+        planTourActive = true;
+        renderPlanTourPopover();
+    }
+
+    function advancePlanTourAfterInit(): void {
+        const sec = getPlanSection();
+        if (!sec || !planTourActive) { return; }
+        planTourSteps = buildPlanTourSteps(sec);
+        planTourStepIndex = Math.min(1, Math.max(0, planTourSteps.length - 1));
+        renderPlanTourPopover();
+    }
+
+    function maybeAutoStartPlanGuide(): void {
+        if (planTourAutoAttempted || planTourActive || planTourDismissedLocal) { return; }
+        const norm = String(activeTab || '').toLowerCase();
+        if (norm !== 'sessions' && norm !== 'chats' && norm !== 'chat-history') { return; }
+        const sec = getPlanSection();
+        if (!sec) { return; }
+        if (sec.getAttribute('data-guide-dismissed') === 'true') {
+            planTourAutoAttempted = true;
+            return;
+        }
+        planTourAutoAttempted = true;
+        scheduleTimeout(() => { startPlanGuide(false); }, 180);
+    }
+
+    const onPlanTourReposition = () => { if (planTourActive) { positionPlanTourStep(); } };
+    const onPlanTourKeydown = (ev: KeyboardEvent) => {
+        if (planTourActive && ev.key === 'Escape') {
+            ev.preventDefault();
+            stopPlanTour(true);
+        }
+    };
+    window.addEventListener('resize', onPlanTourReposition);
+    window.addEventListener('scroll', onPlanTourReposition, true);
+    document.addEventListener('keydown', onPlanTourKeydown);
+    cleanups.push(() => {
+        stopPlanTour(false);
+        window.removeEventListener('resize', onPlanTourReposition);
+        window.removeEventListener('scroll', onPlanTourReposition, true);
+        document.removeEventListener('keydown', onPlanTourKeydown);
+    });
 
     vscode.postMessage({ command: 'panelReady', ...(bridge?.surface === 'vscode' ? { canonicalTabs: true } : {}) });
     scheduleTimeout(() => { if (isMounted) { ensureV2TabControllersMounted(); } }, 32);

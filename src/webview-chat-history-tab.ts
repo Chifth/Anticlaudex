@@ -23,8 +23,14 @@ import { dayShift, defaultSessionFilters, projectSessionCall, selectSessions, st
     type SessionItem, type SessionsSource } from './webview-sessions-data';
 import { sessionsView } from './webview-sessions-view';
 import { buildPlansOrchestratorSection } from './webview-plans-section';
-import type { CliDetectionResult } from './providers/plan-cli-runner';
-import type { ProviderQuotaRecommendation, RoadmapSnapshot } from './providers/plan-orchestrator';
+import type { CliDetectionResult, PlanRunState } from './providers/plan-cli-runner';
+import type {
+    OrchestratorProvider,
+    PlanDefaultRoles,
+    ProviderQuotaRecommendation,
+    ProviderQuotaStanding,
+    RoadmapSnapshot,
+} from './providers/plan-orchestrator';
 import { TOOL_CATEGORY_PATTERN_IDS, renderPatternSwatchSvgHtml } from './core/svg-print-patterns';
 import { heatmapTexture } from './webview-calendar-tab';
 import type { GMSummary, GMConversationData } from './gm-tracker';
@@ -320,13 +326,20 @@ export interface SessionsBentoRenderOptions {
     weeklyToolVolume?: readonly number[];
     weeklyToolMedianMs?: readonly number[];
     roadmapPlans?: RoadmapSnapshot | null;
+    planStandings?: readonly ProviderQuotaStanding[];
     planRecommendations?: {
         planner?: readonly ProviderQuotaRecommendation[];
         implementer?: readonly ProviderQuotaRecommendation[];
         reviewer?: readonly ProviderQuotaRecommendation[];
     };
+    planDefaultRoles?: PlanDefaultRoles;
+    planAvailableProviders?: readonly OrchestratorProvider[];
+    planLowQuotaThresholdPct?: number;
+    planGuideDismissed?: boolean;
     planCliStatuses?: readonly CliDetectionResult[] | null;
+    planRunStates?: Readonly<Record<string, PlanRunState>> | null;
     planCliRunnerEnabled?: boolean;
+    plansPrivacyMasked?: boolean;
 }
 
 export interface ChatHistoryRenderOptions {
@@ -357,13 +370,20 @@ export interface ChatHistoryRenderOptions {
     weeklyToolVolume?: readonly number[];
     weeklyToolMedianMs?: readonly number[];
     roadmapPlans?: RoadmapSnapshot | null;
+    planStandings?: readonly ProviderQuotaStanding[];
     planRecommendations?: {
         planner?: readonly ProviderQuotaRecommendation[];
         implementer?: readonly ProviderQuotaRecommendation[];
         reviewer?: readonly ProviderQuotaRecommendation[];
     };
+    planDefaultRoles?: PlanDefaultRoles;
+    planAvailableProviders?: readonly OrchestratorProvider[];
+    planLowQuotaThresholdPct?: number;
+    planGuideDismissed?: boolean;
     planCliStatuses?: readonly CliDetectionResult[] | null;
+    planRunStates?: Readonly<Record<string, PlanRunState>> | null;
     planCliRunnerEnabled?: boolean;
+    plansPrivacyMasked?: boolean;
 }
 
 export const MAX_SESSION_TREE_DEPTH = 16;
@@ -2729,11 +2749,17 @@ function renderSessions(
     const plansHtml = (options.roadmapPlans !== undefined || options.planRecommendations !== undefined)
         ? buildPlansOrchestratorSection({
             roadmapPlans: options.roadmapPlans,
+            standings: options.planStandings,
             recommendations: options.planRecommendations,
+            defaultRoles: options.planDefaultRoles,
+            availableProviders: options.planAvailableProviders,
+            lowQuotaThresholdPct: options.planLowQuotaThresholdPct,
+            planGuideDismissed: options.planGuideDismissed,
             cliStatuses: options.planCliStatuses,
+            planRunStates: options.planRunStates,
             cliRunnerEnabled: options.planCliRunnerEnabled,
             sessionKeyByRawId,
-            privacyMasked: options.privacyMasked,
+            privacyMasked: options.plansPrivacyMasked ?? options.privacyMasked,
         })
         : '';
     const notice = options.historyNotice ? `<p role="status" data-sx-notice>${esc(options.historyNotice)}</p>`

@@ -21,6 +21,7 @@ import {
     mergeSettledEntries,
     normalizeAppSettings,
     parseLockFileContent,
+    resetWin32IdentityForTesting,
 } from '../src/durable-state';
 import {
     canonicalLogicalCallId,
@@ -192,6 +193,7 @@ describe('[ledger-concurrency-and-rewind]', () => {
 
 
     afterEach(() => {
+        resetWin32IdentityForTesting();
         vi.restoreAllMocks();
         vi.useRealTimers();
         clearChatHistoryExistenceCache();
@@ -2148,6 +2150,179 @@ describe('[w1a-ledger-gates]', () => {
                 staleMs: 1, hardStaleMs: 2, timeoutMs: 25,
             })).rejects.toMatchObject({code: owner === 'empty' ? 'ELOCKDEFERRED' : 'ELOCKTIMEOUT'});
             expect(fs.readFileSync(lockPath, 'utf8')).toBe(original);
+        });
+
+        it('reclaims pre-reboot Windows lock when dead PID (e.g. 3532) is reused by svchost.exe after reboot', async () => {
+            const lockPath = path.join(tempDir, 'win-reboot-recycled-pid.lock');
+            const preRebootBoot = 'win-1700000000000';
+            const currentBoot = 'win-1797576898720';
+            const preRebootBody = `3532:1700000500000:deadtoken:win-host:${preRebootBoot}:1700000400000:1:1700000500000\n`;
+            fs.writeFileSync(lockPath, preRebootBody, 'utf8');
+
+            const startProbe = vi.fn((pid: number) => (pid === process.pid ? 1797576999000 : 1797576905000));
+            const handle = await acquireFencedLockFile(lockPath, {
+                hostId: 'win-host',
+                timeoutMs: 200,
+                // svchost.exe is alive at recycled PID 3532
+                isPidAlive: (pid) => pid === 3532 || pid === process.pid,
+                getBootId: () => currentBoot,
+                getProcessStartTime: startProbe,
+            });
+            try {
+                const meta = parseLockFileContent(fs.readFileSync(lockPath, 'utf8'));
+                expect(meta?.pid).toBe(process.pid);
+                expect(meta?.bootId).toBe(currentBoot);
+                expect(meta?.processStartTime).toBe(1797576999000);
+                expect(meta?.token).toBe(handle.ownerToken);
+                // Boot mismatch short-circuits before probing the recycled holder PID
+                expect(startProbe).not.toHaveBeenCalledWith(3532);
+            } finally {
+                await handle.release();
+            }
+        });
+
+        it('reclaims same-boot Windows lock when PID is reused by a newer process with a different start time', async () => {
+            const lockPath = path.join(tempDir, 'win-same-boot-recycled-pid.lock');
+            const boot = 'win-1797576898720';
+            const staleHolderStart = 1797576900000;
+            const recycledPidStart = 1797580000000;
+            fs.writeFileSync(lockPath, `3532:1797576901000:deadtoken:win-host:${boot}:${staleHolderStart}:1:1797576901000\n`, 'utf8');
+
+            const handle = await acquireFencedLockFile(lockPath, {
+                hostId: 'win-host',
+                timeoutMs: 200,
+                isPidAlive: (pid) => pid === 3532 || pid === process.pid,
+                getBootId: () => boot,
+                getProcessStartTime: (pid) => (pid === 3532 ? recycledPidStart : 1797580100000),
+            });
+            try {
+                const meta = parseLockFileContent(fs.readFileSync(lockPath, 'utf8'));
+                expect(meta?.pid).toBe(process.pid);
+                expect(meta?.token).toBe(handle.ownerToken);
+            } finally {
+                await handle.release();
+            }
+        });
+
+        it('preserves same-host live Windows lock when bootId and processStartTime match even across wall-clock jumps', async () => {
+            const lockPath = path.join(tempDir, 'win-live-lock-preserved.lock');
+            const boot = 'win-1797576898720';
+            const liveHolderStart = 1797576900000;
+            const liveBody = `3532:1000:livetoken:win-host:${boot}:${liveHolderStart}:1:1000\n`;
+            fs.writeFileSync(lockPath, liveBody, 'utf8');
+            fs.utimesSync(lockPath, new Date(1000), new Date(1000));
+
+            await expect(acquireFencedLockFile(lockPath, {
+                hostId: 'win-host',
+                timeoutMs: 40,
+                now: () => Date.now() + 7 * 86_400_000,
+                isPidAlive: (pid) => pid === 3532 || pid === process.pid,
+                getBootId: () => boot,
+                getProcessStartTime: (pid) => (pid === 3532 ? liveHolderStart : 1797580100000),
+            })).rejects.toBeInstanceOf(DurableStateLockTimeoutError);
+
+            expect(fs.readFileSync(lockPath, 'utf8')).toBe(liveBody);
+        });
+
+        it('skips process start-time and boot probes when holder PID is already dead', async () => {
+            const lockPath = path.join(tempDir, 'win-dead-pid-skips-probe.lock');
+            const boot = 'win-1084';
+            fs.writeFileSync(lockPath, `3532:1797576901000:deadtoken:win-host:${boot}:1797576900000:1:1797576901000\n`, 'utf8');
+
+            const bootProbe = vi.fn(() => boot);
+            const startProbe = vi.fn((pid: number) => (pid === process.pid ? 1797580100000 : 1797576900000));
+            const handle = await acquireFencedLockFile(lockPath, {
+                hostId: 'win-host',
+                timeoutMs: 200,
+                isPidAlive: (pid) => pid === process.pid,
+                getBootId: bootProbe,
+                getProcessStartTime: startProbe,
+            });
+            try {
+                expect(startProbe).not.toHaveBeenCalledWith(3532);
+            } finally {
+                await handle.release();
+            }
+        });
+
+        it('probes async start-time at most once per live (pid, raw) across backoff ticks', async () => {
+            const lockPath = path.join(tempDir, 'win-live-lock-single-probe.lock');
+            const boot = 'win-1084';
+            const liveHolderStart = 1797576900000;
+            const liveBody = `3532:1000:livetoken:win-host:${boot}:${liveHolderStart}:1:1000\n`;
+            fs.writeFileSync(lockPath, liveBody, 'utf8');
+
+            const startProbe = vi.fn(async (pid: number) => (pid === 3532 ? liveHolderStart : 1797580100000));
+            await expect(acquireFencedLockFile(lockPath, {
+                hostId: 'win-host',
+                timeoutMs: 90,
+                isPidAlive: (pid) => pid === 3532 || pid === process.pid,
+                getBootId: async () => boot,
+                getProcessStartTime: startProbe,
+            })).rejects.toBeInstanceOf(DurableStateLockTimeoutError);
+
+            expect(startProbe.mock.calls.filter(([pid]) => pid === 3532)).toHaveLength(1);
+            expect(fs.readFileSync(lockPath, 'utf8')).toBe(liveBody);
+        });
+
+        it('retries Win32 identity initialization after cooldown following a transient probe failure', async () => {
+            if (process.platform !== 'win32') { return; }
+            let calls = 0;
+            const runner = vi.fn(async (script: string) => {
+                calls++;
+                expect(script).toContain('PrefetchParameters');
+                expect(script).not.toContain('LastBootUpTime');
+                return calls === 1 ? null : '1084:1797580100000';
+            });
+            resetWin32IdentityForTesting(runner);
+
+            const lock1 = path.join(tempDir, 'win-retry-1.lock');
+            const h1 = await acquireFencedLockFile(lock1, { timeoutMs: 200 });
+            try {
+                const m1 = parseLockFileContent(fs.readFileSync(lock1, 'utf8'));
+                expect(m1?.bootId).toBe('unknown');
+                expect(runner).toHaveBeenCalledTimes(1);
+            } finally {
+                await h1.release();
+            }
+
+            // Inside cooldown: does not re-probe immediately
+            const lock2 = path.join(tempDir, 'win-retry-2.lock');
+            const h2 = await acquireFencedLockFile(lock2, { timeoutMs: 200 });
+            try {
+                const m2 = parseLockFileContent(fs.readFileSync(lock2, 'utf8'));
+                expect(m2?.bootId).toBe('unknown');
+                expect(runner).toHaveBeenCalledTimes(1);
+            } finally {
+                await h2.release();
+            }
+
+            // Advance monotonic clock past 30s cooldown -> retries and caches concrete identity
+            const realHrtime = process.hrtime.bigint.bind(process.hrtime);
+            vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => realHrtime() + 31_000_000_000n);
+            const lock3 = path.join(tempDir, 'win-retry-3.lock');
+            const h3 = await acquireFencedLockFile(lock3, { timeoutMs: 200 });
+            try {
+                const m3 = parseLockFileContent(fs.readFileSync(lock3, 'utf8'));
+                expect(m3?.bootId).toBe('win-1084');
+                expect(m3?.processStartTime).toBe(1797580100000);
+                expect(runner).toHaveBeenCalledTimes(2);
+            } finally {
+                await h3.release();
+            }
+        });
+
+        it('records concrete Windows bootId and processStartTime on real win32 lock acquisition', async () => {
+            if (process.platform !== 'win32') { return; }
+            const lockPath = path.join(tempDir, 'win-real-identity.lock');
+            const handle = await acquireFencedLockFile(lockPath, { timeoutMs: 200 });
+            try {
+                const meta = parseLockFileContent(fs.readFileSync(lockPath, 'utf8'));
+                expect(meta?.bootId).toMatch(/^win-\d+$/);
+                expect(meta?.processStartTime).toBeGreaterThan(1_500_000_000_000);
+            } finally {
+                await handle.release();
+            }
         });
 
         it('times out before touching a suspended reclaim guard and retains its stale target', async () => {

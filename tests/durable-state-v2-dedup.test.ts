@@ -231,6 +231,55 @@ describe('Phase 0 immutable generation storage on a disposable filesystem', () =
         expect(loadGeneration(root)?.shards).toEqual(fourth.shards);
     });
 
+    it('keeps retiring obsolete generations when lastObservedWriterFence points to an already-collected generation', async () => {
+        const first = await checkpoint(null, 1);
+        const second = await checkpoint(first, 2);
+        const third = await checkpoint(second, 3);
+        const start = Date.now();
+        await retireGenerations(root, third, fence, start);
+        await retireGenerations(root, third, fence, start + 60_000);
+        expect(fs.existsSync(path.join(root, 'manifest.g1.json'))).toBe(false);
+
+        // Simulate a subsequent commit whose overlay records an older writer fence (gen 1, already collected)
+        const control = { version: 1, global: { languagePreference: 'en' }, workspaces: {} };
+        const shards = { 'conversations/fixture': { calls: [{ index: 0, tokens: 99 }] }, 'gm-accounting': { baseline: 4 } };
+        const fourth = await commitGeneration(
+            root, third, { control, shards, rollback: control }, digest('fixture'),
+            { totalCalls: 1 }, fence, () => {}, 0,
+            buildOverlay(4, digest('fixture'), 1, control.global, control.global, null, start + 120_000, start + 61_000),
+        );
+        await retireGenerations(root, fourth, fence, start + 61_000);
+        expect(fs.existsSync(path.join(root, 'manifest.g2.json'))).toBe(false);
+        expect(fs.existsSync(path.join(root, 'manifest.g3.json'))).toBe(true);
+        expect(fs.existsSync(path.join(root, 'manifest.g4.json'))).toBe(true);
+        expect(loadGeneration(root)?.shards).toEqual(fourth.shards);
+    });
+
+    it('retries transient Windows EBUSY/EPERM unlink errors during generation retirement', async () => {
+        const first = await checkpoint(null, 1);
+        const second = await checkpoint(first, 2);
+        const third = await checkpoint(second, 3);
+        const start = Date.now();
+        await retireGenerations(root, third, fence, start);
+
+        const realUnlink = fs.promises.unlink.bind(fs.promises);
+        let transientFailures = 0;
+        const spy = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (target) => {
+            if (transientFailures < 2 && String(target).endsWith('manifest.g1.json')) {
+                transientFailures++;
+                throw Object.assign(new Error('busy'), { code: transientFailures === 1 ? 'EBUSY' : 'EPERM' });
+            }
+            return realUnlink(target);
+        });
+        try {
+            await retireGenerations(root, third, fence, start + 60_000);
+        } finally { spy.mockRestore(); }
+        expect(transientFailures).toBe(2);
+        expect(fs.existsSync(path.join(root, 'manifest.g1.json'))).toBe(false);
+        expect(fs.existsSync(path.join(root, 'manifest.g2.json'))).toBe(true);
+        expect(loadGeneration(root)?.shards).toEqual(third.shards);
+    });
+
     it('uses stable private installation bytes, unique case-safe filenames, and fails closed on a missing key', async () => {
         privateDirectory(root);
         const key = await installationKey(root, fence);

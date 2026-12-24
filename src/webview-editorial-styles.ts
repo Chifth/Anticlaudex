@@ -2265,6 +2265,101 @@ export function getEditorialBaseStyles(): string {
             font-size: 12px;
             line-height: 1.45;
         }
+        body .quota-alerts-stack {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        body .quota-alert-card {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 8px 12px;
+            padding: 10px 12px;
+            border-radius: var(--ed-radius-md);
+            background: var(--ed-surface-well);
+            border: 1px solid var(--ed-border);
+            color: var(--ed-ink);
+            font-size: 12px;
+            line-height: 1.4;
+        }
+        body .quota-alert-card.is-drop-crit {
+            background: var(--ed-danger-tint);
+            border-color: var(--ed-danger-border);
+        }
+        body .quota-alert-card.is-drop-warn {
+            background: color-mix(in srgb, var(--ed-warn, #d29922) 10%, var(--ed-surface));
+            border-color: color-mix(in srgb, var(--ed-warn, #d29922) 45%, transparent);
+        }
+        body .quota-alert-card.is-recovery {
+            background: color-mix(in srgb, var(--ed-good, #2ea043) 10%, var(--ed-surface));
+            border-color: color-mix(in srgb, var(--ed-good, #2ea043) 40%, transparent);
+        }
+        body .quota-alert-main {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+            flex: 1 1 220px;
+        }
+        body .quota-alert-title-row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        body .quota-alert-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 650;
+            background: var(--ed-surface);
+            border: 1px solid var(--ed-border);
+        }
+        body .quota-alert-card.is-drop-crit .quota-alert-badge {
+            color: var(--ed-danger-text);
+            border-color: var(--ed-danger-border);
+        }
+        body .quota-alert-card.is-drop-warn .quota-alert-badge {
+            color: var(--ed-warn-text);
+        }
+        body .quota-alert-card.is-recovery .quota-alert-badge {
+            color: var(--ed-good-text, var(--ed-good));
+        }
+        body .quota-alert-account {
+            color: var(--ed-ink-secondary);
+            overflow-wrap: anywhere;
+        }
+        body .quota-alert-detail {
+            color: var(--ed-ink-secondary);
+        }
+        body .quota-alert-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
+        body .quota-alert-ack-btn,
+        body .quota-alert-accounts-btn {
+            font: inherit;
+            font-size: 11.5px;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: var(--ed-radius-sm, 6px);
+            border: 1px solid var(--ed-border);
+            background: var(--ed-surface);
+            color: var(--ed-ink);
+            cursor: pointer;
+        }
+        body .quota-alert-ack-btn:hover,
+        body .quota-alert-accounts-btn:hover {
+            border-color: var(--ed-accent);
+            background: var(--ed-soft);
+        }
         body .low-quota-title {
             display: inline-flex;
             align-items: center;

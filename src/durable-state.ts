@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -280,6 +281,8 @@ export interface AppSettings extends PanelAppearanceSettings {
     /** Phase 2 opt-in headless CLI runner toggle (default false). */
     planCliRunnerEnabled?: boolean;
     planCliPaths?: Partial<Record<'claude-code' | 'antigravity' | 'codex', string>>;
+    /** Whether the one-time interactive Planner walkthrough has been completed or dismissed. */
+    planGuideDismissed?: boolean;
     dashboardProviderFilter?: DashboardProviderFilter;
 }
 
@@ -345,6 +348,7 @@ export const DEFAULT_APP_SETTINGS: Readonly<AppSettings> = Object.freeze({
     planDefaultReviewer: 'codex',
     planCliRunnerEnabled: false,
     planCliPaths: {},
+    planGuideDismissed: false,
     dashboardProviderFilter: 'all',
 });
 
@@ -505,6 +509,7 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
         planDefaultReviewer: (src.planDefaultReviewer === 'claude-code' || src.planDefaultReviewer === 'antigravity' || src.planDefaultReviewer === 'codex')
             ? src.planDefaultReviewer : 'codex',
         planCliRunnerEnabled: Boolean(src.planCliRunnerEnabled),
+        planGuideDismissed: Boolean(src.planGuideDismissed),
         planCliPaths: (src.planCliPaths && typeof src.planCliPaths === 'object' && !Array.isArray(src.planCliPaths))
             ? Object.fromEntries(
                 (['claude-code', 'antigravity', 'codex'] as const)
@@ -2796,6 +2801,10 @@ export interface AcquireLockOptions {
     now?: () => number;
     /** Injectable host identity for single-host lock verification (defaults to sanitized os.hostname()). */
     hostId?: string;
+    /** Injectable boot identity probe (defaults to OS boot ID on Linux/Windows). */
+    getBootId?: () => string | Promise<string>;
+    /** Injectable process start-time probe for PID-reuse detection (defaults to OS proc start time on Linux/Windows). */
+    getProcessStartTime?: (pid: number) => number | null | Promise<number | null>;
 }
 
 export interface FencedLockHandle {
@@ -2861,9 +2870,114 @@ async function controlStamp(file: string): Promise<string> {
 }
 
 let localBootId: string | undefined;
+let localOwnStartTicks: number | null | undefined;
+let win32IdentityRetryAfterMonoMs = 0;
+let win32IdentityInFlight: Promise<void> | null = null;
 const ownStartEstimate = Math.floor(Date.now() - process.uptime() * 1000);
+const WIN32_PROBE_TIMEOUT_MS = 2_500;
+const WIN32_IDENTITY_RETRY_COOLDOWN_MS = 30_000;
 
-function bootId(): string {
+type Win32PowerShellRunner = (script: string, timeoutMs: number) => Promise<string | null>;
+
+function defaultRunWin32PowerShell(script: string, timeoutMs: number): Promise<string | null> {
+    return new Promise((resolve) => {
+        execFile(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', script],
+            { encoding: 'utf8', timeout: timeoutMs, windowsHide: true },
+            (err, stdout) => {
+                if (err || typeof stdout !== 'string') {
+                    resolve(null);
+                    return;
+                }
+                resolve(stdout.trim());
+            },
+        );
+    });
+}
+
+let win32PowerShellRunner: Win32PowerShellRunner = defaultRunWin32PowerShell;
+
+/** @internal Test helper to reset cached Win32 identity state and optionally inject a PowerShell probe runner. */
+export function resetWin32IdentityForTesting(runner?: Win32PowerShellRunner): void {
+    localBootId = undefined;
+    localOwnStartTicks = undefined;
+    win32IdentityRetryAfterMonoMs = 0;
+    win32IdentityInFlight = null;
+    win32PowerShellRunner = runner ?? defaultRunWin32PowerShell;
+}
+
+async function queryWin32ProcessStartMs(pid: number): Promise<number | null> {
+    if (!Number.isSafeInteger(pid) || pid <= 0) { return null; }
+    try {
+        const out = await win32PowerShellRunner(
+            `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';if($p -and $p.CreationDate){[int64][DateTimeOffset]::new($p.CreationDate).ToUnixTimeMilliseconds()}`,
+            WIN32_PROBE_TIMEOUT_MS,
+        );
+        if (out && /^\d+$/.test(out)) {
+            const ms = Number(out);
+            return Number.isSafeInteger(ms) && ms > 0 ? ms : null;
+        }
+    } catch { /* probe unavailable or timed out — fail closed */ }
+    return null;
+}
+
+async function initWin32Identity(): Promise<void> {
+    if (process.platform !== 'win32') { return; }
+    if (localBootId && localBootId !== 'unknown' && localOwnStartTicks !== null && localOwnStartTicks !== undefined) {
+        return;
+    }
+    if (win32IdentityRetryAfterMonoMs > 0 && monotonicNowMs() < win32IdentityRetryAfterMonoMs) {
+        return;
+    }
+    if (win32IdentityInFlight) {
+        await win32IdentityInFlight;
+        return;
+    }
+    const ownPid = process.pid;
+    if (!Number.isSafeInteger(ownPid) || ownPid <= 0) {
+        localBootId = localBootId ?? 'unknown';
+        localOwnStartTicks = localOwnStartTicks ?? null;
+        return;
+    }
+    win32IdentityInFlight = (async () => {
+        let bootResolved = Boolean(localBootId && localBootId !== 'unknown');
+        let startResolved = localOwnStartTicks !== null && localOwnStartTicks !== undefined;
+        try {
+            const out = await win32PowerShellRunner(
+                `$b=try{Get-ItemPropertyValue 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters' -Name BootId -ErrorAction Stop}catch{$null};if($null -eq $b -or [int64]$b -le 0){$p4=Get-CimInstance Win32_Process -Filter 'ProcessId=4';$b=if($p4 -and $p4.CreationDate){[int64][DateTimeOffset]::new($p4.CreationDate).ToUnixTimeMilliseconds()}else{0}};$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${ownPid}';$s=if($p -and $p.CreationDate){[int64][DateTimeOffset]::new($p.CreationDate).ToUnixTimeMilliseconds()}else{0};Write-Output ($b.ToString()+':'+$s.ToString())`,
+                WIN32_PROBE_TIMEOUT_MS,
+            );
+            const match = out ? /^(\d+):(\d+)$/.exec(out) : null;
+            if (match) {
+                const bootVal = Number(match[1]);
+                const startMs = Number(match[2]);
+                if (Number.isSafeInteger(bootVal) && bootVal > 0) {
+                    localBootId = `win-${bootVal}`;
+                    bootResolved = true;
+                }
+                if (Number.isSafeInteger(startMs) && startMs > 0) {
+                    localOwnStartTicks = startMs;
+                    startResolved = true;
+                }
+            }
+        } catch { /* probe unavailable or timed out — fail closed and retry after cooldown */ }
+        if (!bootResolved) { localBootId = 'unknown'; }
+        if (!startResolved) { localOwnStartTicks = null; }
+        win32IdentityRetryAfterMonoMs = (bootResolved && startResolved)
+            ? 0
+            : monotonicNowMs() + WIN32_IDENTITY_RETRY_COOLDOWN_MS;
+    })().finally(() => {
+        win32IdentityInFlight = null;
+    });
+    await win32IdentityInFlight;
+}
+
+async function bootId(): Promise<string> {
+    if (process.platform === 'win32') {
+        await initWin32Identity();
+        return localBootId ?? 'unknown';
+    }
     if (localBootId !== undefined) { return localBootId; }
     if (process.platform === 'linux') {
         try {
@@ -2874,18 +2988,34 @@ function bootId(): string {
     return localBootId = 'unknown';
 }
 
-function startTicks(pid: number): number | null {
-    if (process.platform !== 'linux') { return null; }
-    try {
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-        const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
-        return Number.isSafeInteger(ticks) && ticks > 0 ? ticks : null;
-    } catch { return null; }
+async function startTicks(pid: number): Promise<number | null> {
+    if (!Number.isSafeInteger(pid) || pid <= 0) { return null; }
+    if (process.platform === 'linux') {
+        try {
+            const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+            const ticks = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+            return Number.isSafeInteger(ticks) && ticks > 0 ? ticks : null;
+        } catch { return null; }
+    }
+    if (process.platform === 'win32') {
+        if (pid === process.pid) {
+            await initWin32Identity();
+            return localOwnStartTicks ?? null;
+        }
+        return queryWin32ProcessStartMs(pid);
+    }
+    return null;
 }
 
-function lockHeader(now: number, token: string, host: string): string {
-    const ticks = startTicks(process.pid);
-    return `${process.pid}:${now}:${token}:${host}:${ticks === null ? 'unknown' : bootId()}:${ticks ?? ownStartEstimate}:${++fenceSequence}:${now}\n`;
+async function lockHeader(
+    now: number,
+    token: string,
+    host: string,
+    getBootIdFn: () => string | Promise<string> = bootId,
+    getStartTicksFn: (pid: number) => number | null | Promise<number | null> = startTicks,
+): Promise<string> {
+    const ticks = await getStartTicksFn(process.pid);
+    return `${process.pid}:${now}:${token}:${host}:${ticks === null ? 'unknown' : await getBootIdFn()}:${ticks ?? ownStartEstimate}:${++fenceSequence}:${now}\n`;
 }
 
 function envelopeWithFence(control: JsonMap, generation: number): DurableStateFile {
@@ -3059,6 +3189,9 @@ async function inspectLockStaleness(
     lockPath: string,
     checkPidAlive: (pid: number) => boolean,
     localHostId: string,
+    getBootIdFn: () => string | Promise<string> = bootId,
+    getStartTicksFn: (pid: number) => number | null | Promise<number | null> = startTicks,
+    probedLiveLocks?: Map<string, number | null>,
 ): Promise<LockStalenessInspection> {
     const res = (exists: boolean, stale = false, holderPid: number | null = null, expectedRaw: string | null = null, expectedIno: number | null = null): LockStalenessInspection =>
         ({ exists, stale, holderPid, expectedRaw, expectedIno });
@@ -3074,14 +3207,29 @@ async function inspectLockStaleness(
     const meta = parseLockFileContent(raw);
     if (!meta || meta.pid === null) { return res(true, false, null, raw, ino); }
     if (meta.hostId && meta.hostId !== localHostId) { return res(true, false, meta.pid, raw, ino); }
-    const boot = bootId();
-    if (meta.bootId && meta.bootId !== 'unknown' && boot !== 'unknown' && meta.processStartTime) {
-        const ticks = startTicks(meta.pid);
-        if (meta.bootId !== boot || (ticks !== null && ticks !== meta.processStartTime)) {
-            return res(true, true, meta.pid, raw, ino);
+    if (meta.pid !== process.pid && !checkPidAlive(meta.pid)) {
+        return res(true, true, meta.pid, raw, ino);
+    }
+    if (meta.bootId && meta.bootId !== 'unknown' && meta.processStartTime) {
+        const boot = await getBootIdFn();
+        if (boot !== 'unknown') {
+            if (meta.bootId !== boot) {
+                return res(true, true, meta.pid, raw, ino);
+            }
+            const probeKey = `${meta.pid}\0${raw}`;
+            let ticks: number | null;
+            if (probedLiveLocks && probedLiveLocks.has(probeKey)) {
+                ticks = probedLiveLocks.get(probeKey) ?? null;
+            } else {
+                ticks = await getStartTicksFn(meta.pid);
+                probedLiveLocks?.set(probeKey, ticks);
+            }
+            if (ticks !== null && ticks !== meta.processStartTime) {
+                return res(true, true, meta.pid, raw, ino);
+            }
         }
     }
-    return res(true, meta.pid !== process.pid && !checkPidAlive(meta.pid), meta.pid, raw, ino);
+    return res(true, false, meta.pid, raw, ino);
 }
 
 /**
@@ -3151,10 +3299,12 @@ async function acquireReclaimGuard(
     checkPidAlive: (pid: number) => boolean,
     effectiveNowMs: number,
     localHostId: string,
+    getBootIdFn: () => string | Promise<string> = bootId,
+    getStartTicksFn: (pid: number) => number | null | Promise<number | null> = startTicks,
 ): Promise<{ token: string } | null> {
     const mode = process.platform === 'win32' ? undefined : 0o600;
     const guardToken = crypto.randomBytes(8).toString('hex');
-    const payload = lockHeader(effectiveNowMs, guardToken, localHostId);
+    const payload = await lockHeader(effectiveNowMs, guardToken, localHostId, getBootIdFn, getStartTicksFn);
     const tryCreateGuard = async (): Promise<boolean> => {
         try { await publishExclusiveFile(reclaimGuardPath, payload, guardToken, mode); return true; } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') { return false; } throw error;
@@ -3162,11 +3312,11 @@ async function acquireReclaimGuard(
     };
 
     if (await tryCreateGuard()) { return { token: guardToken }; }
-    const guardInspect = await inspectLockStaleness(reclaimGuardPath, checkPidAlive, localHostId);
+    const guardInspect = await inspectLockStaleness(reclaimGuardPath, checkPidAlive, localHostId, getBootIdFn, getStartTicksFn);
     if (!guardInspect.stale || guardInspect.holderPid === null) { return null; }
     const recoverMeta = `${reclaimGuardPath}.recover`, recoverToken = crypto.randomBytes(8).toString('hex');
     try {
-        await publishExclusiveFile(recoverMeta, lockHeader(effectiveNowMs, recoverToken, localHostId), recoverToken, mode);
+        await publishExclusiveFile(recoverMeta, await lockHeader(effectiveNowMs, recoverToken, localHostId, getBootIdFn, getStartTicksFn), recoverToken, mode);
     } catch (metaErr) {
         if ((metaErr as NodeJS.ErrnoException).code === 'EEXIST') { return null; }
         throw metaErr;
@@ -3183,7 +3333,13 @@ async function reclaimStaleLockFile(
     lockPath: string,
     expectedRaw: string | null,
     expectedIno: number | null,
-    opts?: { checkPidAlive: (pid: number) => boolean; effectiveNowMs: number; localHostId: string },
+    opts?: {
+        checkPidAlive: (pid: number) => boolean;
+        effectiveNowMs: number;
+        localHostId: string;
+        getBootIdFn?: () => string | Promise<string>;
+        getStartTicksFn?: (pid: number) => number | null | Promise<number | null>;
+    },
 ): Promise<boolean> {
     const reclaimGuardPath = `${lockPath}.reclaim`;
     const guard = await acquireReclaimGuard(
@@ -3191,6 +3347,8 @@ async function reclaimStaleLockFile(
         opts?.checkPidAlive ?? isPidAlive,
         opts?.effectiveNowMs ?? Date.now(),
         opts?.localHostId ?? getLocalHostId(),
+        opts?.getBootIdFn ?? bootId,
+        opts?.getStartTicksFn ?? startTicks,
     );
     if (!guard) { return false; }
     try {
@@ -3210,6 +3368,8 @@ export async function acquireFencedLockFile(
 ): Promise<FencedLockHandle> {
     const timeoutMs = options.timeoutMs ?? LOCK_ACQUIRE_TIMEOUT_MS;
     const checkPidAlive = options.isPidAlive ?? isPidAlive;
+    const getBootIdFn = options.getBootId ?? bootId;
+    const getStartTicksFn = options.getProcessStartTime ?? startTicks;
     const hasCustomClock = typeof options.now === 'function';
     const nowFn = options.now ?? (() => Date.now());
     const localHostId = (options.hostId || getLocalHostId()).replace(/[^A-Za-z0-9._-]/g, '_') || 'local';
@@ -3234,10 +3394,11 @@ export async function acquireFencedLockFile(
     const mode = process.platform === 'win32' ? undefined : 0o600;
     const ownerToken = crypto.randomBytes(8).toString('hex');
     let attempt = 0;
+    const probedLiveLocks = new Map<string, number | null>();
 
     const createOwnedLock = async (): Promise<FencedLockHandle> => {
         const now = getEffectiveNowMs();
-        const payload = lockHeader(now, ownerToken, localHostId);
+        const payload = await lockHeader(now, ownerToken, localHostId, getBootIdFn, getStartTicksFn);
         await publishExclusiveFile(lockPath, payload, ownerToken, mode);
         const held = await fs.promises.stat(lockPath);
         let released = false;
@@ -3277,12 +3438,14 @@ export async function acquireFencedLockFile(
 
             // Wait read-only while a peer owns the lock. Staging and syncing
             // a fresh .init file on every probe adds contention on slow disks.
-            let inspection = await inspectLockStaleness(lockPath, checkPidAlive, localHostId);
+            let inspection = await inspectLockStaleness(lockPath, checkPidAlive, localHostId, getBootIdFn, getStartTicksFn, probedLiveLocks);
             do {
                 if (inspection.stale && await reclaimStaleLockFile(lockPath, inspection.expectedRaw, inspection.expectedIno, {
                     checkPidAlive,
                     effectiveNowMs: getEffectiveNowMs(),
                     localHostId,
+                    getBootIdFn,
+                    getStartTicksFn,
                 })) { break; }
                 const remaining = deadlineMono - getObservedClockMs();
                 if (remaining <= 0) {
@@ -3291,7 +3454,7 @@ export async function acquireFencedLockFile(
                 }
                 const jitter = Math.floor(Math.random() * 8);
                 await sleep(Math.min(LOCK_BACKOFF_MS[Math.min(attempt++, LOCK_BACKOFF_MS.length - 1)] + jitter, remaining));
-                inspection = await inspectLockStaleness(lockPath, checkPidAlive, localHostId);
+                inspection = await inspectLockStaleness(lockPath, checkPidAlive, localHostId, getBootIdFn, getStartTicksFn, probedLiveLocks);
             } while (inspection.exists);
         }
     }
@@ -4388,7 +4551,10 @@ async function flushCore(s: DurableCore, transaction?: PaletteCommit | FxCommit,
                 const verified = loadGeneration(s.rt, generation.receipt.generation);
                 if (!verified?.primaryOK || !verified.imageOK || verified.receipt.checksum !== generation.receipt.checksum
                     || readOptional(completedFile)?.toString('utf8') !== completed) { throw error; }
-                if (!s.cleanupFailed) { console.warn('[Anticlaudex] Published state verified. Storage cleanup deferred.'); }
+                if (!s.cleanupFailed) {
+                    const code = (error as NodeJS.ErrnoException)?.code;
+                    console.warn('[Anticlaudex] Published state verified. Storage cleanup deferred:', typeof code === 'string' && code ? code : 'ESTORAGEUNAVAILABLE');
+                }
                 s.cleanupFailed = true;
             }
             const stamp = publicationStamp(s.fp, s.rt);
@@ -4586,6 +4752,10 @@ export class DurableState {
         s.bd = frozenCopy(s.dt);
         s.ls = JSON.stringify(s.dt);
         this._s = s;
+    }
+
+    getV2RootDir(): string {
+        return this._s.rt;
     }
 
     accountHmacIdForEmail(email: string): string | null {

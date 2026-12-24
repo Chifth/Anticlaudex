@@ -3,15 +3,26 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+    buildAllCliSetupGuides,
     buildCliInvocation,
     DEFAULT_CLI_PROFILES,
     detectCliTool,
+    installCliTool,
+    parseCliStreamLine,
     PlanCliProbeScheduler,
+    PlanCliWorkflowHost,
     PlanRunController,
     planWorktreeBranchName,
+    redactCliStatusesForPrivacy,
     validateCliOverridePath,
 } from '../src/providers/plan-cli-runner';
-import type { PlanDocument } from '../src/providers/plan-orchestrator';
+import {
+    buildPlanHandoffPrompt,
+    createPlanScaffold,
+    parsePlanMarkdown,
+    resolvePlansDir,
+    type PlanDocument,
+} from '../src/providers/plan-orchestrator';
 
 const tmpDirs: string[] = [];
 
@@ -272,5 +283,147 @@ describe('plan-cli-runner scaffold (Phase 2)', () => {
         releaseFirst();
         const firstDone = await first;
         expect(firstDone.phase).toBe('cancelled');
+    });
+
+    it('auto-detects extension-bundled CLI binaries and checks local auth status', async () => {
+        const home = makeTmpDir();
+        const extBin = path.join(home, '.vscode', 'extensions', 'openai.chatgpt-26.1123.101703-win32-x64', 'bin', 'windows-x86_64', 'codex.exe');
+        fs.mkdirSync(path.dirname(extBin), { recursive: true });
+        fs.writeFileSync(extBin, '', 'utf8');
+        const codexDir = path.join(home, '.codex');
+        fs.mkdirSync(codexDir, { recursive: true });
+        fs.writeFileSync(path.join(codexDir, 'auth.json'), '{"tokens":{}}', 'utf8');
+
+        const codexRes = await detectCliTool(
+            DEFAULT_CLI_PROFILES.codex,
+            async (bin) => ({
+                exitCode: bin === extBin ? 0 : 1,
+                stdout: 'codex-cli 0.173.0\n',
+                stderr: '',
+            }),
+            { platform: 'win32', env: {}, homedir: home },
+        );
+        expect(codexRes.available).toBe(true);
+        expect(codexRes.source).toBe('extension');
+        expect(codexRes.extensionDetected).toBe(true);
+        expect(codexRes.authReady).toBe(true);
+        expect(codexRes.resolvedPath).toBe(extBin);
+
+        // Extension installed without binary reports extensionDetected + helpful statusNote
+        const claudeExtDir = path.join(home, '.antigravity', 'extensions', 'anthropic.claude-code-2.0.0-win32-x64');
+        fs.mkdirSync(claudeExtDir, { recursive: true });
+        const claudeRes = await detectCliTool(
+            DEFAULT_CLI_PROFILES['claude-code'],
+            async () => ({ exitCode: 1, stdout: '', stderr: '' }),
+            { platform: 'win32', env: {}, homedir: home },
+        );
+        expect(claudeRes.available).toBe(false);
+        expect(claudeRes.extensionDetected).toBe(true);
+        expect(claudeRes.authReady).toBe(false);
+        expect(claudeRes.statusNote).toContain('extension detected');
+
+        const redacted = redactCliStatusesForPrivacy([codexRes]);
+        expect(redacted?.[0].resolvedPath).toBe('codex.exe');
+    });
+
+    it('parses stream-json / codex --json session IDs and runs allowlisted install + workflow dispatch', async () => {
+        expect(parseCliStreamLine('claude-code', JSON.stringify({ type: 'system', session_id: 'abc-123' })).sessionId)
+            .toBe('claude:abc-123');
+        expect(parseCliStreamLine('codex', JSON.stringify({ type: 'thread.started', thread_id: 'th-999' })).sessionId)
+            .toBe('codex:th-999');
+
+        const jsEntry = path.join(makeTmpDir(), 'codex.js');
+        const jsSpec = buildCliInvocation(makePlan(), 'implement', 'Do work', DEFAULT_CLI_PROFILES.codex, '/repo', {
+            resolvedBinaryPath: jsEntry,
+            autoApprove: true,
+        });
+        expect(jsSpec.command).toBe(process.execPath);
+        expect(jsSpec.args[0]).toBe(jsEntry);
+        expect(jsSpec.args).toContain('--json');
+
+        // Setup guide lists install options and installCliTool runs allowlisted command + re-probes
+        const guides = buildAllCliSetupGuides([
+            { provider: 'claude-code', available: false, resolvedPath: null, version: null, source: 'missing' },
+        ], { platform: 'win32', env: {}, homedir: makeTmpDir() });
+        expect(guides.find(g => g.provider === 'claude-code')?.installOptions.length).toBeGreaterThan(0);
+
+        const npmInstall = await installCliTool('codex', 'npm', {
+            platform: 'linux',
+            env: { PATH: '/usr/bin' },
+            homedir: makeTmpDir(),
+            execRunner: async (_file, args) => ({
+                exitCode: args.includes('@openai/codex') ? 0 : 1,
+                stdout: 'added 1 package',
+                stderr: '',
+            }),
+            probeFn: async () => ({ exitCode: 0, stdout: 'codex-cli 0.173.0', stderr: '' }),
+        });
+        expect(npmInstall.ok).toBe(true);
+        expect(npmInstall.detection.available).toBe(true);
+
+        // PlanCliWorkflowHost: missing CLI returns interactive setup guide without modifying plan
+        const ws = makeTmpDir();
+        const plansDir = resolvePlansDir(ws);
+        const created = createPlanScaffold(plansDir, { id: '2026-12-21-12-00-dispatch', title: 'Dispatch test' });
+        expect(created.ok).toBe(true);
+        const plan = parsePlanMarkdown(fs.readFileSync(created.planPath, 'utf8'), { filePath: created.planPath, workspaceRoot: ws });
+        let enabledRunner = false;
+        let plansUpdatedCount = 0;
+        let providersRefreshedCount = 0;
+        const missingHost = new PlanCliWorkflowHost({
+            getWorkspaceRoot: () => ws,
+            getPlansConfig: () => ({ plansDir, defaults: { planner: 'claude-code', implementer: 'codex', reviewer: 'claude-code' }, cliRunnerEnabled: enabledRunner }),
+            getOverridePaths: () => ({}),
+            saveOverridePath: () => {},
+            enableCliRunner: () => { enabledRunner = true; },
+            onPlansUpdated: () => { plansUpdatedCount += 1; },
+            onProvidersRefreshNeeded: () => { providersRefreshedCount += 1; },
+            onCliStatusesUpdated: () => {},
+            probeFn: async () => ({ exitCode: 1, stdout: '', stderr: 'ENOENT' }),
+        });
+        const handoff = buildPlanHandoffPrompt(plan, 'implement', { workspaceRoot: ws, overrideProvider: 'codex' });
+        const blockedRes = await missingHost.handleRunPlan(plan, handoff);
+        expect(blockedRes.started).toBe(false);
+        expect(blockedRes.messagePayload.command).toBe('planCliSetupGuide');
+        expect(blockedRes.messagePayload.needsSetup).toBe(true);
+        expect(enabledRunner).toBe(false);
+
+        // Ready CLI auto-enables runner, writes todo/, streams session_id into plan.md, and refreshes providers
+        const homeWithCodex = makeTmpDir();
+        const binPath = path.join(homeWithCodex, '.vscode', 'extensions', 'openai.chatgpt-1.0.0', 'bin', 'windows-x86_64', 'codex.exe');
+        fs.mkdirSync(path.dirname(binPath), { recursive: true });
+        fs.writeFileSync(binPath, '', 'utf8');
+        fs.mkdirSync(path.join(homeWithCodex, '.codex'), { recursive: true });
+        fs.writeFileSync(path.join(homeWithCodex, '.codex', 'auth.json'), '{}', 'utf8');
+
+        let finishExec!: () => void;
+        const readyHost = new PlanCliWorkflowHost({
+            getWorkspaceRoot: () => ws,
+            getPlansConfig: () => ({ plansDir, defaults: { planner: 'claude-code', implementer: 'codex', reviewer: 'claude-code' }, cliRunnerEnabled: enabledRunner }),
+            getOverridePaths: () => ({ codex: binPath }),
+            saveOverridePath: () => {},
+            enableCliRunner: () => { enabledRunner = true; },
+            getCodexHomeDir: () => path.join(homeWithCodex, '.codex'),
+            onPlansUpdated: () => { plansUpdatedCount += 1; },
+            onProvidersRefreshNeeded: () => { providersRefreshedCount += 1; },
+            onCliStatusesUpdated: () => {},
+            probeFn: async () => ({ exitCode: 0, stdout: 'codex-cli 0.173.0', stderr: '' }),
+            executor: async (_spec, _sig, onProgress) => {
+                onProgress?.({ sessionId: 'codex:live-thread-1', message: 'Editing src/app.ts', stream: 'stdout' });
+                await new Promise<void>((r) => { finishExec = r; });
+                return { exitCode: 0, stdout: 'Done', stderr: '' };
+            },
+        });
+        const runRes = await readyHost.handleRunPlan(plan, handoff, { ignoreAuthWarning: true });
+        expect(runRes.started).toBe(true);
+        expect(enabledRunner).toBe(true);
+        finishExec();
+        await new Promise(r => setTimeout(r, 30));
+
+        const updatedPlan = parsePlanMarkdown(fs.readFileSync(created.planPath, 'utf8'), { filePath: created.planPath, workspaceRoot: ws });
+        expect(updatedPlan.status).toBe('in_progress');
+        expect(updatedPlan.linkedSessions.implementer).toBe('codex:live-thread-1');
+        expect(plansUpdatedCount).toBeGreaterThan(0);
+        expect(providersRefreshedCount).toBeGreaterThan(0);
     });
 });

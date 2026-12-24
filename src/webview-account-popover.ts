@@ -63,8 +63,18 @@ export interface AccountSnapshot {
     credits?: { creditType: string; creditAmount: number | null }[];
     /** Optional per-pool implied quota value summary keyed by pool (`gemini`, `premium`). */
     quotaCapsByPool?: Record<string, string>;
+    /** Weekly (7d) pool snapshots for cached-account timer tracking across restarts/account switches. */
+    weeklyPools?: WeeklyPoolSnapshot[];
     /** Optional provider identifier for multi-AI accounts (`antigravity`, `codex`, `claude-code`). */
     provider?: 'antigravity' | 'codex' | 'claude-code';
+}
+
+export interface WeeklyPoolSnapshot {
+    pool: 'gemini' | 'premium' | string;
+    label: string;
+    resetTime: string;
+    resetAtMs?: number | null;
+    remainingPercent?: number | null;
 }
 
 export interface AccountStatusPanelOptions {
@@ -376,11 +386,22 @@ export function buildAccountStatusPanel(
             }
 
             const isHashedEmail = isHashedAcctEmail(snap.email);
-            const displayedName = privacyMasked && !isExternalProvider
-                ? `${tReg('privacy.maskedToken')} #${si + 1}`
+            const baseProviderTitle = snap.provider === 'codex'
+                ? 'Codex (ChatGPT)'
+                : (snap.provider === 'claude-code' ? 'Claude Code' : '');
+            const hasPersonalExternalIdentity = isExternalProvider && Boolean(
+                (snap.email && !snap.email.startsWith('Local CLI'))
+                || (snap.name && baseProviderTitle && snap.name !== baseProviderTitle),
+            );
+            const displayedName = privacyMasked
+                ? (isExternalProvider ? (baseProviderTitle || snap.name) : `${tReg('privacy.maskedToken')} #${si + 1}`)
                 : snap.name || (isHashedEmail ? shortHashedAcctLabel(snap.email) : '—');
-            const displayedEmail = privacyMasked && !isExternalProvider
-                ? (isHashedEmail ? tReg('privacy.maskedToken') : (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken')))
+            const displayedEmail = privacyMasked
+                ? (isExternalProvider
+                    ? (hasPersonalExternalIdentity
+                        ? (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken'))
+                        : snap.email)
+                    : (isHashedEmail ? tReg('privacy.maskedToken') : (snap.email?.trim() ? maskAccountText(snap.email) : tReg('privacy.maskedToken'))))
                 : (isHashedEmail ? 'Sign in once to show Google email' : snap.email);
 
             return `<div class="acct-card${isCachedAccountReady ? ' is-ready' : ''}"${snap.provider ? ` data-acct-provider="${esc(snap.provider)}"` : ''}>

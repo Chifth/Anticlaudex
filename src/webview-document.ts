@@ -85,11 +85,14 @@ import { getRequestsTabStyles } from './webview-requests-styles';
 import { getSessionsStyles } from './webview-sessions-styles';
 import { getPlansSectionStyles } from './webview-plans-section';
 import {
+    LOW_QUOTA_HANDOFF_THRESHOLD_PCT,
     collectProviderQuotaStandings,
+    detectAvailableProviders,
     recommendProviderByQuota,
+    type PlanDefaultRoles,
     type RoadmapSnapshot,
 } from './providers/plan-orchestrator';
-import type { CliDetectionResult } from './providers/plan-cli-runner';
+import type { CliDetectionResult, PlanRunState } from './providers/plan-cli-runner';
 import {
     allocateWaffle400,
     buildContextTabContent,
@@ -152,6 +155,7 @@ import {
     type MonitorStaleState,
     type SwarmOverviewDisplayData,
 } from './webview-overview-tab';
+import type { ActiveQuotaAlertBannerItem } from './core/quota-alert-coordinator';
 import type { SwarmGroupCostSummary, SwarmTopologySnapshot } from './core/swarm-registry';
 import type { ContextDisplayBasis } from './core/context-display';
 import { projectQuotaDisplay, type QuotaDirectionMode, type QuotaRunwayEstimate, type QuotaWindowMode, type WeeklyQuotaRunwayEstimate } from './quota-runway';
@@ -203,12 +207,13 @@ import {
     type SubscriptionPlanPresetId,
 } from './core/pricing-validation';
 import type { SubscriptionConfig } from './cli-usage-scanner';
-import type {
-    AgentActivityStateMap,
-    AntigravityPoolContexts,
-    ClaudeBridgeInstallStatus,
-    MultiProviderSnapshot,
-    ProviderCacheSizes,
+import {
+    redactExternalProvidersForPrivacy,
+    type AgentActivityStateMap,
+    type AntigravityPoolContexts,
+    type ClaudeBridgeInstallStatus,
+    type MultiProviderSnapshot,
+    type ProviderCacheSizes,
 } from './providers/types';
 import {
     buildExternalProviderAccountSnapshots,
@@ -329,6 +334,7 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     cdpStatus?: CdpStatus | null;
     updateStatus?: UpdateStatusView | UpdateCheckResult | null;
     lowQuotaWarning?: LowQuotaWarningState | null;
+    quotaAlerts?: ActiveQuotaAlertBannerItem[] | null;
     turnCacheInfo?: UserTurnCacheSummary | null;
     watermarks?: ContextDualWatermark | null;
     speedSample?: SpeedSampleEvaluation | null;
@@ -379,7 +385,9 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
     roadmapPlans?: RoadmapSnapshot | null;
     planCliStatuses?: CliDetectionResult[] | null;
+    planRunStates?: Record<string, PlanRunState> | null;
     planCliRunnerEnabled?: boolean;
+    planGuideDismissed?: boolean;
 }
 
 export interface MonitorDocumentBuildParams extends MonitorDocumentV1175Extras {
@@ -559,6 +567,7 @@ function resolveExtras(params: MonitorDocumentBuildParams): MonitorDocumentV1175
         cdpStatus: pick('cdpStatus'),
         updateStatus: pick('updateStatus'),
         lowQuotaWarning: pick('lowQuotaWarning'),
+        quotaAlerts: pick('quotaAlerts'),
         turnCacheInfo: pick('turnCacheInfo'),
         watermarks: pick('watermarks'),
         speedSample: pick('speedSample'),
@@ -610,6 +619,11 @@ function resolveExtras(params: MonitorDocumentBuildParams): MonitorDocumentV1175
         agentActivityState: pick('agentActivityState'),
         providerFilter: pick('providerFilter') ?? appS?.dashboardProviderFilter,
         claudeBridgeStatus: pick('claudeBridgeStatus'),
+        roadmapPlans: pick('roadmapPlans'),
+        planCliStatuses: pick('planCliStatuses'),
+        planRunStates: pick('planRunStates'),
+        planCliRunnerEnabled: pick('planCliRunnerEnabled'),
+        planGuideDismissed: pick('planGuideDismissed'),
     };
 }
 
@@ -1631,7 +1645,11 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         extras = resolveExtras(params);
         display = currentDisplayMetadata(extras) ?? display;
     }
-    const rawExternalProviders = extras.externalProviders ?? params.externalProviders ?? null;
+    const privacyMasked = extras.privacyMasked !== false;
+    const rawExternalProviders = redactExternalProvidersForPrivacy(
+        extras.externalProviders ?? params.externalProviders ?? null,
+        privacyMasked,
+    ) ?? null;
     const providerFilter: DashboardProviderFilter = normalizeDashboardProviderFilter(
         extras.providerFilter ?? extras.appSettings?.dashboardProviderFilter ?? params.settings?.dashboardProviderFilter,
     );
@@ -1678,7 +1696,6 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         ? (usage ? [usage] : [])
         : (params.allTrajectoryUsages ?? (usage ? [usage] : []));
     const allTrajectories = isExternalOnlyFilter ? [] : (params.allTrajectories ?? []);
-    const privacyMasked = extras.privacyMasked !== false;
     const rawUser = isExternalOnlyFilter
         ? null
         : (params.userInfo !== undefined ? params.userInfo : (params.userStatus?.userInfo ?? null));
@@ -1890,6 +1907,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
             displayCurrency,
             quotaNotificationThreshold,
             lowQuotaWarning: isExternalOnlyFilter ? undefined : extras.lowQuotaWarning,
+            quotaAlerts: extras.quotaAlerts ?? null,
             turnCacheInfo: isExternalOnlyFilter ? undefined : extras.turnCacheInfo,
             watermarks: isExternalOnlyFilter ? undefined : extras.watermarks,
             speedSample: isExternalOnlyFilter ? undefined : extras.speedSample,
@@ -1972,21 +1990,54 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         displayIdentities: extras.displayIdentities,
         activeCascadeId: resolvedActiveCascadeId ?? undefined,
     };
+    const planAppSettings = extras.appSettings as Record<string, unknown> | undefined;
+    const planLowQuotaThresholdPct = typeof quotaNotificationThreshold === 'number' && quotaNotificationThreshold > 0
+        ? Math.max(10, Math.min(50, quotaNotificationThreshold))
+        : LOW_QUOTA_HANDOFF_THRESHOLD_PCT;
+    const planDefaultRoles: PlanDefaultRoles = {
+        planner: (planAppSettings?.planDefaultPlanner === 'claude-code' || planAppSettings?.planDefaultPlanner === 'antigravity' || planAppSettings?.planDefaultPlanner === 'codex')
+            ? planAppSettings.planDefaultPlanner
+            : 'claude-code',
+        implementer: (planAppSettings?.planDefaultImplementer === 'claude-code' || planAppSettings?.planDefaultImplementer === 'antigravity' || planAppSettings?.planDefaultImplementer === 'codex')
+            ? planAppSettings.planDefaultImplementer
+            : 'antigravity',
+        reviewer: (planAppSettings?.planDefaultReviewer === 'claude-code' || planAppSettings?.planDefaultReviewer === 'antigravity' || planAppSettings?.planDefaultReviewer === 'codex')
+            ? planAppSettings.planDefaultReviewer
+            : 'codex',
+    };
+    const planAvailSummary = detectAvailableProviders({
+        externalProviders,
+        cliStatuses: extras.planCliStatuses ?? null,
+        enableClaudeCode: planAppSettings?.enableClaudeCode !== false,
+        enableCodex: planAppSettings?.enableCodex !== false,
+    });
     const planStandings = collectProviderQuotaStandings({
         externalProviders,
         quotaSummary,
         modelConfigs,
+        cliStatuses: extras.planCliStatuses ?? null,
+        enableClaudeCode: planAppSettings?.enableClaudeCode !== false,
+        enableCodex: planAppSettings?.enableCodex !== false,
+        lowQuotaThresholdPct: planLowQuotaThresholdPct,
     });
+    const planGuideDismissed = Boolean(extras.planGuideDismissed ?? planAppSettings?.planGuideDismissed);
     const chatOptionsWithPlans = {
         ...chatOptions,
         roadmapPlans: extras.roadmapPlans ?? null,
+        planStandings,
         planRecommendations: {
             planner: recommendProviderByQuota('planner', planStandings),
             implementer: recommendProviderByQuota('implementer', planStandings),
             reviewer: recommendProviderByQuota('reviewer', planStandings),
         },
+        planDefaultRoles,
+        planAvailableProviders: planAvailSummary.available,
+        planLowQuotaThresholdPct,
+        planGuideDismissed,
         planCliStatuses: extras.planCliStatuses ?? null,
+        planRunStates: extras.planRunStates ?? null,
         planCliRunnerEnabled: Boolean(extras.planCliRunnerEnabled),
+        plansPrivacyMasked: privacyMasked && display.displayPolicy !== 'local',
     };
     const chatsHtml = buildSessionsDashboardContent(
         allTrajectories, usage, gmSummary, gmConversations, workspaceUri, undefined, chatOptionsWithPlans,

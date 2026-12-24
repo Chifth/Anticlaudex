@@ -625,7 +625,17 @@ export type SidecarActionCommand =
     | 'linkPlanSession'
     | 'buildPlanHandoff'
     | 'previewPlanCliCommand'
+    | 'runPlanCli'
+    | 'cancelPlanCliRun'
+    | 'openCliSetupGuide'
+    | 'recheckPlanCliTools'
+    | 'installPlanCliTool'
+    | 'setPlanCliPath'
     | 'openPlanFile'
+    | 'openRoadmapFile'
+    | 'openExecutionLog'
+    | 'cleanCompletedPlans'
+    | 'acknowledgeQuotaAlert'
     | (string & {});
 
 export interface SidecarActionRequest {
@@ -1077,7 +1087,7 @@ export const SETTINGS_ENUM_VALUES: Record<string, readonly string[]> = {
     planDefaultReviewer: ['claude-code', 'antigravity', 'codex'],
     cdpOverlayFontSize: ['compact', 'normal', 'large'],
 };
-const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue enableClaudeCode enableCodex claudeUsageApiEnabled planCliRunnerEnabled'.split(' '));
+const BOOL_KEYS = new Set('showContext showQuota showResetCountdown showAiCredits showSpeed showCacheHit showSessionCost showModelInternalId lockToMainAgent appComposerRingEnabled appTopBarEnabled autoCheckUpdates showNativeHudBar appShowNativeHudBar ideShowNativeHudBar nativeHudAutoHideOnOverview showPanelHoverTooltips a11yPatternOverlay cdpOverlayHighContrast showQuotaValue statusBarShowQuotaValue enableClaudeCode enableCodex claudeUsageApiEnabled planCliRunnerEnabled planGuideDismissed'.split(' '));
 const INT_BOUNDS = SETTINGS_INT_BOUNDS;
 const ENUM_VALUES = SETTINGS_ENUM_VALUES;
 const CUSTOM_VALIDATORS: Record<string, (v: unknown) => { ok: true; value: unknown } | { ok: false; error: string }> = {

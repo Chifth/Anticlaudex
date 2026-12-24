@@ -13,6 +13,7 @@ import {
     vi,
 } from 'vitest';
 import { buildRawStepFingerprint, classifyStep } from '../src/activity/helpers';
+import { clearLiveAccountEmailsForTesting } from '../src/core/v2-state-projection';
 import { projectionWindowId } from '../src/app/sidecar-types';
 import { createCdpAmbientOverlayManager } from '../src/app/cdp-injector';
 import {
@@ -3049,6 +3050,111 @@ describe('[w1b-app-runtime-hardening]', () => {
                 } finally {
                     vi.useRealTimers();
                 }
+            });
+
+            it('hydrates cached account identities across Sidecar restarts via encrypted vault and handles acknowledgeQuotaAlert', async () => {
+                const stateDir = makeTempDir('acm-sidecar-vault-alerts-');
+                const statePath = path.join(stateDir, 'state-v1.json');
+
+                // First run signed in as Alice with weekly Gemini quota at 26% (<=30%)
+                const p1 = createSidecarRuntimeProvider({
+                    statePath,
+                    version: '2.0.1',
+                    autoStart: true,
+                    disableCliScan: true,
+                    enableAutoUpdateCheck: false,
+                    deps: makeWave2ADeps({
+                        fetchFullUserStatus: async () => ({
+                            configs: [],
+                            userInfo: makeSentinelUserInfo({ email: 'alice@example.com', name: 'Alice Dev' }),
+                        }),
+                        fetchUserQuotaSummary: async () => ({
+                            groups: [{
+                                pool: 'gemini',
+                                displayName: 'Gemini Models',
+                                weekly: {
+                                    bucketId: 'gemini-weekly',
+                                    window: 'weekly',
+                                    displayName: 'Weekly',
+                                    remainingFraction: 0.26,
+                                    resetTime: new Date(Date.now() + 48 * 3600_000).toISOString(),
+                                    resetAt: Date.now() + 48 * 3600_000,
+                                },
+                                buckets: [],
+                            }],
+                        }),
+                        getAllTrajectories: async () => [makeTrajectory()],
+                    }),
+                });
+                providers.push(p1);
+
+                await p1.pollNow(true);
+                await p1.dispose();
+                clearLiveAccountEmailsForTesting();
+
+                // Second run signed in as Bob (Alice is cached & logged out; simulate cold restart!)
+                const p2 = createSidecarRuntimeProvider({
+                    statePath,
+                    version: '2.0.1',
+                    autoStart: true,
+                    disableCliScan: true,
+                    enableAutoUpdateCheck: false,
+                    deps: makeWave2ADeps({
+                        fetchFullUserStatus: async () => ({
+                            configs: [],
+                            userInfo: makeSentinelUserInfo({ email: 'bob@example.com', name: 'Bob Dev' }),
+                        }),
+                        fetchUserQuotaSummary: async () => ({
+                            groups: [{
+                                pool: 'gemini',
+                                displayName: 'Gemini Models',
+                                weekly: {
+                                    bucketId: 'gemini-weekly',
+                                    window: 'weekly',
+                                    displayName: 'Weekly',
+                                    remainingFraction: 0.24,
+                                    resetTime: new Date(Date.now() + 48 * 3600_000).toISOString(),
+                                    resetAt: Date.now() + 48 * 3600_000,
+                                },
+                                buckets: [],
+                            }],
+                        }),
+                        getAllTrajectories: async () => [makeTrajectory()],
+                    }),
+                });
+                providers.push(p2);
+
+                await p2.pollNow(true);
+
+                await p2.handleAction({
+                    command: 'setPrivacyMask',
+                    masked: false,
+                    windowId: projectionWindowId(fixtureSession),
+                });
+                const unmasked = await p2.getSnapshot({ subject: fixtureSession, viewMode: 'aux', includeTabs: true });
+                const snaps = (unmasked.data as { accountSnapshots: Array<{ email: string; name: string }> }).accountSnapshots;
+                const alice = snaps.find(s => s.email === 'alice@example.com');
+                expect(alice).toBeTruthy();
+                expect(alice?.name).toBe('Alice Dev');
+
+                // Encrypted vault exists cleanly with zero plaintext emails in stateDir
+                const encText = fs.readFileSync(path.join(stateDir, 'account-identities.enc'), 'utf8');
+                expect(encText).not.toContain('alice@example.com');
+
+                // Overview HTML renders the weekly <=30% alert with Acknowledge button, and acknowledging removes it
+                const ovHtml = String((unmasked.tabs as Record<string, unknown>)?.overview || '');
+                expect(ovHtml).toContain('data-action="acknowledgeQuotaAlert"');
+                const m = ovHtml.match(/data-action="acknowledgeQuotaAlert" data-alert-key="([^"]+)"/);
+                expect(m?.[1]).toBeTruthy();
+
+                const ackRes = await p2.handleAction({
+                    command: 'acknowledgeQuotaAlert',
+                    alertKey: m![1],
+                    stage: 'warn30',
+                });
+                expect(ackRes.ok).toBe(true);
+                const afterAck = await p2.getSnapshot({ subject: fixtureSession, viewMode: 'aux', includeTabs: true });
+                expect(String((afterAck.tabs as Record<string, unknown>)?.overview || '')).not.toContain(m![1]);
             });
         });
     });

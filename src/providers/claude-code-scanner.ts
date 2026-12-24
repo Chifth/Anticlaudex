@@ -453,6 +453,33 @@ interface ClaudeConfigCacheEntry {
     snapshot: ClaudeUsageCacheSnapshot | null;
     autoCompactWindows: Record<string, number>;
     featureDefaultCompactWindows: Record<string, number>;
+    accountIdentity: { email?: string; name?: string; planType?: string } | null;
+}
+
+function extractClaudeAccountIdentity(
+    root: Record<string, unknown> | null,
+): { email?: string; name?: string; planType?: string } | null {
+    const oa = asRecord(root?.oauthAccount);
+    if (!oa) { return null; }
+    const email = typeof oa.emailAddress === 'string' && oa.emailAddress.trim()
+        ? oa.emailAddress.trim()
+        : undefined;
+    const fullName = typeof oa.fullName === 'string' && oa.fullName.trim() ? oa.fullName.trim() : '';
+    const displayName = typeof oa.displayName === 'string' && oa.displayName.trim() ? oa.displayName.trim() : '';
+    const name = fullName || displayName || undefined;
+    const rawTier = (
+        typeof oa.organizationRateLimitTier === 'string' ? oa.organizationRateLimitTier
+            : (typeof oa.userRateLimitTier === 'string' ? oa.userRateLimitTier : '')
+    ).trim().toLowerCase();
+    let planType: string | undefined;
+    if (rawTier.includes('max_20x')) { planType = 'Max 20x'; }
+    else if (rawTier.includes('max_5x')) { planType = 'Max 5x'; }
+    else if (rawTier.includes('max') || rawTier.includes('raven')) { planType = 'Max'; }
+    else if (rawTier.includes('pro')) { planType = 'Pro'; }
+    else if (rawTier.includes('team')) { planType = 'Team'; }
+    else if (rawTier.includes('enterprise')) { planType = 'Enterprise'; }
+    if (!email && !name && !planType) { return null; }
+    return { ...(email ? { email } : {}), ...(name ? { name } : {}), ...(planType ? { planType } : {}) };
 }
 
 function extractClaudeUsageCacheSnapshot(raw: unknown, fallbackMtimeMs: number): ClaudeUsageCacheSnapshot | null {
@@ -500,6 +527,7 @@ export class ClaudeCodeScanner {
         quotaCache: ClaudeUsageCacheSnapshot | null;
         autoCompactWindows: Record<string, number>;
         featureDefaultCompactWindows: Record<string, number>;
+        accountIdentity: { email?: string; name?: string; planType?: string } | null;
     } {
         const candidates = new Set<string>();
         for (const root of roots) {
@@ -516,6 +544,7 @@ export class ClaudeCodeScanner {
         }
 
         let newest: ClaudeUsageCacheSnapshot | null = null;
+        let resolvedIdentity: { email?: string; name?: string; planType?: string } | null = null;
         const mergedCompactWindows: Record<string, number> = {};
         const mergedFeatureDefaults: Record<string, number> = {};
         for (const candidate of candidates) {
@@ -527,10 +556,12 @@ export class ClaudeCodeScanner {
                 let snapshot: ClaudeUsageCacheSnapshot | null;
                 let compactMap: Record<string, number>;
                 let featureMap: Record<string, number>;
+                let accountIdentity: { email?: string; name?: string; planType?: string } | null;
                 if (cachedEntry && cachedEntry.mtimeMs === st.mtimeMs && cachedEntry.size === st.size) {
                     snapshot = cachedEntry.snapshot;
                     compactMap = cachedEntry.autoCompactWindows;
                     featureMap = cachedEntry.featureDefaultCompactWindows;
+                    accountIdentity = cachedEntry.accountIdentity;
                 } else {
                     const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
                     const parsedRec = asRecord(parsed);
@@ -539,6 +570,7 @@ export class ClaudeCodeScanner {
                         : { explicit: {}, featureDefault: {} };
                     compactMap = extracted.explicit;
                     featureMap = extracted.featureDefault;
+                    accountIdentity = extractClaudeAccountIdentity(parsedRec);
                     snapshot = extractClaudeUsageCacheSnapshot(parsed, st.mtimeMs);
                     this.claudeConfigCache.set(candidate, {
                         mtimeMs: st.mtimeMs,
@@ -546,10 +578,14 @@ export class ClaudeCodeScanner {
                         snapshot,
                         autoCompactWindows: compactMap,
                         featureDefaultCompactWindows: featureMap,
+                        accountIdentity,
                     });
                 }
                 Object.assign(mergedCompactWindows, compactMap);
                 Object.assign(mergedFeatureDefaults, featureMap);
+                if (accountIdentity && !resolvedIdentity) {
+                    resolvedIdentity = accountIdentity;
+                }
                 if (snapshot && (!newest || snapshot.fetchedAtMs > newest.fetchedAtMs)) {
                     newest = snapshot;
                 }
@@ -561,6 +597,7 @@ export class ClaudeCodeScanner {
             quotaCache: newest,
             autoCompactWindows: mergedCompactWindows,
             featureDefaultCompactWindows: mergedFeatureDefaults,
+            accountIdentity: resolvedIdentity,
         };
     }
 
@@ -741,6 +778,7 @@ export class ClaudeCodeScanner {
             quotaCache: fileUsageCache,
             autoCompactWindows: configCompactWindows,
             featureDefaultCompactWindows,
+            accountIdentity,
         } = this.readClaudeConfigUsageCache(roots, options);
         // The opt-in usage API snapshot and Claude Code's own `.claude.json` cache carry the
         // same payload shape; whichever was fetched last wins.
@@ -1041,6 +1079,7 @@ export class ClaudeCodeScanner {
             ? {
                 provider: 'claude-code',
                 label: 'Claude Code',
+                ...(accountIdentity?.planType ? { planType: accountIdentity.planType } : {}),
                 fiveHour,
                 weekly,
                 source: preferCache && usedCache ? 'live' : (usedBridge ? 'bridge' : 'live'),
@@ -1065,6 +1104,7 @@ export class ClaudeCodeScanner {
             todayTotals,
             periodUsage,
             sessionCostUsd,
+            ...(accountIdentity ? { accountIdentity } : {}),
             isRunning,
             lastCompletedAtMs: maxCompletedAtMs > 0 ? maxCompletedAtMs : null,
             runningSessionId,

@@ -105,7 +105,7 @@ export class ProviderCacheSizeScanner {
 
     scan(options: CacheSizeScanOptions = {}): ProviderCacheSizes {
         const nowMs = options.nowMs ?? Date.now();
-        const ttlMs = options.ttlMs ?? 60_000;
+        const ttlMs = options.ttlMs ?? 5 * 60_000;
         const home = (options.homedir ?? os.homedir)();
 
         const agyRoot = options.antigravityRoot?.trim() || path.join(home, '.gemini', 'antigravity');

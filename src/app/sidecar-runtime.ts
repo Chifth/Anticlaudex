@@ -46,6 +46,22 @@ import { ActivityTracker, type ActivitySummary, type StepEvent } from '../activi
 import { loadActivityHistory } from '../activity/persistence';
 import type { AccountSnapshot, ResetPool } from '../webview-account-popover';
 import { quotaGroupAt } from '../webview-profile-tab';
+import {
+    hydrateAccountSnapshotIdentities,
+    loadAccountIdentityVault,
+    saveAccountIdentityToVault,
+} from '../core/account-identity-vault';
+import {
+    acknowledgeQuotaAlert,
+    collectQuotaAlertObservations,
+    evaluateAndClaimQuotaAlerts,
+    extractWeeklyPoolsFromSummary,
+    readActiveQuotaAlertBanners,
+    toZeroPiiAccountKey,
+    type AckableQuotaAlertStage,
+    type ActiveQuotaAlertBannerItem,
+} from '../core/quota-alert-coordinator';
+import { isHashedAccountId, type AccountIdentityRecord } from '../core/quota-reset-notification';
 import { quotaHealth } from '../client/browser/cdp-overlay-types';
 import {
     inspectContextFileReadOnly,
@@ -67,21 +83,28 @@ import {
     setupClaudeStatuslineBridge,
 } from '../providers/claude-bridge-setup';
 import {
+    LOW_QUOTA_HANDOFF_THRESHOLD_PCT,
     assignPlanRole,
     buildPlanHandoffPrompt,
+    cleanCompletedPlans,
+    collectProviderQuotaStandings,
     createPlanScaffold,
+    detectAvailableProviders,
     isPathInsideDir,
     linkPlanSession,
-    nextFreePlanId,
     normalizeOrchestratorProvider,
     normalizePlanStatus,
+    recommendProviderByQuota,
     redactRoadmapPlansForPrivacy,
+    resolveEffectiveRoleDefaults,
     resolvePlanFilePath,
     resolvePlansConfig,
     resolvePlansDir,
     scanRoadmapPlans,
     togglePlanCheckbox,
     updatePlanStatus,
+    writePlanHandoffFile,
+    type OrchestratorProvider,
     type PlanHandoffMode,
     type PlanRole,
     type RoadmapSnapshot,
@@ -90,11 +113,21 @@ import {
     buildCliInvocation,
     detectAllCliTools,
     PlanCliProbeScheduler,
+    PlanCliWorkflowHost,
+    redactCliStatusesForPrivacy,
+    redactPlanRunStatesForPrivacy,
     resolveCliProfile,
+    validateCliOverridePath,
     type CliDetectionResult,
+    type CliInstallMethodId,
+    type PlanRunState,
 } from '../providers/plan-cli-runner';
-import type { ClaudeBridgeInstallStatus, DashboardProviderFilter } from '../providers/types';
-import type { MultiProviderSnapshot } from '../providers/types';
+import {
+    redactExternalProvidersForPrivacy,
+    type ClaudeBridgeInstallStatus,
+    type DashboardProviderFilter,
+    type MultiProviderSnapshot,
+} from '../providers/types';
 import { CascadeStatus, MAX_BACKOFF_INTERVAL_MS, MAX_DISCOVERY_BACKOFF_MS } from '../constants';
 import {
     advanceBranchStepPeak,
@@ -574,11 +607,14 @@ export interface MonitorDocumentV1175Extras extends Partial<DisplayMetadata> {
     showQuotaValue?: boolean;
     showPanelHoverTooltips?: boolean;
     externalProviders?: MultiProviderSnapshot | null;
+    quotaAlerts?: ActiveQuotaAlertBannerItem[] | null;
     providerFilter?: DashboardProviderFilter;
     claudeBridgeStatus?: ClaudeBridgeInstallStatus | null;
     roadmapPlans?: RoadmapSnapshot | null;
     planCliStatuses?: CliDetectionResult[] | null;
+    planRunStates?: Record<string, PlanRunState> | null;
     planCliRunnerEnabled?: boolean;
+    planGuideDismissed?: boolean;
 }
 
 /**
@@ -1701,6 +1737,9 @@ export function createSidecarRuntimeProvider(
     const trajectoriesGuard = new StaleCacheGuard<TrajectorySummary[]>();
 
     // ── Multi-Account, Billing Days & Shared Settings State ──────────────────
+    const sidecarStateDir = path.dirname(durableState.getFilePath());
+    const vaultAccountIdentities = new Map<string, AccountIdentityRecord>();
+    let lastQuotaAlerts: ActiveQuotaAlertBannerItem[] = [];
     let accountSnapshots = new Map<string, AccountSnapshot>();
     let billingDaysMap: Record<string, number> = {};
     let currentAccountEmail = gmTracker.getCurrentAccount();
@@ -1791,8 +1830,57 @@ export function createSidecarRuntimeProvider(
     let lastExternalProviders: MultiProviderSnapshot | null = null;
     let lastRoadmapPlans: RoadmapSnapshot | null = null;
     let lastPlanCliStatuses: CliDetectionResult[] | null = null;
+    let lastPlanCliRunStates: Record<string, PlanRunState> = {};
     const planCliProbeScheduler = new PlanCliProbeScheduler({
         probeAll: (overrides) => detectAllCliTools(overrides),
+    });
+    const resolveActiveWsRoot = (): string => {
+        const rawRoot = windowRoots()[0] ?? '';
+        return rawRoot.startsWith('file://')
+            ? (() => { try { return fileURLToPath(rawRoot); } catch { return ''; } })()
+            : rawRoot;
+    };
+    const planCliWorkflow = new PlanCliWorkflowHost({
+        getWorkspaceRoot: resolveActiveWsRoot,
+        getPlansConfig: () => resolvePlansConfig(appSettings),
+        getOverridePaths: () => appSettings.planCliPaths,
+        saveOverridePath: async (provider, nextPath) => {
+            const nextPaths = { ...(appSettings.planCliPaths ?? {}) };
+            if (!nextPath) { delete nextPaths[provider]; }
+            else { nextPaths[provider] = nextPath; }
+            appSettings.planCliPaths = nextPaths;
+            await persistAppSettingsPatch({ planCliPaths: nextPaths });
+            bumpStateRevision();
+        },
+        enableCliRunner: async () => {
+            appSettings.planCliRunnerEnabled = true;
+            await persistAppSettingsPatch({ planCliRunnerEnabled: true });
+            bumpStateRevision();
+        },
+        getClaudeHomeDir: () => appSettings.claudeHomeDir || undefined,
+        getCodexHomeDir: () => appSettings.codexHomeDir || undefined,
+        isPrivacyMasked: () => isPrivacyMaskedForWindow(activeWindowId),
+        onPlansUpdated: () => {
+            const wsRoot = resolveActiveWsRoot();
+            if (!wsRoot || !fs.existsSync(wsRoot)) { return; }
+            const cfg = resolvePlansConfig(appSettings);
+            lastRoadmapPlans = scanRoadmapPlans(wsRoot, { plansDir: cfg.plansDir, defaults: cfg.defaults, nowMs: deps.now() });
+            bumpStateRevision();
+        },
+        onProvidersRefreshNeeded: () => {
+            if (!disposed) {
+                refreshExternalProviders(true);
+                bumpStateRevision();
+            }
+        },
+        onCliStatusesUpdated: (statuses) => {
+            lastPlanCliStatuses = statuses;
+            bumpStateRevision();
+        },
+        onRunStateChanged: () => {
+            lastPlanCliRunStates = planCliWorkflow.getRunStatesRecord();
+            bumpStateRevision();
+        },
     });
     let lastRunwayPersistMs = 0;
     let runwayStateDirty = false;
@@ -2021,7 +2109,98 @@ export function createSidecarRuntimeProvider(
 
     // ── State Restoration Helpers ────────────────────────────────────────────
 
+    function hydrateSidecarAccountIdentities(): void {
+        const fromVault = loadAccountIdentityVault(sidecarStateDir, durableState.getV2RootDir());
+        for (const [acctId, rec] of fromVault.entries()) {
+            const prev = vaultAccountIdentities.get(acctId);
+            if (!prev || (!prev.name && rec.name)) {
+                vaultAccountIdentities.set(acctId, { email: rec.email, name: rec.name || prev?.name || '' });
+            }
+        }
+        hydrateAccountSnapshotIdentities(
+            accountSnapshots,
+            vaultAccountIdentities,
+            (email) => durableState.accountHmacIdForEmail(email),
+            billingDaysMap,
+        );
+    }
+
+    function rememberSidecarAccountIdentity(email: string, name: string): void {
+        const cleanEmail = (email || '').trim();
+        if (!cleanEmail || isHashedAccountId(cleanEmail)) { return; }
+        const acctId = durableState.accountHmacIdForEmail(cleanEmail);
+        if (!acctId || !isHashedAccountId(acctId)) { return; }
+        const cleanName = (name || '').trim();
+        const prev = vaultAccountIdentities.get(acctId);
+        const rec: AccountIdentityRecord = { email: cleanEmail, name: cleanName || prev?.name || '' };
+        vaultAccountIdentities.set(acctId, rec);
+        saveAccountIdentityToVault(sidecarStateDir, acctId, rec, deps.now(), durableState.getV2RootDir());
+    }
+
+    function backfillSidecarAccountIdentities(): void {
+        for (const snap of accountSnapshots.values()) {
+            if (snap.email && !isHashedAccountId(snap.email)) {
+                rememberSidecarAccountIdentity(snap.email, snap.name || '');
+            }
+        }
+        if (cachedUserInfo?.email && !isHashedAccountId(cachedUserInfo.email)) {
+            rememberSidecarAccountIdentity(cachedUserInfo.email, cachedUserInfo.name || '');
+        }
+    }
+
+    function buildSidecarAlertContext() {
+        hydrateSidecarAccountIdentities();
+        backfillSidecarAccountIdentities();
+        const activeEmail = currentAccountEmail || cachedUserInfo?.email || '';
+        const activeName = cachedUserInfo?.name || '';
+        const activeTier = [cachedUserInfo?.userTierName, cachedUserInfo?.planName].filter(Boolean).join(' · ');
+        return collectQuotaAlertObservations({
+            activeEmail,
+            activeName,
+            activeTier,
+            isCustomModelActive: isCustomModel(currentUsage?.model, currentUsage?.modelDisplayName),
+            quotaSummary: cachedQuotaSummary,
+            externalProviders: lastExternalProviders,
+            accountSnapshots: accountSnapshots.values(),
+            identityMap: vaultAccountIdentities,
+            resolveStableAccountId: (email) => {
+                if (isHashedAccountId(email)) { return email; }
+                return durableState.accountHmacIdForEmail(email) || toZeroPiiAccountKey(email);
+            },
+        });
+    }
+
+    function getSidecarQuotaAlerts(privacyMasked: boolean): ActiveQuotaAlertBannerItem[] {
+        const ctx = buildSidecarAlertContext();
+        return readActiveQuotaAlertBanners({
+            stateDir: sidecarStateDir,
+            identityMap: ctx.identityMap,
+            liveAccountIds: ctx.liveAccountIds,
+            privacyMasked,
+            nowMs: deps.now(),
+        });
+    }
+
+    function evaluateSidecarQuotaAlerts(nowMs = deps.now()): void {
+        const ctx = buildSidecarAlertContext();
+        const prevSig = JSON.stringify(lastQuotaAlerts.map(a => `${a.alertKey}:${a.kind}:${a.stage ?? ''}`));
+        const res = evaluateAndClaimQuotaAlerts({
+            stateDir: sidecarStateDir,
+            surface: 'app',
+            observations: ctx.observations,
+            identityMap: ctx.identityMap,
+            privacyMasked: false,
+            nowMs,
+        });
+        lastQuotaAlerts = res.activeAlerts;
+        const nextSig = JSON.stringify(lastQuotaAlerts.map(a => `${a.alertKey}:${a.kind}:${a.stage ?? ''}`));
+        if (prevSig !== nextSig) {
+            bumpStateRevision();
+        }
+    }
+
     function restoreAccountSnapshotsFromDisk(): void {
+        hydrateSidecarAccountIdentities();
         const saved = globalState.get<AccountSnapshot[] | null>('accountSnapshots', null);
         if (!saved || !Array.isArray(saved)) { return; }
         const prevActive = currentAccountEmail;
@@ -2042,6 +2221,7 @@ export function createSidecarRuntimeProvider(
             });
         }
         accountSnapshots = nextMap;
+        hydrateSidecarAccountIdentities();
     }
 
     function restoreBillingDaysFromDisk(): void {
@@ -2602,6 +2782,7 @@ export function createSidecarRuntimeProvider(
         }
         const nextPlanSig = planSigOf(lastRoadmapPlans);
         const nextSig = providerSig(snap);
+        evaluateSidecarQuotaAlerts(deps.now());
         if (prevSig !== nextSig || prevPlanSig !== nextPlanSig) {
             bumpStateRevision();
         }
@@ -4002,11 +4183,13 @@ export function createSidecarRuntimeProvider(
         }
         for (const [k, s] of accountSnapshots) { if (k !== email && s.isActive) { accountSnapshots.set(k, { ...s, isActive: false }); } }
         const validCredits = currentAICredits(userInfo.availableCredits || []).flatMap(c => c.creditAmount === null ? [] : [{ creditType: c.creditType, creditAmount: c.creditAmount }]);
+        const nextWeeklyPools = extractWeeklyPoolsFromSummary(cachedQuotaSummary) ?? oldSnap?.weeklyPools;
         accountSnapshots.set(email, {
             email, name: userInfo.name || '', planName: userInfo.planName || '', tierName: userInfo.userTierName || '',
-            earliestResetTime: allResetTimes[0] || '', allResetTimes, resetPools, isActive: true, lastSeen: new Date(nowMs).toISOString(),
+            earliestResetTime: allResetTimes[0] || '', allResetTimes, resetPools, ...(nextWeeklyPools ? { weeklyPools: nextWeeklyPools } : {}), isActive: true, lastSeen: new Date(nowMs).toISOString(),
             credits: validCredits.length ? validCredits : undefined,
         });
+        rememberSidecarAccountIdentity(email, userInfo.name || '');
         persistAccountSnapshots();
     }
 
@@ -4203,12 +4386,20 @@ export function createSidecarRuntimeProvider(
                 cachedQuotaSummary = quotaRes.value;
                 cachedQuotaSummaryFromVerifiedCli = false;
                 lastLsQuotaAtMs = deps.now();
+                const activeSnapEmail = cachedUserInfo?.email?.trim() || currentAccountEmail;
+                const liveWeeklyPools = extractWeeklyPoolsFromSummary(cachedQuotaSummary);
+                if (activeSnapEmail && liveWeeklyPools && accountSnapshots.has(activeSnapEmail)) {
+                    const curSnap = accountSnapshots.get(activeSnapEmail)!;
+                    accountSnapshots.set(activeSnapEmail, { ...curSnap, weeklyPools: liveWeeklyPools });
+                    persistAccountSnapshots();
+                }
                 if (
                     cachedModelConfigs.length > 0
                     && (userInfoVerifiedGeneration === modelMetadataGeneration || !(cachedUserInfo?.email || currentAccountEmail))
                 ) {
                     recordQuotaRunways(cachedModelConfigs, deps.now());
                 }
+                evaluateSidecarQuotaAlerts(deps.now());
             } else {
                 maybeTriggerAutoAgyUsageFallback(deps.now());
             }
@@ -5020,6 +5211,7 @@ export function createSidecarRuntimeProvider(
             Object.entries(weeklyQuotaRunways).map(([k, v]) => `${k}:${v.status}:${v.coverage.activeHours}`),
             latestPromptCacheTtl ? `${latestPromptCacheTtl.ttlEstimateState}:${latestPromptCacheTtl.measuredCacheState}` : '',
             activeRecoveryBrief?.eventKey ?? '', cachedQuotaSummary, cachedOrchestratorSettings, gmSig,
+            lastQuotaAlerts.map(a => `${a.alertKey}:${a.kind}:${a.stage ?? ''}`),
             [activityChangeSeq, act?.totalUserInputs, act?.totalReasoning, act?.totalToolCalls, act?.totalErrors, act?.totalCheckpoints, act?.estSteps, act?.recentSteps?.length, act?.recentSteps?.[0]?.stepFingerprint || act?.recentSteps?.[0]?.timestamp || ''],
             [dailyLedger.dateKey, dailyLedger.getTodayActive().map(b => `${b.accountEmail}:${b.totalCalls}:${b.totalInputTokens}:${b.totalOutputTokens}:${b.totalCacheRead}:${b.totalEstimatedCost.toFixed(6)}`), dailyLedger.getSettledEntries().map(s => `${s.accountEmail}:${s.settledAt}:${s.totalCalls}:${s.totalInputTokens}:${s.totalOutputTokens}:${s.totalEstimatedCost.toFixed(6)}`)],
             cachedCliDays.map(d => `${d.date}:${d.calls}:${d.totalTokens}:${d.estimatedCost.toFixed(6)}`),
@@ -5414,6 +5606,7 @@ export function createSidecarRuntimeProvider(
                             baselineExpiredPoolsForAccount(snap.email);
                         }
                     }
+                    evaluateSidecarQuotaAlerts(nowMs);
 
                     let timelineChanged = false;
                     if (lastGMSummary) {
@@ -5981,9 +6174,11 @@ export function createSidecarRuntimeProvider(
         const outQuotaSummary = effectivePrivacyMasked
             ? sanitizeQuotaSummaryForPrivacy(rawDisplayQuotaSummary, redactTextForPrivacy)
             : rawDisplayQuotaSummary;
-        const outRoadmapPlans = effectivePrivacyMasked
+        const outRoadmapPlans = display.displayPolicy !== 'local'
             ? redactRoadmapPlansForPrivacy(lastRoadmapPlans)
             : lastRoadmapPlans;
+        const outExternalProviders = redactExternalProvidersForPrivacy(lastExternalProviders, effectivePrivacyMasked) ?? null;
+        const outQuotaAlerts = getSidecarQuotaAlerts(effectivePrivacyMasked);
         const extras: MonitorDocumentV1175Extras = {
             ...display,
             surface: 'app-sidecar',
@@ -5992,12 +6187,15 @@ export function createSidecarRuntimeProvider(
             quotaCapSummary,
             agyUsageCliStatus,
             showQuotaValue,
-            externalProviders: lastExternalProviders,
+            externalProviders: outExternalProviders,
+            quotaAlerts: outQuotaAlerts,
             providerFilter: appSettings.dashboardProviderFilter,
             claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
             roadmapPlans: outRoadmapPlans,
-            planCliStatuses: lastPlanCliStatuses,
+            planCliStatuses: (effectivePrivacyMasked && display.displayPolicy !== 'local') ? redactCliStatusesForPrivacy(lastPlanCliStatuses) : lastPlanCliStatuses,
+            planRunStates: (effectivePrivacyMasked && display.displayPolicy !== 'local') ? redactPlanRunStatesForPrivacy(lastPlanCliRunStates) : lastPlanCliRunStates,
             planCliRunnerEnabled: Boolean(appSettings.planCliRunnerEnabled),
+            planGuideDismissed: Boolean(appSettings.planGuideDismissed),
             showPanelHoverTooltips: appSettings.showPanelHoverTooltips !== false,
             contextBreakdown: outContextBreakdown,
             turnDiagnostics: displayDiagnostics,
@@ -6076,12 +6274,14 @@ export function createSidecarRuntimeProvider(
             zoomLevel, calendarYear, calendarMonth, storageDiagnostics: outStorageDiag,
             modelDNA: persistedModelDNA, isPaused, paused: isPaused,
             backendStatus: displayStatus, monitorStatus: displayStatus, now: nowMs, extras,
-            externalProviders: lastExternalProviders,
+            externalProviders: outExternalProviders,
             providerFilter: appSettings.dashboardProviderFilter,
             claudeBridgeStatus: getRedactedClaudeBridgeStatus(effectivePrivacyMasked),
             roadmapPlans: outRoadmapPlans,
-            planCliStatuses: lastPlanCliStatuses,
+            planCliStatuses: (effectivePrivacyMasked && display.displayPolicy !== 'local') ? redactCliStatusesForPrivacy(lastPlanCliStatuses) : lastPlanCliStatuses,
+            planRunStates: (effectivePrivacyMasked && display.displayPolicy !== 'local') ? redactPlanRunStatesForPrivacy(lastPlanCliRunStates) : lastPlanCliRunStates,
             planCliRunnerEnabled: Boolean(appSettings.planCliRunnerEnabled),
+            planGuideDismissed: Boolean(appSettings.planGuideDismissed),
         };
         const projected = withDisplayMetadata(params, display);
         extras.conversationOptions = projected.conversationOptions;
@@ -6623,6 +6823,34 @@ export function createSidecarRuntimeProvider(
             appSettings.planCliRunnerEnabled = sRec.planCliRunnerEnabled = value;
             setImmediate(() => { refreshExternalProviders(false); });
             return { ok: true, normalizedKey: key, patch: { planCliRunnerEnabled: value } };
+        }
+        if (key === 'planCliPaths') {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) {
+                return { ok: false, normalizedKey: key, error: 'Expected object for planCliPaths' };
+            }
+            const nextPaths: Partial<Record<OrchestratorProvider, string>> = { ...(appSettings.planCliPaths ?? {}) };
+            for (const p of ['claude-code', 'antigravity', 'codex'] as const) {
+                if (!(p in value)) { continue; }
+                const raw = (value as Record<string, unknown>)[p];
+                const trimmed = typeof raw === 'string' ? raw.trim() : '';
+                if (!trimmed) {
+                    delete nextPaths[p];
+                } else {
+                    const check = validateCliOverridePath(trimmed);
+                    if (!check.ok) {
+                        return { ok: false, normalizedKey: key, error: check.reason };
+                    }
+                    nextPaths[p] = check.path;
+                }
+            }
+            appSettings.planCliPaths = nextPaths;
+            setImmediate(() => { refreshExternalProviders(false); });
+            return { ok: true, normalizedKey: key, patch: { planCliPaths: nextPaths } };
+        }
+        if (key === 'planGuideDismissed') {
+            const b = Boolean(value);
+            appSettings.planGuideDismissed = sRec.planGuideDismissed = b;
+            return { ok: true, normalizedKey: key, patch: { planGuideDismissed: b } };
         }
         if (key === 'enableClaudeCode' || key === 'enableCodex' || key === 'claudeUsageApiEnabled') {
             const b = Boolean(value);
@@ -7498,6 +7726,27 @@ export function createSidecarRuntimeProvider(
                 await pDismiss;
                 if (activeRecoveryBrief?.eventKey === eventKey) { activeRecoveryBrief = null; }
                 return { ok: true, result: { dismissed: true, eventKey, committed: true }, messages: [{ command: 'recoveryBriefDismissed', eventKey }], snapshot: actionSnapshot() };
+            }
+
+            case 'acknowledgeQuotaAlert': {
+                const alertKey = typeof action.alertKey === 'string' ? action.alertKey.trim() : '';
+                const rawStage = typeof action.stage === 'string' ? action.stage.trim() : '';
+                const stage: AckableQuotaAlertStage | undefined = rawStage === 'crit10' || rawStage === 'warn30'
+                    ? rawStage
+                    : undefined;
+                if (!alertKey) { return fail(400, 'Missing alertKey'); }
+                const ok = acknowledgeQuotaAlert({ stateDir: sidecarStateDir, alertKey, stage, nowMs: deps.now() });
+                lastQuotaAlerts = getSidecarQuotaAlerts(false);
+                if (ok) {
+                    dataRevision++;
+                    invalidateAction();
+                }
+                return {
+                    ok: true,
+                    result: { acknowledged: ok, alertKey },
+                    messages: [{ command: 'quotaAlertAcknowledged', ok, alertKey }],
+                    snapshot: actionSnapshot(),
+                };
             }
 
             case 'storageDiagnostics':
@@ -8525,7 +8774,16 @@ export function createSidecarRuntimeProvider(
             case 'togglePlanChecklistItem':
             case 'buildPlanHandoff':
             case 'previewPlanCliCommand':
-            case 'openPlanFile': {
+            case 'runPlanCli':
+            case 'cancelPlanCliRun':
+            case 'openCliSetupGuide':
+            case 'recheckPlanCliTools':
+            case 'installPlanCliTool':
+            case 'setPlanCliPath':
+            case 'openPlanFile':
+            case 'openRoadmapFile':
+            case 'openExecutionLog':
+            case 'cleanCompletedPlans': {
                 const rawRoot = windowRoots()[0] ?? '';
                 const wsRoot = rawRoot.startsWith('file://') ? (() => { try { return fileURLToPath(rawRoot); } catch { return ''; } })() : rawRoot;
                 if (!wsRoot || !fs.existsSync(wsRoot)) {
@@ -8548,6 +8806,31 @@ export function createSidecarRuntimeProvider(
                     relPath: action.relPath,
                     filePath: action.filePath,
                 });
+                if (action.command === 'openCliSetupGuide' || action.command === 'recheckPlanCliTools') {
+                    const targetProv = typeof action.provider === 'string' && action.provider.trim()
+                        ? normalizeOrchestratorProvider(action.provider)
+                        : undefined;
+                    const msgPayload = await planCliWorkflow.handleOpenSetupGuide(targetProv);
+                    return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'installPlanCliTool') {
+                    const targetProv = normalizeOrchestratorProvider(action.provider);
+                    const m = String(action.method || 'npm');
+                    const method: CliInstallMethodId = (m === 'native' || m === 'winget' || m === 'brew') ? m : 'npm';
+                    const msgPayload = await planCliWorkflow.handleInstallCliTool(targetProv, method);
+                    return { ok: Boolean(msgPayload.ok), result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'setPlanCliPath') {
+                    const targetProv = normalizeOrchestratorProvider(action.provider);
+                    const msgPayload = await planCliWorkflow.handleSetOverridePath(targetProv, typeof action.path === 'string' ? action.path : '');
+                    return { ok: Boolean(msgPayload.ok), result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'cancelPlanCliRun') {
+                    const planId = typeof action.planId === 'string' ? action.planId : '';
+                    const msgPayload = planCliWorkflow.handleCancelRun(planId);
+                    lastPlanCliRunStates = planCliWorkflow.getRunStatesRecord();
+                    return { ok: Boolean(msgPayload.ok), result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
                 if (action.command === 'refreshPlans') {
                     rescan();
                     const probeFlight = planCliProbeScheduler.maybeProbe({
@@ -8567,21 +8850,35 @@ export function createSidecarRuntimeProvider(
                 if (action.command === 'createPlanScaffold') {
                     const count = lastRoadmapPlans?.plans.length ?? 0;
                     const explicitId = typeof action.planId === 'string' && action.planId.trim() ? action.planId.trim() : '';
-                    const id = explicitId || nextFreePlanId(plansDir, 'task');
+                    const initRoadmap = Boolean(action.initRoadmap ?? count === 0);
+                    const template = action.template === 'onboarding' ? 'onboarding' : (initRoadmap && !explicitId ? 'onboarding' : 'default');
+                    const availSummary = detectAvailableProviders({
+                        externalProviders: lastExternalProviders,
+                        cliStatuses: lastPlanCliStatuses,
+                        enableClaudeCode: appSettings.enableClaudeCode !== false,
+                        enableCodex: appSettings.enableCodex !== false,
+                    });
+                    const effectiveDefaults = resolveEffectiveRoleDefaults(defaults, availSummary.available);
                     const out = createPlanScaffold(plansDir, {
-                        id,
+                        ...(explicitId ? { id: explicitId } : {}),
                         title: typeof action.title === 'string' ? action.title : undefined,
                         parentId: typeof action.parentId === 'string' ? action.parentId : null,
                         goal: typeof action.goal === 'string' ? action.goal : undefined,
-                        defaults,
-                        initRoadmap: Boolean(action.initRoadmap ?? count === 0),
+                        defaults: effectiveDefaults,
+                        initRoadmap,
+                        template,
+                        workspaceRoot: wsRoot,
+                        availableProviders: availSummary.available,
                     });
                     const okCreated = out.ok && out.created;
                     if (okCreated) { rescan(); }
                     const errText = out.error || (!out.created ? 'Plan already exists.' : undefined);
                     const msgPayload = {
                         command: 'planActionResult', ok: okCreated, error: errText,
-                        messageEn: 'Plan created in .agents/plans/.',
+                        messageEn: template === 'onboarding'
+                            ? 'Initialized .agents/plans/ with Project Onboarding & Checkup task.'
+                            : 'Plan created in .agents/plans/.',
+                        createdTemplate: template,
                     };
                     return { ok: okCreated, error: errText, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
                 }
@@ -8654,6 +8951,28 @@ export function createSidecarRuntimeProvider(
                     const msgPayload = { command: 'planActionResult', ok: out.ok, stale: out.stale, error: out.error, messageEn: 'Checklist updated.' };
                     return { ok: out.ok, error: out.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
                 }
+                if (action.command === 'cleanCompletedPlans') {
+                    const cleaned = cleanCompletedPlans(plansDir, { workspaceRoot: wsRoot, nowMs: deps.now() });
+                    if (cleaned.ok) { rescan(); }
+                    const msgPayload = {
+                        command: 'planActionResult',
+                        ok: cleaned.ok,
+                        error: cleaned.error,
+                        messageEn: cleaned.removedCount > 0
+                            ? `Removed ${cleaned.removedCount} completed plan folder(s).`
+                            : 'No completed plans to clean.',
+                    };
+                    return { ok: cleaned.ok, error: cleaned.error, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
+                if (action.command === 'openRoadmapFile' || action.command === 'openExecutionLog') {
+                    const targetName = action.command === 'openRoadmapFile' ? 'roadmap.md' : 'execution-log.md';
+                    const msgPayload = {
+                        command: 'planActionResult',
+                        ok: true,
+                        messageEn: `${targetName} is ready in .agents/plans/${targetName}.`,
+                    };
+                    return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
+                }
                 if (action.command === 'openPlanFile') {
                     const fp = resolveTargetFile();
                     if (!fp) {
@@ -8667,22 +8986,82 @@ export function createSidecarRuntimeProvider(
                     };
                     return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
                 }
-                // buildPlanHandoff / previewPlanCliCommand
+                // buildPlanHandoff / previewPlanCliCommand / runPlanCli
                 const snap = lastRoadmapPlans ?? scanRoadmapPlans(wsRoot, { plansDir: plansCfg.plansDir, defaults, nowMs: deps.now() });
                 const planId = typeof action.planId === 'string' ? action.planId : '';
                 const plan = planId ? (snap.plans.find(p => p.id === planId) ?? null) : null;
                 const m = String(action.mode || 'implement');
-                const mode: PlanHandoffMode = (m === 'plan' || m === 'review' || m === 'fix') ? m : 'implement';
-                const gitDiffStat = mode === 'review'
+                const mode: PlanHandoffMode = (m === 'plan' || m === 'review' || m === 'fix' || m === 'continue') ? m : 'implement';
+                const overrideProvider: OrchestratorProvider | undefined = typeof action.provider === 'string' && action.provider.trim()
+                    ? normalizeOrchestratorProvider(action.provider)
+                    : (mode === 'plan' ? defaults.planner : undefined);
+                const availSummary = detectAvailableProviders({
+                    externalProviders: lastExternalProviders,
+                    cliStatuses: lastPlanCliStatuses,
+                    enableClaudeCode: appSettings.enableClaudeCode !== false,
+                    enableCodex: appSettings.enableCodex !== false,
+                });
+                const lowThresh = typeof appSettings.quotaNotificationThreshold === 'number' && appSettings.quotaNotificationThreshold > 0
+                    ? Math.max(10, Math.min(50, appSettings.quotaNotificationThreshold))
+                    : LOW_QUOTA_HANDOFF_THRESHOLD_PCT;
+                const activeAcctEmail = selectedAccountKey || cachedUserInfo?.email || currentAccountEmail || '';
+                const standings = collectProviderQuotaStandings({
+                    externalProviders: lastExternalProviders,
+                    quotaSummary: resolveDisplayQuotaSummary(activeAcctEmail),
+                    modelConfigs: cachedModelConfigs,
+                    cliStatuses: lastPlanCliStatuses,
+                    enableClaudeCode: appSettings.enableClaudeCode !== false,
+                    enableCodex: appSettings.enableCodex !== false,
+                    lowQuotaThresholdPct: lowThresh,
+                });
+                const bestFallback = recommendProviderByQuota('implementer', standings, overrideProvider)
+                    .find(r => r.available !== false)?.provider;
+                const gitDiffStat = (mode === 'review' || mode === 'continue')
                     ? await new Promise<string>((resolve) => {
                         execFile('git', ['diff', '--stat'], { cwd: wsRoot, timeout: 4000, windowsHide: true, maxBuffer: 64 * 1024 }, (err, stdout) => {
                             resolve(err ? '' : String(stdout ?? '').trim().slice(0, 4000));
                         });
                     })
                     : '';
-                const handoff = buildPlanHandoffPrompt(plan, mode, { workspaceRoot: wsRoot, roadmapPath: snap.roadmapPath, gitDiffStat });
+                const checkpointReason = mode === 'continue'
+                    ? (typeof action.reason === 'string' && action.reason.trim()
+                        ? action.reason.trim()
+                        : 'Low quota checkpoint transfer to provider with highest remaining headroom')
+                    : undefined;
+                const handoff = buildPlanHandoffPrompt(plan, mode, {
+                    workspaceRoot: wsRoot,
+                    roadmapPath: snap.roadmapPath,
+                    gitDiffStat,
+                    overrideProvider,
+                    availableProviders: availSummary.available,
+                    fallbackProvider: bestFallback,
+                    lowQuotaThresholdPct: lowThresh,
+                    checkpointReason,
+                });
+                if (action.command === 'runPlanCli') {
+                    const runOutcome = await planCliWorkflow.handleRunPlan(plan, handoff, {
+                        autoApprove: Boolean(action.autoApprove),
+                        ignoreAuthWarning: Boolean(action.ignoreAuthWarning),
+                        reason: checkpointReason,
+                    });
+                    lastPlanCliRunStates = planCliWorkflow.getRunStatesRecord();
+                    return {
+                        ok: Boolean(runOutcome.messagePayload.ok),
+                        result: runOutcome.messagePayload,
+                        messages: [runOutcome.messagePayload],
+                        snapshot: actionSnapshot(),
+                    };
+                }
                 if (action.command === 'previewPlanCliCommand') {
-                    const spec = buildCliInvocation(plan, mode, handoff.prompt, resolveCliProfile(handoff.targetProvider, appSettings.planCliPaths), wsRoot);
+                    const det = (lastPlanCliStatuses ?? []).find(s => s.provider === handoff.targetProvider);
+                    const spec = buildCliInvocation(
+                        plan,
+                        mode,
+                        handoff.prompt,
+                        resolveCliProfile(handoff.targetProvider, appSettings.planCliPaths),
+                        wsRoot,
+                        { resolvedBinaryPath: det?.resolvedPath },
+                    );
                     const msgPayload = {
                         command: 'planCliPreviewResult',
                         ok: true,
@@ -8694,9 +9073,26 @@ export function createSidecarRuntimeProvider(
                     };
                     return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
                 }
-                if (plan && mode === 'implement' && plan.status === 'todo') {
-                    updatePlanStatus(plan.filePath, plansDir, 'in_progress', { workspaceRoot: wsRoot, defaults, expectedMtimeMs: plan.mtimeMs });
-                    rescan();
+                let handoffRelPath: string | undefined;
+                if (plan) {
+                    const nextStatus = (mode === 'implement' || mode === 'continue') && plan.status === 'todo' ? 'in_progress' : undefined;
+                    const saved = writePlanHandoffFile(plansDir, plan, handoff, {
+                        workspaceRoot: wsRoot,
+                        defaults,
+                        nowMs: deps.now(),
+                        reason: checkpointReason,
+                        updateStatus: nextStatus,
+                    });
+                    if (saved.ok && saved.handoff) {
+                        handoffRelPath = saved.handoff.relPath;
+                        if (mode === 'continue') {
+                            assignPlanRole(plan.filePath, plansDir, plan.status === 'review' ? 'reviewer' : 'implementer', handoff.targetProvider, {
+                                workspaceRoot: wsRoot,
+                                defaults,
+                            });
+                        }
+                        rescan();
+                    }
                 }
                 const msgPayload = {
                     command: 'planHandoffResult',
@@ -8705,6 +9101,7 @@ export function createSidecarRuntimeProvider(
                     planId: handoff.planId,
                     targetProvider: handoff.targetProvider,
                     prompt: handoff.prompt,
+                    handoffRelPath,
                     maxRoundsWarning: handoff.maxRoundsWarning,
                 };
                 return { ok: true, result: msgPayload, messages: [msgPayload], snapshot: actionSnapshot() };
@@ -8813,6 +9210,11 @@ export function createSidecarRuntimeProvider(
         scheduledPollDelayMs = 0;
         abortController.abort();
         workspaceController.abort();
+        for (const st of planCliWorkflow.runController.listStates()) {
+            if (st.phase === 'running' || st.phase === 'fixing') {
+                planCliWorkflow.runController.cancel(st.planId);
+            }
+        }
         // A prior activity serialization can fail independently of the GM save.
         persistActivityTracker();
         if (pendingActivityGmPersist) {
@@ -8829,6 +9231,7 @@ export function createSidecarRuntimeProvider(
         } catch { /* ignore */ }
         try {
             await quotaCapCoordinator.flushForShutdown(durableState);
+            backfillSidecarAccountIdentities();
         } catch {
             // Leave the store's outstanding writes intact and finish disposing the host.
             console.error('[sidecar-runtime] Shutdown writes not confirmed. Local state may be incomplete.');

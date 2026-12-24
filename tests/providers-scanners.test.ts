@@ -26,6 +26,7 @@ import {
     mergeMonthCostBreakdowns,
 } from '../src/providers/provider-aggregator';
 import { ICON } from '../src/webview-icons';
+import { buildAccountStatusPanel } from '../src/webview-account-popover';
 import { CompactionRecoveryBriefTracker } from '../src/app/sidecar-types';
 import { APPROVED_GITHUB_REPO_OWNER, APPROVED_GITHUB_REPO_NAME } from '../src/core/release-security';
 import { buildAboutTabContent } from '../src/webview-about-tab';
@@ -2250,5 +2251,86 @@ describe('Claude Code & Codex Local Scanners + Multi-Provider StatusBar', () => 
             manager.dispose();
             vi.useRealTimers();
         }
+    });
+
+    it('extracts non-secret user email/name from Claude ~/.claude.json oauthAccount and Codex id_token claims while respecting privacyMasked', () => {
+        const home = makeTempDir('acm-ext-id-');
+        const claudeDir = path.join(home, '.claude');
+        const codexDir = path.join(home, '.codex');
+        fs.mkdirSync(claudeDir, { recursive: true });
+        fs.mkdirSync(codexDir, { recursive: true });
+
+        fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({
+            oauthAccount: {
+                emailAddress: 'vadym.dudar@example.com',
+                displayName: 'Vadym',
+                fullName: 'Vadym Dudar',
+                organizationRateLimitTier: 'default_claude_max_5x',
+            },
+            cachedUsageUtilization: {
+                utilization: {
+                    five_hour: { utilization: 10, resets_at: new Date(Date.now() + 3600_000).toISOString() },
+                    seven_day: { utilization: 75, resets_at: new Date(Date.now() + 48 * 3600_000).toISOString() },
+                },
+            },
+        }), 'utf8');
+
+        const idClaims = Buffer.from(JSON.stringify({
+            email: 'chat@example.com',
+            name: 'Team Account',
+            'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' },
+        })).toString('base64url');
+        fs.writeFileSync(path.join(codexDir, 'auth.json'), JSON.stringify({
+            tokens: {
+                access_token: 'SECRET_ACCESS_TOKEN_MUST_NOT_LEAK',
+                refresh_token: 'SECRET_REFRESH_TOKEN_MUST_NOT_LEAK',
+                id_token: `hdr.${idClaims}.sig`,
+            },
+        }), 'utf8');
+
+        const claudeScanner = new ClaudeCodeScanner();
+        const codexScanner = new CodexScanner();
+        const claudeRes = claudeScanner.scan({ claudeHomeDir: claudeDir, homedir: () => home });
+        const codexRes = codexScanner.scan({ codexHomeDir: codexDir, homedir: () => home });
+
+        expect(claudeRes.accountIdentity).toEqual({
+            email: 'vadym.dudar@example.com',
+            name: 'Vadym Dudar',
+            planType: 'Max 5x',
+        });
+        expect(codexRes.accountIdentity).toEqual({
+            email: 'chat@example.com',
+            name: 'Team Account',
+            planType: 'plus',
+        });
+        expect(JSON.stringify(codexRes)).not.toContain('SECRET_ACCESS_TOKEN');
+        expect(JSON.stringify(codexRes)).not.toContain('SECRET_REFRESH_TOKEN');
+
+        const multi = {
+            claudeCode: claudeRes,
+            codex: codexRes,
+            combinedConversations: [],
+            workspaceBySessionId: {},
+            combinedSummary: null,
+            extraQuotaGroups: [],
+            contextUsagesByProvider: {},
+        };
+
+        // Unmasked Account Panel shows both AI network + user name + email
+        const unmaskedSnaps = buildExternalProviderAccountSnapshots(multi);
+        const unmaskedPanel = buildAccountStatusPanel(unmaskedSnaps, {}, { privacyMasked: false });
+        expect(unmaskedPanel).toContain('Claude Code · Vadym Dudar');
+        expect(unmaskedPanel).toContain('vadym.dudar@example.com');
+        expect(unmaskedPanel).toContain('Codex (ChatGPT) · Team Account');
+        expect(unmaskedPanel).toContain('chat@example.com');
+
+        // Masked Account Panel redacts personal name/email while keeping provider titles intact
+        const maskedPanel = buildAccountStatusPanel(unmaskedSnaps, {}, { privacyMasked: true });
+        expect(maskedPanel).toContain('Claude Code');
+        expect(maskedPanel).toContain('Codex (ChatGPT)');
+        expect(maskedPanel).not.toContain('vadym.dudar@example.com');
+        expect(maskedPanel).not.toContain('Vadym Dudar');
+        expect(maskedPanel).not.toContain('chat@example.com');
+        expect(maskedPanel).not.toContain('Team Account');
     });
 });

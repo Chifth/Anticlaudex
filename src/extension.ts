@@ -198,7 +198,7 @@ import { paletteView, type PaletteView } from './core/palette-profile';
 import { extractLegacyDataAsync, runLegacyMigrationOnceAsync } from './legacy-migration';
 import { mergeModelDNAState, PersistedModelDNA, restoreModelDNAState, serializeModelDNAState, type ModelDNAStoreState } from './model-dna-store';
 import type { StorageDiagnostics, UpdateStatusView } from './webview-settings-tab';
-import type { AccountSnapshot, ResetPool } from './webview-account-popover';
+import type { AccountSnapshot, ResetPool, WeeklyPoolSnapshot } from './webview-account-popover';
 import { isBillingDay, isBillingDaySetting } from './billing-day';
 import {
     comparePoolResetTimes,
@@ -219,12 +219,27 @@ import {
     type CliDailyUsageRecord,
 } from './cli-usage-scanner';
 import {
-    buildDailyQuotaResetNotificationMessage,
-    claimDailyQuotaResetNotification,
     formatAccountNotificationLabel,
     type AccountIdentityRecord,
-    type ResetNoticeCandidate,
 } from './core/quota-reset-notification';
+import {
+    hydrateAccountSnapshotIdentities,
+    loadAccountIdentityVault,
+    saveAccountIdentityToVault,
+    syncAccountIdentitiesToVault,
+} from './core/account-identity-vault';
+import {
+    acknowledgeQuotaAlert,
+    collectQuotaAlertObservations,
+    evaluateAndClaimQuotaAlerts,
+    extractWeeklyPoolsFromSummary,
+    formatQuotaDropNotificationMessage,
+    formatQuotaRecoveryNotificationMessage,
+    readActiveQuotaAlertBanners,
+    toZeroPiiAccountKey,
+    type AckableQuotaAlertStage,
+    type ActiveQuotaAlertBannerItem,
+} from './core/quota-alert-coordinator';
 import { isHashedAccountId } from './core/v2-state-projection';
 import { ExternalQuotaResetTracker, ProviderAggregator } from './providers/provider-aggregator';
 import { ProviderCacheSizeScanner } from './providers/cache-size-scanner';
@@ -257,6 +272,7 @@ import {
 import {
     detectAllCliTools,
     PlanCliProbeScheduler,
+    validateCliOverridePath,
     type CliDetectionResult,
 } from './providers/plan-cli-runner';
 import {
@@ -373,6 +389,7 @@ let accountSnapshots = new Map<string, AccountSnapshot>();
 const notifiedAccountResets = new Set<string>();
 const ACCOUNT_IDENTITIES_SECRET_KEY = 'anticlaudex.accountIdentities.v1';
 const secretAccountIdentities = new Map<string, AccountIdentityRecord>();
+let lastQuotaAlerts: ActiveQuotaAlertBannerItem[] = [];
 let accountIdentitiesHydrationPromise: Promise<void> | null = null;
 /** Currently active account email for switch detection. */
 let currentAccountEmail = '';
@@ -1834,6 +1851,34 @@ export async function updateSharedAppSetting(
             vscodeMirrorValue = value;
             refreshProviders = true;
             break;
+        case 'planCliPaths': {
+            if (!value || typeof value !== 'object' || Array.isArray(value)) {
+                return { ok: false, normalizedKey: cleanKey, error: 'Expected object for planCliPaths' };
+            }
+            const nextPaths: Partial<Record<'claude-code' | 'antigravity' | 'codex', string>> = {
+                ...(sharedAppSettings.planCliPaths ?? {}),
+            };
+            for (const p of ['claude-code', 'antigravity', 'codex'] as const) {
+                if (!(p in value)) { continue; }
+                const raw = (value as Record<string, unknown>)[p];
+                const trimmed = typeof raw === 'string' ? raw.trim() : '';
+                if (!trimmed) {
+                    delete nextPaths[p];
+                } else {
+                    const check = validateCliOverridePath(trimmed);
+                    if (!check.ok) {
+                        return { ok: false, normalizedKey: cleanKey, error: check.reason };
+                    }
+                    nextPaths[p] = check.path;
+                }
+            }
+            patch.planCliPaths = nextPaths;
+            refreshProviders = true;
+            break;
+        }
+        case 'planGuideDismissed':
+            patch.planGuideDismissed = Boolean(value);
+            break;
         case 'cdpOverlayFontSize': {
             if (!isCdpOverlayFontSize(value)) {
                 return { ok: false, normalizedKey: cleanKey, error: 'Invalid cdpOverlayFontSize' };
@@ -2998,6 +3043,13 @@ function bindIdePanelHostBridge(): void {
         getQuotaCapSummary: (opts) => (disposed ? null : getIdeQuotaCapSummary(opts)),
         getAgyUsageCliStatus: (opts) => buildIdeAgyUsageCliUiStatus(Date.now(), opts?.privacyMasked ?? true),
         getLatestQuotaSummary: () => resolveIdeDisplayQuotaSummary(),
+        refreshExternalProviders: (force = true) => {
+            if (disposed) { return; }
+            refreshExternalProviders(getWorkspaceUris(), force);
+            if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+        },
+        acknowledgeQuotaAlert: (alertKey, stage) => acknowledgeIdeQuotaAlert(alertKey, stage),
+        getQuotaAlerts: (opts) => getIdeQuotaAlerts({ privacyMasked: opts?.privacyMasked ?? true }),
     });
     registerIdeV118HostHooks({
         getWeeklyQuotaRunways: () => ({ ...lastWeeklyQuotaRunways }),
@@ -4347,6 +4399,7 @@ function makePanelPayload(extra: Partial<PanelPayload> = {}, options?: { deferEx
         providerCacheSizes: lastProviderCacheSizes,
         antigravityPoolContexts: lastAntigravityPoolContexts,
         agentActivityState: agentActivityTracker.getState(),
+        quotaAlerts: getIdeQuotaAlerts({ privacyMasked: true }),
         roadmapPlans: lastRoadmapPlans,
         planCliStatuses: lastPlanCliStatuses,
         ...extra,
@@ -4408,6 +4461,14 @@ function triggerLiveAuxiliaryMetadataRefresh(
                     recordQuotaRunwaysFromState(cachedModelConfigs, cachedQuotaSummary);
                 }
                 observeIdeQuotaCaps();
+                const activeSnapEmail = cachedUserInfo?.email?.trim() || currentAccountEmail;
+                const liveWeeklyPools = extractWeeklyPoolsFromSummary(cachedQuotaSummary);
+                if (activeSnapEmail && liveWeeklyPools && accountSnapshots.has(activeSnapEmail)) {
+                    const curSnap = accountSnapshots.get(activeSnapEmail)!;
+                    accountSnapshots.set(activeSnapEmail, { ...curSnap, weeklyPools: liveWeeklyPools });
+                    persistAccountSnapshots();
+                }
+                evaluateIdeWeeklyQuotaAlerts();
                 if (typeof statusBar !== 'undefined') {
                     statusBar.setQuotaSummary(quotaRes.value);
                     statusBar.setQuotaRunways(getCurrentQuotaRunways());
@@ -4706,6 +4767,7 @@ function updateAccountSnapshot(
     const validCredits = currentAICredits(userInfo.availableCredits || []).flatMap(c =>
         c.creditAmount === null ? [] : [{ creditType: c.creditType, creditAmount: c.creditAmount }]);
 
+    const nextWeeklyPools: WeeklyPoolSnapshot[] | undefined = extractWeeklyPoolsFromSummary(cachedQuotaSummary) ?? oldSnap?.weeklyPools;
     accountSnapshots.set(email, {
         email,
         name: userInfo.name || '',
@@ -4714,6 +4776,7 @@ function updateAccountSnapshot(
         earliestResetTime,
         allResetTimes,
         resetPools,
+        ...(nextWeeklyPools ? { weeklyPools: nextWeeklyPools } : {}),
         isActive: true,
         lastSeen: new Date().toISOString(),
         credits: validCredits.length > 0 ? validCredits : undefined,
@@ -4731,6 +4794,14 @@ function resolveStableAccountId(email: string): string {
     return durableState?.accountHmacIdForEmail(trimmed) || trimmed;
 }
 
+function getIdeAlertStateDir(): string {
+    return durableState ? path.dirname(durableState.getFilePath()) : '';
+}
+
+function getIdeAlertKeyDir(): string | undefined {
+    return durableState?.getV2RootDir();
+}
+
 function rememberAccountIdentityInSecrets(email: string, name: string): void {
     const cleanEmail = (email || '').trim();
     if (!cleanEmail || isHashedAccountId(cleanEmail)) { return; }
@@ -4738,13 +4809,17 @@ function rememberAccountIdentityInSecrets(email: string, name: string): void {
     if (!acctId || !isHashedAccountId(acctId)) { return; }
     const cleanName = (name || '').trim();
     const prev = secretAccountIdentities.get(acctId);
-    if (prev && prev.email === cleanEmail && (prev.name === cleanName || !cleanName)) {
-        return;
-    }
     const next: AccountIdentityRecord = {
         email: cleanEmail,
         name: cleanName || prev?.name || '',
     };
+    const stateDir = getIdeAlertStateDir();
+    if (stateDir) {
+        saveAccountIdentityToVault(stateDir, acctId, next, Date.now(), getIdeAlertKeyDir());
+    }
+    if (prev && prev.email === cleanEmail && (prev.name === cleanName || !cleanName)) {
+        return;
+    }
     secretAccountIdentities.set(acctId, next);
     const secrets = extensionContext?.secrets;
     if (secrets && typeof secrets.store === 'function') {
@@ -4753,42 +4828,50 @@ function rememberAccountIdentityInSecrets(email: string, name: string): void {
     }
 }
 
-function applyHydratedAccountIdentities(): boolean {
-    let changed = false;
-    for (const [acctId, rec] of secretAccountIdentities.entries()) {
-        const snap = accountSnapshots.get(acctId);
-        if (snap && !accountSnapshots.has(rec.email)) {
-            accountSnapshots.delete(acctId);
-            accountSnapshots.set(rec.email, {
-                ...snap,
-                email: rec.email,
-                name: rec.name || snap.name,
-            });
-            changed = true;
-        }
-        if (Object.hasOwn(billingDaysMap, acctId) && !Object.hasOwn(billingDaysMap, rec.email)) {
-            billingDaysMap[rec.email] = billingDaysMap[acctId];
-            delete billingDaysMap[acctId];
-            changed = true;
+function hydrateVaultIdentitiesIntoMemory(): void {
+    const stateDir = getIdeAlertStateDir();
+    if (!stateDir) { return; }
+    const fromVault = loadAccountIdentityVault(stateDir, getIdeAlertKeyDir());
+    for (const [acctId, rec] of fromVault.entries()) {
+        if (!isHashedAccountId(acctId)) { continue; }
+        const prev = secretAccountIdentities.get(acctId);
+        if (!prev || (!prev.name && rec.name)) {
+            secretAccountIdentities.set(acctId, { email: rec.email, name: rec.name || prev?.name || '' });
         }
     }
-    return changed;
+}
+
+function applyHydratedAccountIdentities(): boolean {
+    return hydrateAccountSnapshotIdentities(
+        accountSnapshots,
+        secretAccountIdentities,
+        (email) => durableState?.accountHmacIdForEmail(email) ?? null,
+        billingDaysMap,
+    );
 }
 
 async function hydrateAccountIdentitiesFromSecrets(context: vscode.ExtensionContext): Promise<void> {
+    hydrateVaultIdentitiesIntoMemory();
     try {
         const raw = await context?.secrets?.get?.(ACCOUNT_IDENTITIES_SECRET_KEY);
-        if (!raw || typeof raw !== 'string') { return; }
-        const parsed = JSON.parse(raw) as Record<string, unknown>;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return; }
-        for (const [acctId, val] of Object.entries(parsed)) {
-            if (!isHashedAccountId(acctId) || !val || typeof val !== 'object') { continue; }
-            const rec = val as Record<string, unknown>;
-            const email = typeof rec.email === 'string' ? rec.email.trim() : '';
-            const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-            if (email && !isHashedAccountId(email)) {
-                secretAccountIdentities.set(acctId, { email, name });
+        if (raw && typeof raw === 'string') {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                for (const [acctId, val] of Object.entries(parsed)) {
+                    if (!isHashedAccountId(acctId) || !val || typeof val !== 'object') { continue; }
+                    const rec = val as Record<string, unknown>;
+                    const email = typeof rec.email === 'string' ? rec.email.trim() : '';
+                    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+                    if (email && !isHashedAccountId(email)) {
+                        const prev = secretAccountIdentities.get(acctId);
+                        secretAccountIdentities.set(acctId, { email, name: name || prev?.name || '' });
+                    }
+                }
             }
+        }
+        const stateDir = getIdeAlertStateDir();
+        if (stateDir && secretAccountIdentities.size > 0) {
+            syncAccountIdentitiesToVault(stateDir, secretAccountIdentities, Date.now(), getIdeAlertKeyDir());
         }
         if (applyHydratedAccountIdentities() && !disposed && isMonitorPanelVisible()) {
             updateMonitorPanel(makePanelPayload());
@@ -4801,12 +4884,16 @@ async function hydrateAccountIdentitiesFromSecrets(context: vscode.ExtensionCont
 function persistAccountSnapshots(): void {
     const arr: AccountSnapshot[] = [];
     for (const snap of accountSnapshots.values()) {
+        if (snap.email && !isHashedAccountId(snap.email)) {
+            rememberAccountIdentityInSecrets(snap.email, snap.name || '');
+        }
         arr.push(snap);
     }
     durableFileGlobalState.update('accountSnapshots', arr);
 }
 
 function restoreAccountSnapshots(): void {
+    hydrateVaultIdentitiesIntoMemory();
     const saved = durableFileGlobalState.get<AccountSnapshot[] | null>('accountSnapshots', null);
     if (saved && Array.isArray(saved)) {
         accountSnapshots = new Map();
@@ -4827,6 +4914,7 @@ function restoreAccountSnapshots(): void {
                 });
             }
         }
+        applyHydratedAccountIdentities();
     }
 }
 
@@ -5219,6 +5307,7 @@ function activateWithStorage(context: vscode.ExtensionContext): void {
     accountIdentitiesHydrationPromise = null;
     notifiedAccountResets.clear();
     secretAccountIdentities.clear();
+    lastQuotaAlerts = [];
     trackedCascadeSinceMs = undefined;
     knownSubagentCascadeIds.clear();
     missingCascadeAbsenceCounts.clear();
@@ -5682,12 +5771,21 @@ function activateWithStorage(context: vscode.ExtensionContext): void {
     // Apply model internal ID display setting
     setShowModelShortId(config.get<boolean>('showModelInternalId', false));
 
-    // Pre-scan local Claude Code & Codex providers so status bar shows them immediately
-    try {
-        refreshExternalProviders(initialWorkspaceUris, false);
-    } catch { /* non-fatal startup scan */ }
-
-    schedulePoll();
+    // Pre-scan local Claude Code & Codex providers asynchronously so activation never blocks on large cache folders
+    if (process.env.VITEST) {
+        try { refreshExternalProviders(initialWorkspaceUris, false); } catch { /* non-fatal startup scan */ }
+        schedulePoll();
+    } else {
+        const startupExtTimer = setTimeout(() => {
+            if (disposed) { return; }
+            try {
+                refreshExternalProviders(getWorkspaceUris(), false);
+                if (isMonitorPanelVisible()) { updateMonitorPanel(makePanelPayload()); }
+            } catch { /* non-fatal startup scan */ }
+        }, 120);
+        if (typeof startupExtTimer.unref === 'function') { startupExtTimer.unref(); }
+        schedulePoll(50);
+    }
 
     if (!envCustomStatePath && !startupStoragePrefs?.promptHandled && !process.env.VITEST) {
         try {
@@ -7195,6 +7293,9 @@ function refreshExternalProviders(workspaceUris: readonly string[], force = fals
             if (probeFlight) {
                 void probeFlight.then((res) => {
                     lastPlanCliStatuses = res;
+                    if (!disposed && isMonitorPanelVisible()) {
+                        updateMonitorPanel(makePanelPayload());
+                    }
                 }).catch(() => {});
             }
         }
@@ -7313,7 +7414,16 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
     );
     try {
         if (startupArchivalPromise) {
-            await startupArchivalPromise;
+            // Never stall backend discovery behind a slow/lock-contended startup archival flush.
+            let startupRaceTimer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+                startupArchivalPromise,
+                new Promise<void>((resolve) => {
+                    startupRaceTimer = setTimeout(resolve, 400);
+                    if (typeof startupRaceTimer.unref === 'function') { startupRaceTimer.unref(); }
+                }),
+            ]);
+            if (startupRaceTimer) { clearTimeout(startupRaceTimer); }
             if (stale()) { return; }
         }
         if (accountIdentitiesHydrationPromise) {
@@ -7331,13 +7441,16 @@ async function runContextPoll(isManualRefresh: boolean): Promise<void> {
         // Scan Claude Code (~/.claude) & Codex (~/.codex) independently of Antigravity LS
         refreshExternalProviders(workspaceUris, isManualRefresh);
 
-        // Midnight archival must run in the first half of the poll cycle:
-        // 1. Never skip on early return for empty/inactive conversation.
-        // 2. New-day GM / DailyLedger records must start on rolled-over state.
-        archivalInFlight ??= withoutTrajectoryPollBudget(() => performDailyArchival(false, lsInfo))
-            .finally(() => { archivalInFlight = undefined; });
-        await archivalInFlight;
-        if (stale()) { return; }
+        // Midnight archival runs alongside startup without blocking initial LS connection
+        // when a previous archival attempt is still running (e.g. waiting on a stale lock).
+        if (!startupArchivalPromise && !archivalInFlight) {
+            archivalInFlight = withoutTrajectoryPollBudget(() => performDailyArchival(false, lsInfo))
+                .finally(() => { archivalInFlight = undefined; });
+            if (process.env.VITEST || firstPollDone) {
+                await archivalInFlight;
+                if (stale()) { return; }
+            }
+        }
 
         // 2. Discover LS (with caching + fast hint-change reconnect + periodic revalidation)
         if (lsInfo) {
@@ -8379,9 +8492,12 @@ function updateBaselines(trajectories: TrajectorySummary[]): void {
     firstPollDone = true;
 }
 
-function schedulePoll(): void {
+function schedulePoll(delayOverrideMs?: number): void {
     if (disposed) { return; }
     const myGeneration = ++pollGeneration;
+    const delayMs = typeof delayOverrideMs === 'number'
+        ? Math.max(0, delayOverrideMs)
+        : pollCadence.interval(currentIntervalMs, vscode.window.state?.focused !== false);
     pollingTimer = setTimeout(async () => {
         try {
             await pollContextUsage();
@@ -8392,7 +8508,7 @@ function schedulePoll(): void {
                 schedulePoll();
             }
         }
-    }, pollCadence.interval(currentIntervalMs, vscode.window.state?.focused !== false));
+    }, delayMs);
 }
 
 function restartPolling(): void {
@@ -8402,154 +8518,138 @@ function restartPolling(): void {
     schedulePoll();
     log(`Polling restarted: ${currentIntervalMs / 1000}s interval`);
 }
-// ─── Low Quota Notification ───────────────────────────────────────────────────
+// ─── Cross-Window Weekly Quota Alerts & Recovery Notifications ───────────────
 
-function checkQuotaNotification(configs: import('./models').ModelConfig[]): void {
-    // Suppress Google quota pool alert popups when active session uses a custom / BYOK model
-    if (isCustomModel(currentUsage?.model, currentUsage?.modelDisplayName)) { return; }
+function buildIdeAlertContext() {
+    hydrateVaultIdentitiesIntoMemory();
+    const activeEmail = cachedUserInfo?.email?.trim() || currentAccountEmail || '';
+    const activeName = cachedUserInfo?.name?.trim() || '';
+    const activeTier = [cachedUserInfo?.userTierName, cachedUserInfo?.planName].filter(Boolean).join(' · ');
+    const isCustomActive = isCustomModel(currentUsage?.model, currentUsage?.modelDisplayName);
+    return collectQuotaAlertObservations({
+        activeEmail,
+        activeName,
+        activeTier,
+        isCustomModelActive: isCustomActive,
+        quotaSummary: cachedQuotaSummary,
+        externalProviders: lastExternalProviders,
+        accountSnapshots: accountSnapshots.values(),
+        identityMap: secretAccountIdentities,
+        resolveStableAccountId: (e) => {
+            const stable = resolveStableAccountId(e);
+            return stable && !stable.includes('@') ? stable : toZeroPiiAccountKey(e);
+        },
+    });
+}
+
+function getIdeQuotaAlerts(options?: { privacyMasked?: boolean }): ActiveQuotaAlertBannerItem[] {
+    const stateDir = getIdeAlertStateDir();
+    if (!stateDir) { return lastQuotaAlerts; }
+    const ctx = buildIdeAlertContext();
+    return readActiveQuotaAlertBanners({
+        stateDir,
+        identityMap: ctx.identityMap,
+        liveAccountIds: ctx.liveAccountIds,
+        privacyMasked: options?.privacyMasked ?? true,
+        nowMs: Date.now(),
+    });
+}
+
+function acknowledgeIdeQuotaAlert(alertKey: string, stage?: AckableQuotaAlertStage): boolean {
+    const stateDir = getIdeAlertStateDir();
+    if (!stateDir || !alertKey) { return false; }
+    const ok = acknowledgeQuotaAlert({ stateDir, alertKey, stage, nowMs: Date.now() });
+    const ctx = buildIdeAlertContext();
+    lastQuotaAlerts = readActiveQuotaAlertBanners({
+        stateDir,
+        identityMap: ctx.identityMap,
+        liveAccountIds: ctx.liveAccountIds,
+        privacyMasked: false,
+        nowMs: Date.now(),
+    });
+    if (ok && !disposed && isMonitorPanelVisible()) {
+        updateMonitorPanel(makePanelPayload());
+    }
+    return ok;
+}
+
+function evaluateIdeWeeklyQuotaAlerts(nowMs = Date.now()): void {
+    const stateDir = getIdeAlertStateDir();
+    if (!stateDir) { return; }
     const cfg = vscode.workspace.getConfiguration('anticlaudex');
-    const thresholdPct = cfg.get<number>('quotaNotificationThreshold', 20);
-    if (thresholdPct <= 0) { return; } // disabled
+    const alertsEnabled = cfg.get<number>('quotaNotificationThreshold', 20) > 0;
+    const ctx = buildIdeAlertContext();
+    const prevSig = JSON.stringify(lastQuotaAlerts.map(a => `${a.alertKey}:${a.kind}:${a.stage ?? ''}`));
+    const res = evaluateAndClaimQuotaAlerts({
+        stateDir,
+        surface: 'ide',
+        observations: ctx.observations,
+        identityMap: ctx.identityMap,
+        privacyMasked: false,
+        nowMs,
+    });
+    lastQuotaAlerts = res.activeAlerts;
+    const nextSig = JSON.stringify(lastQuotaAlerts.map(a => `${a.alertKey}:${a.kind}:${a.stage ?? ''}`));
+    if (prevSig !== nextSig && !disposed && isMonitorPanelVisible()) {
+        updateMonitorPanel(makePanelPayload());
+    }
 
-    const thresholdFrac = thresholdPct / 100;
+    if (!alertsEnabled || res.lockContended) { return; }
 
-    // Group models by stable quota pool and merge effort levels into base-model names.
-    const mergedLabelsByPool = new Map<string, string[]>();
-    for (const quotaGroup of groupModelQuotas(configs)) {
-        const key = quotaGroup.pool || quotaGroup.key;
-        const labels = quotaGroup.members.map(m => m.label).filter(Boolean);
-        if (labels.length > 0) {
-            mergedLabelsByPool.set(key, labels);
+    if (typeof vscode.window?.showWarningMessage === 'function') {
+        for (const notice of res.dropNotices) {
+            const msg = formatQuotaDropNotificationMessage(notice, ctx.identityMap);
+            const ackLabel = 'Acknowledge';
+            const openMonitorLabel = 'Open Monitor';
+            void vscode.window.showWarningMessage(msg, ackLabel, openMonitorLabel).then(choice => {
+                if (choice === ackLabel) {
+                    acknowledgeIdeQuotaAlert(notice.alertKey, notice.stage);
+                } else if (choice === openMonitorLabel) {
+                    void vscode.commands.executeCommand('anticlaudex.showDetails');
+                }
+            });
+            log(`[QuotaAlert] Drop alert (${notice.stage}): ${notice.networkLabel} -> ${Math.round(notice.remainingPercent)}%`);
         }
     }
 
-    const groups = new Map<string, { labels: string[]; minFraction: number | null }>();
-    for (const group of groupModelConfigsByQuotaPool(configs)) {
-        const displayLabels = mergedLabelsByPool.get(group.key) || group.labels;
-        groups.set(group.key, { labels: displayLabels, minFraction: group.minFraction });
-    }
-
-    for (const [groupKey, group] of groups) {
-        // Never treat unknown (`minFraction === null`) quota pools as 0% or 100%.
-        if (group.minFraction === null) {
-            continue;
-        }
-        if (group.minFraction <= thresholdFrac) {
-            // Only notify once per group per threshold crossing
-            if (!quotaNotifiedModels.has(groupKey)) {
-                quotaNotifiedModels.add(groupKey);
-                const pct = (group.minFraction * 100).toFixed(1);
-                // Cap the model list the same way the reset notification does (see the pool
-                // notification above). The shared gemini pool now spans three Flash generations
-                // plus Pro — joining all of them produces a warning so long that VS Code truncates
-                // it before the percentage, which is the only number that matters here.
-                const shownLabels = group.labels.slice(0, 3).join(', ');
-                const names = group.labels.length > 3
-                    ? `${shownLabels} +${group.labels.length - 3}`
-                    : shownLabels;
-                const openMonitorLabel = 'Open Monitor';
-                vscode.window.showWarningMessage(
-                    `⚠ ${names} quota low: ${pct}% remaining`,
-                    openMonitorLabel,
-                ).then(choice => {
-                    if (choice === openMonitorLabel) {
-                        vscode.commands.executeCommand('anticlaudex.showDetails');
-                    }
-                });
-                log(`Low quota notification (group): ${names} at ${pct}%`);
-            }
-        } else {
-            // Recovered above threshold — re-arm notification
-            quotaNotifiedModels.delete(groupKey);
+    if (typeof vscode.window?.showInformationMessage === 'function') {
+        for (const notice of res.recoveryNotices) {
+            const msg = formatQuotaRecoveryNotificationMessage(notice, ctx.identityMap);
+            const ackLabel = 'Acknowledge';
+            const viewAccountsLabel = 'View Accounts';
+            void vscode.window.showInformationMessage(msg, ackLabel, viewAccountsLabel).then(choice => {
+                if (choice === ackLabel) {
+                    acknowledgeIdeQuotaAlert(notice.alertKey);
+                } else if (choice === viewAccountsLabel) {
+                    acknowledgeIdeQuotaAlert(notice.alertKey);
+                    void vscode.commands.executeCommand(MONITOR_COMMAND, { tab: 'overview', openAccountPopover: true });
+                }
+            });
+            log(`[QuotaAlert] Recovery alert (${notice.recoveryKind}): ${notice.networkLabel}`);
         }
     }
 }
 
-function emitDailyResetNotifications(
-    pendingNotices: Array<{ sessionKey: string; diskKey: string; candidate: ResetNoticeCandidate }>,
-    nowMs = Date.now(),
-): void {
-    if (pendingNotices.length === 0) { return; }
-
-    const stateDir = durableState ? path.dirname(durableState.getFilePath()) : '';
-    const todayDateKey = toLocalDateKey(new Date(nowMs));
-    const claim = stateDir
-        ? claimDailyQuotaResetNotification({
-            stateDir,
-            todayDateKey,
-            candidateKeys: pendingNotices.map(n => n.diskKey),
-            nowMs,
-        })
-        : { shouldNotify: true, claimedKeys: pendingNotices.map(n => n.diskKey), lockContended: false };
-
-    if (claim.lockContended) {
-        return;
-    }
-
-    for (const notice of pendingNotices) {
-        notifiedAccountResets.add(notice.sessionKey);
-    }
-
-    if (!claim.shouldNotify || claim.claimedKeys.length === 0 || typeof vscode.window?.showInformationMessage !== 'function') {
-        return;
-    }
-
-    const claimedSet = new Set(claim.claimedKeys);
-    const toNotify = pendingNotices.filter(n => claimedSet.has(n.diskKey)).map(n => n.candidate);
-    const message = buildDailyQuotaResetNotificationMessage(toNotify);
-    if (!message) { return; }
-
-    const viewAccountsLabel = 'View Accounts';
-    vscode.window.showInformationMessage(message, viewAccountsLabel).then(choice => {
-        if (choice === viewAccountsLabel) {
-            void vscode.commands.executeCommand(MONITOR_COMMAND, { tab: 'overview', openAccountPopover: true });
-        }
-    });
-    log(`[ResetCheck] Daily reset notification sent (${toNotify.length} reset pool(s))`);
-}
-
-function collectExternalProviderQuotaResetCandidates(
-    snapshot: MultiProviderSnapshot | null,
-    nowMs = Date.now(),
-): Array<{ sessionKey: string; diskKey: string; candidate: ResetNoticeCandidate }> {
-    const events = externalQuotaResetTracker.check(snapshot, nowMs);
-    if (externalQuotaResetTracker.consumeDirty() && typeof durableFileGlobalState !== 'undefined') {
-        durableFileGlobalState.update('externalQuotaResetState', externalQuotaResetTracker.serialize());
-    }
-    return events.map(ev => {
-        const key = `ext:${ev.provider}:${ev.window}:${Math.floor(ev.resetAtMs / 60_000)}`;
-        return {
-            sessionKey: key,
-            diskKey: key,
-            candidate: {
-                kind: 'external' as const,
-                providerLabel: ev.providerLabel,
-                window: ev.window,
-            },
-        };
-    });
+function checkQuotaNotification(_configs: import('./models').ModelConfig[]): void {
+    evaluateIdeWeeklyQuotaAlerts(Date.now());
 }
 
 function checkExternalProviderQuotaResets(snapshot: MultiProviderSnapshot | null, nowMs = Date.now()): void {
-    const pending = collectExternalProviderQuotaResetCandidates(snapshot, nowMs)
-        .filter(item => !notifiedAccountResets.has(item.sessionKey));
-    emitDailyResetNotifications(pending, nowMs);
+    const events = externalQuotaResetTracker.check(snapshot, nowMs);
+    if (events.length > 0 || externalQuotaResetTracker.consumeDirty()) {
+        if (typeof durableFileGlobalState !== 'undefined') {
+            durableFileGlobalState.update('externalQuotaResetState', externalQuotaResetTracker.serialize());
+        }
+    }
+    evaluateIdeWeeklyQuotaAlerts(nowMs);
 }
 
 /**
- * Check if any cached (non-active) account or external provider quota has reset.
- * Settles expired pools and emits at most one cross-window daily VS Code toast notification,
- * leaving the Account Panel badge active while any account has a ready/reset pool.
+ * Settle expired cached (non-active) account pools for GM/ledger tracking
+ * and evaluate cross-window weekly quota alerts & known weekly timer resets.
  */
 function checkCachedAccountResets(): void {
     const nowMs = Date.now();
-    const pendingNotices: Array<{ sessionKey: string; diskKey: string; candidate: ResetNoticeCandidate }> = [];
-
-    for (const ext of collectExternalProviderQuotaResetCandidates(lastExternalProviders, nowMs)) {
-        if (!notifiedAccountResets.has(ext.sessionKey)) {
-            pendingNotices.push(ext);
-        }
-    }
 
     for (const snap of accountSnapshots.values()) {
         if (snap.isActive) { continue; }
@@ -8563,9 +8663,6 @@ function checkCachedAccountResets(): void {
             const diffMs = resetMs - nowMs;
             if (diffMs > 0) { continue; }
 
-            // Skip pools with no confirmed usage — matches UI "Ready" logic
-            // Also check ledger for actual data (snapshot hasUsage may be stale
-            // for accounts that haven't been active since the last API refresh)
             if (pool.hasUsage === false
                 && !dailyLedger.hasActiveCallsForPool(pool.modelIds || pool.modelLabels, snap.email)) { continue; }
 
@@ -8573,21 +8670,15 @@ function checkCachedAccountResets(): void {
             const key = `${snap.email}:${pool.resetTime}:${pool.modelLabels.join('|')}`;
             if (notifiedAccountResets.has(key)) { continue; }
 
-            // ── Guard: skip if this pool was already archived (persisted state) ──
             if (gmTracker.isPoolArchived(snap.email, pool.modelIds || pool.modelLabels)) {
                 notifiedAccountResets.add(key);
                 log(`[ResetCheck] ${diagnosticAliasMap.aliasLabel(snap.email)} [${modelNames}]: already-archived — skipped`);
                 continue;
             }
 
-            // ── Baseline this cached account's GM calls for the expired pool only ──
             log(`[ResetCheck]   [${modelNames}] >>> TRIGGERING archival for ${diagnosticAliasMap.aliasLabel(snap.email)}`);
             const baselinedCount = gmTracker.baselineForQuotaReset(snap.email, pool.modelIds || pool.modelLabels, pool.resetTime);
-            // Also archive any active QuotaTracker sessions for this cached account's pool.
-            // Without this, sessions stay in 'tracking' forever because processUpdate()
-            // never receives API configs for non-active accounts.
             const archivedSessions = quotaTracker.archiveExpiredSessions(snap.email, pool.modelIds || pool.modelLabels);
-            // ── Settle this pool in DailyLedger ──
             const cutoffTime = resetMs;
             const settled = dailyLedger.settleForQuotaReset(pool.modelIds || pool.modelLabels, snap.email, cutoffTime);
             if (baselinedCount > 0 || archivedSessions > 0 || settled) {
@@ -8603,25 +8694,11 @@ function checkCachedAccountResets(): void {
             } else {
                 log(`[ResetCheck]   baselineForQuotaReset returned 0 — no calls to archive`);
             }
-
-            const stableId = resolveStableAccountId(snap.email);
-            const poolSig = (pool.modelIds && pool.modelIds.length > 0 ? pool.modelIds : pool.modelLabels).slice().sort().join(',');
-            const diskKey = `${stableId}|${pool.resetTime}|${poolSig}`;
-            const formatted = formatAccountNotificationLabel(snap, secretAccountIdentities);
-            pendingNotices.push({
-                sessionKey: key,
-                diskKey,
-                candidate: {
-                    kind: 'account',
-                    accountKey: stableId || snap.email,
-                    displayLabel: formatted.label,
-                    modelLabels: pool.modelLabels,
-                },
-            });
+            notifiedAccountResets.add(key);
         }
     }
 
-    emitDailyResetNotifications(pendingNotices, nowMs);
+    evaluateIdeWeeklyQuotaAlerts(nowMs);
 }
 
 

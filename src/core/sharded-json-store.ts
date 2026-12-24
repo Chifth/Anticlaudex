@@ -804,9 +804,10 @@ async function planRetirement(root: string, current: Generation, now: number) {
     const candidates = new Set<string>();
     const roots = new Set(fs.readdirSync(root));
     const conflicts: Array<{ file: string; hash: string }> = [];
-    const protectedRoot = (gen: number) => gen >= current.receipt.generation - 1
-        || gen === current.manifest.overlay.lastObservedWriterFence;
-    if ([...retired].some(gen => !Number.isSafeInteger(gen) || gen < 1 || protectedRoot(gen))) {
+    const activeCheckpoint = (gen: number) => gen >= current.receipt.generation - 1;
+    const protectedRoot = (gen: number) => activeCheckpoint(gen)
+        || (gen === current.manifest.overlay.lastObservedWriterFence && !retired.has(gen));
+    if ([...retired].some(gen => !Number.isSafeInteger(gen) || gen < 1 || activeCheckpoint(gen))) {
         throw storageError();
     }
     let timesChanged = false;
@@ -905,6 +906,7 @@ export async function retireGenerations(root: string, current: Generation, fence
     }
 
     if (!expired.length && !conflicts.length) { return; }
+    const unlinkDelays = [15, 35, 80];
     const touchedDirs = new Set<string>();
     for (const { record, paths } of expired) {
         const obsoleteFiles = [
@@ -913,14 +915,24 @@ export async function retireGenerations(root: string, current: Generation, fence
         ];
         for (const name of obsoleteFiles) {
             const fullPath = path.join(root, name);
-            await fence();
-            const parent = path.dirname(fullPath);
-            if (parent !== root && !fs.lstatSync(parent).isDirectory()) { throw storageError(); }
-            const entry = fs.lstatSync(fullPath, { throwIfNoEntry: false });
-            if (!entry) { continue; }
-            if (!entry.isFile()) { throw storageError(); }
-            await fs.promises.unlink(fullPath);
-            touchedDirs.add(path.dirname(fullPath));
+            for (let attempt = 0; ; attempt++) {
+                await fence();
+                const parent = path.dirname(fullPath);
+                if (parent !== root && !fs.lstatSync(parent).isDirectory()) { throw storageError(); }
+                const entry = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+                if (!entry) { break; }
+                if (!entry.isFile()) { throw storageError(); }
+                try {
+                    await fs.promises.unlink(fullPath);
+                    touchedDirs.add(path.dirname(fullPath));
+                    break;
+                } catch (error) {
+                    const code = (error as NodeJS.ErrnoException).code || '';
+                    if (code === 'ENOENT') { break; }
+                    if (attempt >= unlinkDelays.length || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) { throw error; }
+                    await new Promise(resolve => setTimeout(resolve, unlinkDelays[attempt] + Math.random() * 8));
+                }
+            }
         }
     }
     for (const dir of touchedDirs) { syncDirectory(dir); }

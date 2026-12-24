@@ -154,6 +154,11 @@ export interface ProviderAggregateSnapshot {
     periodUsage?: ProviderPeriodUsageSummary;
     sessionCostUsd: number | null;
     activeAccountLabel?: string;
+    accountIdentity?: {
+        email?: string;
+        name?: string;
+        planType?: string;
+    } | null;
     isRunning?: boolean;
     lastCompletedAtMs?: number | null;
     runningSessionId?: string | null;
@@ -171,6 +176,19 @@ export interface MultiProviderSnapshot {
     contextUsagesByProvider: Partial<Record<ExternalProviderId, ContextUsage>>;
     /** Opt-in Claude Code usage API poller status (token-free). */
     claudeUsageApi?: ClaudeUsageApiStatus;
+}
+
+/** Strip personal `accountIdentity` metadata from external providers when privacy masking is active. */
+export function redactExternalProvidersForPrivacy(
+    ext: MultiProviderSnapshot | null | undefined,
+    privacyMasked: boolean,
+): MultiProviderSnapshot | null | undefined {
+    if (!privacyMasked || !ext) { return ext; }
+    return {
+        ...ext,
+        claudeCode: ext.claudeCode?.accountIdentity ? { ...ext.claudeCode, accountIdentity: null } : ext.claudeCode,
+        codex: ext.codex?.accountIdentity ? { ...ext.codex, accountIdentity: null } : ext.codex,
+    };
 }
 
 export const DEFAULT_PROMPT_CACHE_TTL_SECONDS = 300;
