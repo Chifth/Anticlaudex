@@ -927,16 +927,19 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
     return launchNonceExchangePromise;
   }
 
-  function attachSdkSessionToCall(url, opts) {
+  function attachSdkSessionToCall(url, opts, clientActive) {
     if (!sdkSessionToken) { return { url: url, opts: opts || {} }; }
     var nextOpts = Object.assign({}, opts || {});
     var method = nextOpts.method ? String(nextOpts.method).toUpperCase() : 'GET';
     var nextHeaders = Object.assign({}, nextOpts.headers || {});
     nextHeaders['X-Monitor-Session'] = sdkSessionToken;
+    if (clientActive === true) { nextHeaders['X-Monitor-Client-Active'] = '1'; }
     nextOpts.headers = nextHeaders;
     if (method === 'GET' || method === 'HEAD') {
       var sep = url.indexOf('?') >= 0 ? '&' : '?';
-      return { url: url + sep + 'sdkSession=' + encodeURIComponent(sdkSessionToken), opts: nextOpts };
+      // SDK GETs drop headers, so mirror the activity flag in the query. The route honours it only with a verified session.
+      var activeParam = clientActive === true ? '&sdkActive=1' : '';
+      return { url: url + sep + 'sdkSession=' + encodeURIComponent(sdkSessionToken) + activeParam, opts: nextOpts };
     }
     if (typeof nextOpts.body === 'string' && nextOpts.body) {
       try {
@@ -963,8 +966,10 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
     function send() {
       // Shared pairing or shield restoration can outlive a poll, even without abort support.
       if (pollState && pollState.timedOut) { return null; }
-      var prepared = attachSdkSessionToCall(url, opts);
-      return rawTransportFetch(prepared.url, prepared.opts, clientActive);
+      // The panel may have been hidden while pairing or restoring the shield.
+      var activeNow = clientActive === true && !document.hidden && document.visibilityState === 'visible';
+      var prepared = attachSdkSessionToCall(url, opts, activeNow);
+      return rawTransportFetch(prepared.url, prepared.opts, activeNow);
     }
     if (!LAUNCH_NONCE && !launchNonceExchangePromise) { return send(); }
     return ensurePanelSessionReady().then(send);
@@ -1439,7 +1444,7 @@ export function getHostBridgeScript(options: HostBridgeOptions = {}): string {
     }
     pollInFlight = true;
     var reqGen = ++responseGeneration;
-    var sendActive = hasPendingUserActivity && surface === 'standalone' && document.visibilityState === 'visible';
+    var sendActive = hasPendingUserActivity && !document.hidden && document.visibilityState === 'visible';
     hasPendingUserActivity = false;
     var fetchHeaders = {};
     if (!forceFull && lastEtag) {

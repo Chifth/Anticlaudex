@@ -3,7 +3,8 @@ import { parseCreditBalance } from './account-credits';
 import { isFullCompactionCheckpoint, parseContextBreakdown } from './context-breakdown';
 import { LSInfo } from './discovery';
 import { rpcCall, rpcStreamFirstFrame } from './rpc-client';
-import { getTrajectoryPollBudgetSnapshot } from './core/swarm-registry';
+import { backendPollBreaker, trajectoryPollGeneration } from './core/poll-coordinator';
+import { getTrajectoryPollBudgetSnapshot, trajectoryPollTick } from './core/swarm-registry';
 import { isSafeModelKey } from './core/model-effort';
 import { normalizeWorkspaceUri, type NormalizeWorkspaceUriOptions } from './conversation-selector';
 import {
@@ -1105,10 +1106,68 @@ const MAX_STEP_FETCH_PAGES = 10_000;
 const MAX_GENERATOR_METADATA_ENTRIES = 100_000;
 const MAX_SUFFIX_RECOVERY_PROBES = 8;
 const MIN_POLL_BUDGET_FOR_HEADROOM_CAP_BYTES = 4 * 1024;
+const MAX_OVERSIZE_PREFIX_ENTRIES = 512;
+const OVERSIZE_PREFIX_TTL_MS = 30 * 60_000;
+
+/**
+ * Some hubs ignore endIndex and return the entire conversation from offset 0.
+ * Remember only a proven response cap and step count, never the conversation.
+ * Append-only growth at an equal or lower cap can go straight to a fresh tail.
+ */
+interface OversizePrefixEntry {
+    generation: number;
+    lastTotalSteps: number;
+    capBytes: number;
+    observedAtMs: number;
+}
+
+const oversizePrefixByBackend = new WeakMap<LSInfo, Map<string, OversizePrefixEntry>>();
+
+function getCachedOversizePrefix(
+    ls: LSInfo,
+    cascadeId: string,
+    totalSteps: number,
+    generation: number,
+): OversizePrefixEntry | null {
+    const cache = oversizePrefixByBackend.get(ls);
+    const entry = cache?.get(cascadeId);
+    if (!cache || !entry) { return null; }
+    const age = Date.now() - entry.observedAtMs;
+    if (entry.generation !== generation || totalSteps < entry.lastTotalSteps || age < 0 || age >= OVERSIZE_PREFIX_TTL_MS) {
+        cache.delete(cascadeId);
+        return null;
+    }
+    return entry;
+}
+
+function recordOversizePrefix(
+    ls: LSInfo,
+    cascadeId: string,
+    totalSteps: number,
+    capBytes: number,
+    generation: number,
+): void {
+    let cache = oversizePrefixByBackend.get(ls);
+    if (!cache) {
+        cache = new Map();
+        oversizePrefixByBackend.set(ls, cache);
+    }
+    cache.delete(cascadeId);
+    if (cache.size >= MAX_OVERSIZE_PREFIX_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) { cache.delete(oldest); }
+    }
+    cache.set(cascadeId, {
+        generation,
+        lastTotalSteps: totalSteps,
+        capBytes,
+        observedAtMs: Date.now(),
+    });
+}
 
 function isOversizeRpcError(err: unknown): boolean {
     const message = err instanceof Error ? err.message : String(err ?? '');
-    return /RPC response exceeded \d+ bytes/i.test(message);
+    return /^RPC response exceeded \d+ bytes$/.test(message);
 }
 
 function isTrajectoryByteBudgetError(err: unknown): boolean {
@@ -1245,7 +1304,7 @@ export async function readUnlistedMemberStepCount(
     for (let page = 0; page < 3 && offset <= MAX_TRAJECTORY_STEPS; page++) {
         const response = await rpcCall(ls, 'GetCascadeTrajectorySteps', {
             cascadeId, stepOffset: offset, startIndex: offset, endIndex: offset + 32,
-        }, 4_000, signal, { maxResponseBytes: 1024 * 1024 });
+        }, 4_000, signal, { maxResponseBytes: 1024 * 1024, stepRead: { purpose: 'member' } });
         const tail = validateStepsPageResponse(response, offset);
         if (!tail.ok) { return null; }
         if (!tail.steps.length) { return offset > 0 ? offset : null; }
@@ -1375,6 +1434,8 @@ export async function fetchTrajectorySteps(
             error: `Invalid totalSteps count: ${String(totalSteps)}`,
         };
     }
+    const generation = trajectoryPollGeneration(ls);
+    const cachedOversize = getCachedOversizePrefix(ls, cascadeId, totalSteps, generation);
     if (totalSteps === 0) {
         return { ok: true, steps: [], hasGaps: false };
     }
@@ -1405,6 +1466,8 @@ export async function fetchTrajectorySteps(
         if (!firstError) { firstError = msg; }
     };
 
+    const tick = trajectoryPollTick();
+    const stepRead = { purpose: 'steps' } as const;
     const fetchBatch = (
         { start, end }: { start: number; end: number },
         maxResponseBytes?: number,
@@ -1415,7 +1478,7 @@ export async function fetchTrajectorySteps(
             startIndex: start,
             endIndex: end,
             stepOffset: start,
-        }, 30000, signal, cap < MAX_RESPONSE_BODY_SIZE ? { maxResponseBytes: cap } : undefined);
+        }, 30000, signal, { maxResponseBytes: cap, stepRead });
     };
 
     const logBatchError = (start: number, end: number, err: unknown): string => {
@@ -1502,6 +1565,13 @@ export async function fetchTrajectorySteps(
             : { ...s, stepIndex: startOffset + idx },
     );
 
+    const recoveredTail = (
+        offset: number, steps: Array<Record<string, unknown>>, error: string,
+    ): FetchTrajectoryStepsResult => {
+        backendPollBreaker(ls).clearByteBudgetPenalty(cascadeId, tick, stepRead);
+        return { ok: false, steps, hasGaps: true, suffixRecovered: true, suffixStartOffset: offset, error };
+    };
+
     const recoverOversizeSuffix = async (page0Error: string): Promise<FetchTrajectoryStepsResult> => {
         const postPage0Budget = getTrajectoryPollBudgetSnapshot();
         if (
@@ -1525,6 +1595,7 @@ export async function fetchTrajectorySteps(
         let bestOffset = totalSteps;
         let bestSteps: Array<Record<string, unknown>> = [];
         let bestWireBytes = 0;
+        let probeFailure: string | undefined;
 
         type ProbeOutcome =
             | { kind: 'ok'; steps: Array<Record<string, unknown>>; reachedEnd: boolean; wireBytes: number }
@@ -1551,10 +1622,12 @@ export async function fetchTrajectorySteps(
                 resp = await fetchBatch({ start: offset, end: reqEnd }, capBytes);
             } catch (probeErr) {
                 if (signal?.aborted) { throw probeErr; }
+                if (probeErr instanceof Error) { probeFailure = probeErr.message; }
                 return isSizeErr(probeErr) ? { kind: 'too_large' } : { kind: 'stop' };
             }
             const validated = validateStepsPageResponse(resp, offset);
             if (!validated.ok || validated.steps.length === 0) {
+                probeFailure = validated.error ?? `Empty steps page at offset ${offset}`;
                 return { kind: 'stop' };
             }
             const cappedSteps = validated.steps.length > MAX_TRAJECTORY_STEPS
@@ -1794,16 +1867,9 @@ export async function fetchTrajectorySteps(
         }
 
         if (bestSteps.length > 0 && bestOffset + bestSteps.length >= totalSteps) {
-            return {
-                ok: false,
-                steps: normalizeSuffixSteps(bestSteps, bestOffset),
-                hasGaps: true,
-                suffixRecovered: true,
-                suffixStartOffset: bestOffset,
-                error: page0Error,
-            };
+            return recoveredTail(bestOffset, normalizeSuffixSteps(bestSteps, bestOffset), page0Error);
         }
-        return { ok: false, steps: [], hasGaps: true, error: page0Error };
+        return { ok: false, steps: [], hasGaps: true, error: probeFailure ?? page0Error };
     };
 
     const tryTailRecovery = async (reason: string): Promise<FetchTrajectoryStepsResult | null> => {
@@ -1812,7 +1878,7 @@ export async function fetchTrajectorySteps(
         return rec.suffixRecovered && rec.steps.length > 0 ? rec : null;
     };
 
-    // Always probe page 0 first:
+    // Re-probe page 0 when a larger cap could now fit the full response.
     const firstRange = { start: 0, end: Math.min(STEP_BATCH_SIZE, totalSteps) };
     const initialBudget = getTrajectoryPollBudgetSnapshot();
     let page0MaxBytes = baseMaxResponseBytes;
@@ -1827,6 +1893,19 @@ export async function fetchTrajectorySteps(
         }
     }
 
+    if (tick && cachedOversize && page0MaxBytes <= cachedOversize.capBytes) {
+        cachedOversize.lastTotalSteps = totalSteps;
+        const recovered = await recoverOversizeSuffix(
+            `Skipped cached oversize page 0 [0-${firstRange.end}] (> ${cachedOversize.capBytes} bytes)`,
+        );
+        const cache = oversizePrefixByBackend.get(ls);
+        if (!recovered.suffixRecovered && cache?.get(cascadeId) === cachedOversize) {
+            cache.delete(cascadeId);
+        }
+        return recovered;
+    }
+
+    if (cachedOversize) { oversizePrefixByBackend.get(ls)?.delete(cascadeId); }
     pagesFetched++;
     let firstResp: Record<string, unknown>;
     try {
@@ -1835,7 +1914,18 @@ export async function fetchTrajectorySteps(
         if (signal?.aborted) { throw err; }
         const message = logBatchError(firstRange.start, firstRange.end, err);
         if (totalSteps > 1 && isSizeErr(err)) {
-            return recoverOversizeSuffix(message);
+            const recovered = await recoverOversizeSuffix(message);
+            if (
+                tick
+                && recovered.suffixRecovered
+                && recovered.steps.length > 0
+                && totalSteps > STEP_BATCH_SIZE
+                && isOversizeRpcError(err)
+                && trajectoryPollGeneration(ls) === generation
+            ) {
+                recordOversizePrefix(ls, cascadeId, totalSteps, page0MaxBytes, generation);
+            }
+            return recovered;
         }
         return { ok: false, steps: [], hasGaps: true, error: message };
     }
@@ -2170,14 +2260,7 @@ export async function fetchTrajectorySteps(
                 return recovered;
             }
             if (fallbackRecoveredTail) {
-                return {
-                    ok: false,
-                    steps: fallbackRecoveredTail.steps,
-                    hasGaps: true,
-                    suffixRecovered: true,
-                    suffixStartOffset: fallbackRecoveredTail.offset,
-                    error: recoveryErr,
-                };
+                return recoveredTail(fallbackRecoveredTail.offset, fallbackRecoveredTail.steps, recoveryErr);
             }
         }
     }

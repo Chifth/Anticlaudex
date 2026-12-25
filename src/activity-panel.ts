@@ -3630,7 +3630,7 @@ function buildTelemetryLedgerSection(
     const primarySpeedVal = speedMode === 'e2e'
         ? (e2eWeighted?.weightedTokPerSec ?? o.weightedEndToEndTokPerSec)
         : (decodeWeighted?.weightedTokPerSec ?? o.weightedGenTokPerSec);
-    const coverageCount = activeWeighted?.coverage.measuredCount ?? o.speedSampleCount;
+    const coverageCount = activeWeighted?.coverage.measuredCount ?? (speedMode === 'e2e' ? o.e2eSampleCount : o.speedSampleCount);
     const coverageTotal = activeWeighted?.coverage.totalCount ?? o.totalCalls;
     const measuredPhases = computeMeasuredModelCallPhases({
         ttftSeconds: o.avgTtftSeconds,
@@ -4780,7 +4780,7 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
                     }
                 }
             }
-            const stepSpeed = computeStepSpeed(e.gmOutputTokens, e.gmStreamingDuration);
+            const stepSpeed = computeStepSpeed(e.gmOutputTokens, e.gmStreamingDuration, e.gmTTFT);
             if (stepSpeed !== null) {
                 statusParts.push(actTpl(95, esc(formatSpeed(stepSpeed))));
             }
@@ -4865,7 +4865,7 @@ function buildTimeline(s: ActivitySummary, currentUsage?: ContextUsage | null, g
                     ttftSum += a.gmTTFT;
                     ttftCount++;
                 }
-                if (computeStepSpeed(a.gmOutputTokens, a.gmStreamingDuration) !== null) {
+                if (computeStepSpeed(a.gmOutputTokens, a.gmStreamingDuration, a.gmTTFT) !== null) {
                     timedOutputSum += a.gmOutputTokens;
                     timedStreamSum += a.gmStreamingDuration;
                 }

@@ -1873,6 +1873,43 @@ describe('[w1a-ledger-gates]', () => {
             expect(a.getRecord(day)!.cycles[0].recordedCallIds).toHaveLength(2);
         });
 
+        it('keeps a finished midnight archive when another window archives the same day with an empty ledger', () => {
+            const day = '2026-06-10';
+            const call: DailyMergedLateCall = {
+                callId: 'first-window', createdAt: '2026-06-10T10:00:00Z', createdAtMs: 1, modelId: 'm', modelKey: 'Model',
+                inputTokens: 50, outputTokens: 10, thinkingTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0,
+                credits: 1, estimatedCost: 0.1, surface: 'ide',
+            };
+            const legacy = (calls: number) => ({
+                totalCalls: calls, totalCredits: 0, totalInputTokens: 50, totalOutputTokens: 10, totalThinkingTokens: 0,
+                totalCacheRead: 0, totalCacheCreation: 0, modelBreakdown: {}, conversations: [],
+            }) as unknown as Parameters<DailyStore['addDailySnapshot']>[2];
+            const full = (store: DailyStore) => store.addDailySnapshot(day, makeActivitySummary(), legacy(1), 0.1, { Model: 0.1 }, false,
+                { snapshotCalls: [call], recordedCallIds: [call.callId], surface: 'ide' });
+            const first = new DailyStore();
+            full(first);
+            const before = structuredClone(first.getRecord(day)!.cycles);
+            expect(before[0]).toMatchObject({ gmTotalCalls: 1, estimatedCost: 0.1 });
+            // Same or lower activity changes nothing. A legacy summary without call IDs cannot displace the ledger.
+            first.addDailySnapshot(day, makeActivitySummary({ totalToolCalls: 1 }), null, undefined, undefined, false, { surface: 'ide' });
+            first.addDailySnapshot(day, makeActivitySummary(), legacy(5), 9, {}, false);
+            expect(first.getRecord(day)!.cycles).toEqual(before);
+            // Fuller activity is adopted without touching calls or cost.
+            first.addDailySnapshot(day, makeActivitySummary({ totalToolCalls: 500 }), null);
+            expect(first.getRecord(day)!.cycles).toEqual([{ ...before[0], totalToolCalls: 500 }]);
+            // The reverse order still ends with the calls.
+            const second = new DailyStore();
+            second.addDailySnapshot(day, makeActivitySummary(), null);
+            full(second);
+            expect(second.getRecord(day)!.cycles).toHaveLength(1);
+            expect(second.getRecord(day)!.cycles[0]).toMatchObject({ gmTotalCalls: 1, estimatedCost: 0.1 });
+            // Without archived calls, a later snapshot still replaces the day.
+            const plain = new DailyStore();
+            plain.addDailySnapshot(day, makeActivitySummary(), null);
+            plain.addDailySnapshot(day, makeActivitySummary({ totalToolCalls: 3 }), null);
+            expect(plain.getRecord(day)!.cycles.map(c => c.totalToolCalls)).toEqual([3]);
+        });
+
         it('keeps UNC and WSL authorities distinct in workspace attribution', () => {
             expect(normalizeWorkspaceKey('file://fileserver/share/Repo')).toBe('//fileserver/share/Repo');
             expect(normalizeWorkspaceKey('file://backup/share/Repo')).toBe('//backup/share/Repo');

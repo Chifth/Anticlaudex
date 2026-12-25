@@ -25,9 +25,9 @@ import type { CtxInspectorDrawerData } from '../../webview-context-tab';
 import { mountPanelAppearance } from './panel-appearance';
 import { createPaletteBridge, patchPaletteSettings } from './palette-bridge';
 import { clearDisplayFilters, createDisplayPrivacyController, type DisplayPolicy, type DisplayPrivacyUpdate } from './display-privacy';
-import { CURRENCY_PRESETS, isCurrencyCode, isValidCustomFxRate, normalizeCurrencyCode, type CurrencyInput } from '../../core/currency';
+import { CURRENCY_PRESETS, isCurrencyCode, isValidCustomFxRate, normalizeCurrencyCode } from '../../core/currency';
 import { esc } from '../../webview-helpers';
-import { decodeRequestRows, type RequestLedgerRow, type RequestModelTariff, type RequestRowsIsland } from '../../webview-requests-tab';
+import { readRequestsIsland, readRequestsUpdate } from './requests-island';
 import { mountContextTabController, type ContextTabClientController } from './context-treemap';
 import {
     createPersistentDrawerController,
@@ -819,7 +819,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
         }
     } catch { /* synthetic mock DOM without full body support */ }
 
-    let currentRequestIsland: ReturnType<typeof parseRequestsIslandFromRoot> = null;
+    const privacyDefault = document.body ? document.body.getAttribute('data-privacy-default') !== 'false' : true;
+    let currentRequestIsland: ReturnType<typeof readRequestsIsland> = null;
+    let requestsMasked = true;
     const appearance = mountPanelAppearance({
         doc: document,
         send: (key, value, done) => sendBridgeOrPost({ command: 'setAppSetting', key, value },
@@ -845,32 +847,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     if (displayPrivacy.policy === 'strict' && byId('displayPrivacyToggle')) {
         clearDisplayFilters(savedState, document);
         vscode.setState(savedState);
-    }
-
-    function parseRequestsIslandFromRoot(container: ParentNode | null): {
-        rows: RequestLedgerRow[];
-        historyState?: RequestRowsIsland['historyState'];
-        tariffs?: Record<string, RequestModelTariff | null>;
-        currency?: CurrencyInput;
-    } | null {
-        if (!container || typeof container.querySelector !== 'function') { return null; }
-        const tpl = container.querySelector('#acmRequestsRowsJson') as HTMLTemplateElement | null;
-        const raw = (tpl?.content?.textContent || tpl?.textContent || '').trim();
-        if (!raw) { return null; }
-        try {
-            const parsed = JSON.parse(raw) as RequestRowsIsland & {
-                tariffs?: Record<string, RequestModelTariff | null>;
-                currency?: CurrencyInput;
-            };
-            if (Array.isArray(parsed?.rows)) {
-                const rows = decodeRequestRows(parsed);
-                if (rows.some(r => typeof r?.id !== 'string' || typeof r.model !== 'string')) { return null; }
-                const state = container.querySelector('[data-req-state]')?.getAttribute('data-req-state');
-                const currency = parsed.currency ?? (state ? (JSON.parse(state) as { currency?: CurrencyInput }).currency : undefined);
-                return { rows, tariffs: parsed.tariffs, currency, historyState: parsed.historyState };
-            }
-        } catch { /* ignore malformed island */ }
-        return null;
     }
 
     function requestCtxtextPreviewFromHost(
@@ -1099,7 +1075,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             if (mountAll || norm === 'requests' || norm === 'gm' || norm === 'gmdata' || norm === 'activity') {
                 const reqContainer = byId('slot-requests') || byId('slot-gm') || byId('tab-requests');
                 if (reqContainer && !requestsTabCtrl && reqContainer.querySelector('.req-tab-root[data-requests-tab="v2"]')) {
-                    const island = currentRequestIsland = parseRequestsIslandFromRoot(reqContainer);
+                    const island = currentRequestIsland = readRequestsIsland(reqContainer);
+                    requestsMasked = isAccountMasked();
+                    const selectedMode = (byId('speedMetricModeSelect') as HTMLSelectElement | null)?.value;
                     requestsTabCtrl = mountRequestsVirtualizer({
                         container: reqContainer,
                         reviewScope: reviewRequestScope,
@@ -1107,8 +1085,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
                         historyState: island ? island.historyState : 'unavailable',
                         tariffs: island?.tariffs,
                         currency: island?.currency,
-                        privacyMasked: isAccountMasked(),
+                        privacyMasked: requestsMasked,
                         copyRegister: appearance.settings.copyRegister,
+                        speedMetricMode: island?.speedMetricMode ?? (selectedMode === 'e2e' ? 'e2e' : 'decode'),
                         usePatterns: appearance.settings.a11yPatternOverlay,
                         defaultTimeRange: requestsDefaultTimeRangeApplied ? undefined : 'today',
                         onOpenWaterfallDrawer: (row, triggerSelector, drawerHtml, fromPollTick) => {
@@ -1755,6 +1734,9 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             if (typeof value !== 'string') { continue; }
             const select = metricSelect(key);
             if (select && select.value !== value) { select.value = value; }
+            if (key === 'speedMetricMode' && (value === 'decode' || value === 'e2e')) {
+                requestsTabCtrl?.setSpeedMetricMode(value);
+            }
             if (key === 'contextPctBasis') { continue; }
             for (const button of document.querySelectorAll('[data-setting-key="' + key + '"]')) {
                 const chosen = button.getAttribute('data-setting-value') === value;
@@ -2756,7 +2738,6 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
     const emptyAccountPopoverHtml = strings.emptyAccountPopoverHtml;
     let lastHandledSnapshotRef: unknown = null;
 
-    const privacyDefault = document.body ? document.body.getAttribute('data-privacy-default') !== 'false' : true;
     function setPrivacyMaskLocalState(masked: boolean): void {
         const boolMasked = !!masked;
         if (document.body) {
@@ -5575,21 +5556,29 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
 
             // Keyed v2 Requests Virtualizer in-place row updater (`requests-virtualizer.ts`)
             if (isRequestPane && requestsTabCtrl && pane.querySelector?.('.req-tab-root[data-requests-tab="v2"]')) {
-                const staging = stageTab(tabHtml);
-                // Even during IME composition, a missing or invalid island revokes the old rows.
-                const island = currentRequestIsland = parseRequestsIslandFromRoot(staging);
+                const masked = isAccountMasked();
+                const previous = currentRequestIsland;
+                const island = readRequestsUpdate(tabHtml, masked === requestsMasked ? previous : null, stageTab);
+                lastTabHtmls[resolved.slotKey] = tabHtml;
+                // Display preferences sync independently. Missing or invalid data must revoke old rows, even during IME.
+                if (island && island === previous) { continue; }
+                currentRequestIsland = island;
+                requestsMasked = masked;
                 const live = pane.querySelector<HTMLTemplateElement>('#acmRequestsRowsJson');
-                const incoming = staging.querySelector<HTMLTemplateElement>('#acmRequestsRowsJson');
-                if (live?.content) { live.content.textContent = island ? incoming?.content.textContent ?? '' : ''; }
+                if (live?.content) { live.content.textContent = island?.raw ?? ''; }
+                if (island?.speedMetricMode && island.speedMetricMode !== previous?.speedMetricMode) {
+                    confirmedMetrics.speedMetricMode = island.speedMetricMode;
+                }
+                const mode = liveSettings?.speedMetricMode ?? confirmedMetrics.speedMetricMode;
                 requestsTabCtrl.updateRows(island?.rows ?? [], {
                     historyState: island ? island.historyState : 'unavailable',
                     currency: island?.currency,
-                    privacyMasked: isAccountMasked(),
+                    privacyMasked: masked,
+                    speedMetricMode: mode === 'decode' || mode === 'e2e' ? mode : island?.speedMetricMode,
                     copyRegister: appearance.settings.copyRegister,
                     usePatterns: appearance.settings.a11yPatternOverlay,
                     tariffs: island?.tariffs,
                 });
-                lastTabHtmls[resolved.slotKey] = tabHtml;
                 changedTabKeys.push(resolved.paneName);
                 continue;
             }
@@ -5824,7 +5813,7 @@ export function mountWebviewClient(config: WebviewClientBootstrapConfigV118): We
             applyHoverTipsPreference(areHoverTipsEnabled(), true);
             applyZoom(zoomLevel, false);
         }
-        if (liveSettings || changedTabKeys.includes('settings') || typeof tabs.context === 'string') {
+        if (liveSettings || changedTabKeys.includes('settings') || changedTabKeys.includes('requests') || typeof tabs.context === 'string') {
             syncMetricControls(liveSettings ?? {});
         }
         if (changedTabKeys.length > 0 && privacyRemaskState) {

@@ -6,6 +6,7 @@
 // `privacyMasked` transitions (`TOS-12` / `ISS-024`).
 
 import { getLanguage } from '../../i18n-core';
+import type { SpeedDisplayMode } from '../../core/context-display';
 import type { CurrencyInput as CurrencyInputLike } from '../../core/currency';
 import {
     buildRequestPanels,
@@ -48,6 +49,7 @@ export interface RequestsVirtualizerControllerOptions {
     readonly privacyMasked?: boolean;
     readonly reviewScope?: boolean;
     readonly copyRegister?: CopyRegisterMode;
+    readonly speedMetricMode?: SpeedDisplayMode;
     readonly usePatterns?: boolean;
     readonly defaultTimeRange?: RequestTimeRange;
     readonly onOpenWaterfallDrawer?: (row: RequestLedgerRow, triggerSelector: string, drawerHtml: string, fromPollTick?: boolean) => void;
@@ -60,11 +62,13 @@ export interface RequestsVirtualizerHandle {
         historyState?: RequestRowsIsland['historyState'];
         privacyMasked?: boolean;
         copyRegister?: CopyRegisterMode;
+        speedMetricMode?: SpeedDisplayMode;
         usePatterns?: boolean;
         currency?: CurrencyInputLike;
         tariffs?: Readonly<Record<string, RequestModelTariff | null>>;
     }): void;
     setFilter(patch: Partial<RequestFilterState>, replace?: boolean): void;
+    setSpeedMetricMode(mode: SpeedDisplayMode): void;
     /** One in-memory return point. Recompute on current rows, never replay a row or label. */
     captureView(): (requiredId?: string) => boolean;
     hasScope(): boolean;
@@ -79,6 +83,8 @@ export interface RequestsVirtualizerHandle {
     pricingTarget(): HTMLElement | null;
     dispose(): void;
 }
+
+const RELATIVE_RANGE_REFRESH_MS = 60_000;
 
 const picker = {
     reqTimeRange: 'timeRange', reqWorkspaceFilter: 'workspaceFilter', reqSessionFilter: 'sessionFilter',
@@ -122,6 +128,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     let currency = options.currency ?? initial.currency;
     let privacyMasked = Boolean(options.privacyMasked);
     let copyRegister = options.copyRegister ?? initial.copyRegister ?? 'plain';
+    let speedMetricMode: SpeedDisplayMode = (options.speedMetricMode ?? initial.speedMetricMode) === 'e2e' ? 'e2e' : 'decode';
     let usePatterns = Boolean(options.usePatterns);
     let metric: RequestMetricMode = initial.metric ?? 'requests';
     let chartStyle: RequestChartStyle = initial.chartStyle ?? 'stack';
@@ -137,7 +144,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     let projectionTime = Date.now();
     function recompute(): void {
         projectionTime = filter.nowMs ?? Date.now();
-        filtered = filterAndSortRequests(allRows, { ...filter, nowMs: projectionTime }, tariffs);
+        filtered = filterAndSortRequests(allRows, { ...filter, nowMs: projectionTime }, tariffs, speedMetricMode);
     }
     let activeId: string | null = null;
     let activeSession: string | undefined;
@@ -148,6 +155,8 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     let chartWidth = chart?.clientWidth || width;
     let mounted = 0;
     let start = -1;
+    let end = -1;
+    let lastRovedIdx = -1;
     let feedbackSeq = 0;
     let parentBucket: RequestFilterState['bucket'];
     let generation = 0;
@@ -163,7 +172,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     }
 
     const view = (): RequestsTabRenderOptions => ({
-        filter: { ...filter, nowMs: projectionTime }, historyNotice: requestHistoryNotice(historyState, allRows.length), currency, tariffs, metric, chartStyle, copyRegister, leaderDim, privacyMasked, usePatterns,
+        filter: { ...filter, nowMs: projectionTime }, historyNotice: requestHistoryNotice(historyState, allRows.length), currency, tariffs, metric, chartStyle, copyRegister, speedMetricMode, leaderDim, privacyMasked, usePatterns,
         emptySessionState: allRows.length === 0, activeWaterfallRowId: activeId, scrollTopPx: scrollTop,
         viewportWidthPx: width, hostChartWidthPx: chartWidth, parentBucket,
     });
@@ -186,14 +195,26 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
 
     function renderRows(force = true): void {
         if (!body) { return; }
-        const slice = computeVirtualRowsSlice(filtered.length, scrollTop, requestRowHeight(width));
-        if (!force && start === slice.startIdx) { return; }
+        const h = requestRowHeight(width);
+        const slice = computeVirtualRowsSlice(filtered.length, scrollTop, h);
+        if (!force && start >= 0) {
+            if (start === slice.startIdx && end === slice.endIdx) { return; }
+            // Keep the mounted window while it still covers the viewport and its overscan.
+            const top = Math.max(0, scrollTop);
+            const visibleFirst = Math.floor(top / h);
+            const visibleEnd = Math.ceil((top + (scroller?.clientHeight || 600)) / h);
+            const topCovered = start === 0 || visibleFirst >= start + 2;
+            const bottomCovered = end >= filtered.length || visibleEnd <= end - 4;
+            if (topCovered && bottomCovered) { return; }
+        }
         start = slice.startIdx;
+        end = slice.endIdx;
+        lastRovedIdx = -1;
         const virtual = renderRequestsVirtualRowsHtml(filtered, view());
         // An unchanged poll must not destroy an active keyboard or text selection.
         if (!doc) { body.innerHTML = virtual.tbodyHtml; }
         else { patch('reqListBody', virtual.tbodyHtml); }
-        mounted = body.querySelectorAll?.('tr').length ?? virtual.totalDomRows;
+        mounted = body.children?.length ?? virtual.totalDomRows;
         const readout = $('#reqCountReadout');
         if (readout) {
             readout.setAttribute('data-mounted-rows', String(virtual.mountedDataRows));
@@ -406,7 +427,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     }
 
     function exportFullCsv() {
-        return buildRequestsExportCsv(canExport() ? filtered : [], { privacyMasked, copyRegister, tariffs });
+        return buildRequestsExportCsv(canExport() ? filtered : [], { privacyMasked, copyRegister, speedMetricMode, tariffs });
     }
 
     async function copy(row?: RequestLedgerRow, idOnly = false): Promise<void> {
@@ -414,7 +435,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         const seq = ++feedbackSeq;
         const count = filtered.length;
         const csv = row ? null : exportFullCsv();
-        const rowText = (r: RequestLedgerRow) => idOnly ? r.id : buildRequestsExportCsv([r], { privacyMasked, tariffs }).csv;
+        const rowText = (r: RequestLedgerRow) => idOnly ? r.id : buildRequestsExportCsv([r], { privacyMasked, speedMetricMode, tariffs }).csv;
         const text = row ? rowText(row) : csv!.csv;
         let ok: boolean | void = false;
         try {
@@ -644,7 +665,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         return (requiredId?: string) => {
             if (disposed || generation !== scope) { return false; }
             const now = original.nowMs ?? Date.now();
-            const rows = filterAndSortRequests(allRows, { ...original, nowMs: now }, tariffs);
+            const rows = filterAndSortRequests(allRows, { ...original, nowMs: now }, tariffs, speedMetricMode);
             if (requiredId && !rows.some(r => r.id === requiredId)) { return false; }
             filter = original;
             reviewScope = review;
@@ -664,16 +685,25 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     function updateRows(next: readonly RequestLedgerRow[], opts: Parameters<RequestsVirtualizerHandle['updateRows']>[1]): void {
         const remask = opts?.privacyMasked === true && !privacyMasked;
         if (remask) { purgeMask(); }
-        const saved = anchor();
         privacyMasked = opts?.privacyMasked ?? privacyMasked;
         copyRegister = opts?.copyRegister ?? copyRegister;
+        if (opts?.speedMetricMode !== undefined) {
+            speedMetricMode = opts.speedMetricMode === 'e2e' ? 'e2e' : 'decode';
+        }
         usePatterns = opts?.usePatterns ?? usePatterns;
         if (opts?.currency !== undefined) { currency = opts.currency; }
         if (opts && 'tariffs' in opts) { tariffs = opts.tariffs; }
         historyState = opts?.historyState;
         allRows = prepareRequestLedgerRows(next, privacyMasked);
+        refresh(!remask);
+    }
+
+    // A time boundary can expire an open request. A speed change can reorder the list
+    // and invalidate a copied CSV. Apply the same checks on all three update paths.
+    function refresh(keepAnchor = true): void {
+        const saved = keepAnchor ? anchor() : null;
         recompute();
-        if (!remask) { restore(saved); }
+        if (saved) { restore(saved); }
         render(true);
         const manual = $<HTMLTextAreaElement>('#reqFeedback textarea');
         if (manual && manual.value !== exportFullCsv().csv) {
@@ -696,6 +726,7 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     const onFocus = (event: FocusEvent) => {
         const el = event.target;
         if (!(el instanceof HTMLElement) || !body?.contains(el)) { return; }
+        lastRovedIdx = -1;
         rove(el);
         // Escape after a whole-row click restores the tr. Tab must leave it, then re-enter at the button.
         if (el.dataset.openWf) { el.addEventListener('blur', () => rove(el.querySelector('button')), { once: true }); }
@@ -705,7 +736,11 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         scrollTop = scroller?.scrollTop || 0;
         renderRows(false);
         if (doc && body && !body.contains(doc.activeElement)) {
-            rove(rowButton(Math.ceil(scrollTop / requestRowHeight(width))));
+            const nextIdx = Math.ceil(scrollTop / requestRowHeight(width));
+            if (nextIdx !== lastRovedIdx) {
+                lastRovedIdx = nextIdx;
+                rove(rowButton(nextIdx));
+            }
         }
     };
     const onStart = () => { composing = true; };
@@ -731,6 +766,15 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
     listen(root, 'click', onClick);
     listen(root, 'keydown', onKey);
     listen(root, 'focusin', onFocus);
+    // Relative ranges end at "now". Unchanged polls are skipped upstream, so slide the window on a clock.
+    if (doc) {
+        const clock = setInterval(() => {
+            const range = filter.timeRange ?? 'all';
+            if (disposed || composing || range === 'all' || range === 'custom' || filter.nowMs !== undefined) { return; }
+            refresh();
+        }, RELATIVE_RANGE_REFRESH_MS);
+        cleanups.push(() => clearInterval(clock));
+    }
     listen(root, 'change', onChange);
     listen(scroller, 'scroll', onScroll);
     listen(search, 'input', onInput);
@@ -792,6 +836,11 @@ export function mountRequestsVirtualizer(options: RequestsVirtualizerControllerO
         hasScope,
         syncScroll,
         setFilter: change,
+        setSpeedMetricMode(mode) {
+            if (mode === speedMetricMode || disposed) { return; }
+            speedMetricMode = mode;
+            refresh();
+        },
         setLentFilter(lentFilter) { change({ lentFilter }); },
         resetAllFilters() { change({}, true); },
         setPrivacyMasked(masked) {

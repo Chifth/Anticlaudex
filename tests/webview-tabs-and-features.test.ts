@@ -938,6 +938,27 @@ describe('[webview-v1176-ui]', () => {
 
 
     describe('v1.17.6 Native Sidecar Collapsible Ambient HUD', () => {
+        it('keeps the HUD and Overview on the selected model-call timing even with a short decode sample', async () => {
+            const usage = makeUsage();
+            const modelConfigs = [makeConfig('MODEL_PLACEHOLDER_M535')];
+            const render = (ttftSeconds: number) => {
+                const gmSummary = makeGMSummary([makeCall({ outputTokens: 40, thinkingTokens: 10, responseTokens: 30,
+                    streamingSeconds: 0.1, ttftSeconds })]);
+                const opts = { gmSummary, speedMetricMode: 'e2e' as const, speedSample: {
+                    isShortSample: true, isWaitingTtft: false, rawSpeed: 400, displaySpeed: null,
+                } };
+                return [
+                    buildNativeHudHtml({ usage, modelConfigs, ...opts, now: NOW }),
+                    buildOverviewTabContent(usage, modelConfigs, makeUserInfo(), 15, { state: 'active' }, NOW, opts),
+                ];
+            };
+            for (const html of render(1.9)) {
+                expect(html).toContain('20.0 tok/s');
+                expect(html).not.toMatch(/400\.0 tok\/s|Visible resp|data-(hud-speed|speed-state)="short-sample"/);
+            }
+            for (const html of render(0)) { expect(html).not.toMatch(/400\.0 tok\/s|20\.0 tok\/s/); }
+        });
+
         it.each(['en'] as Language[])('renders mini SVG ring, Short sample guard with raw tooltip, currency cost, tightest quota, and toggle drawer in %s', async (lang) => {
             const shortCall = makeCall({ outputTokens: 8, streamingSeconds: 0.08, ttftSeconds: 0.65, inputTokens: 10_000, cacheReadTokens: 40_000 });
             const gm = makeGMSummary([shortCall]);

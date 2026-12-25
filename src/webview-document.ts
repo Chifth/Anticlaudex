@@ -104,6 +104,7 @@ import {
     classifyRequestToolCategory,
     decodeRequestRows,
     formatSpeedUnitLabel,
+    REQUESTS_ISLAND_OPEN,
     requestHistoryNotice,
     requestSourceLabel,
     type RequestHistoryTable,
@@ -146,6 +147,7 @@ import {
 } from './webview-editorial-styles';
 import {
     buildOverviewTabContent,
+    overviewSpeedSample,
     getOverviewStyles,
     deriveSwarmOverviewFromTopology,
     type CompactionRecoveryBriefData,
@@ -183,7 +185,6 @@ import type { ConversationOption } from './conversation-selector';
 import {
     analyzeUserTurnCacheStates,
     computeContextWatermarks,
-    evaluateSpeedSample,
     getOrchestratorAttributionStyles,
     type ContextDualWatermark,
     type OrchestratorSplitSummary,
@@ -910,10 +911,9 @@ function buildRequestLedgerRowsFromTelemetry(options: {
     display: DisplayMetadata;
     surface: MonitorSurface;
     privacyMasked: boolean;
-    nowMs: number;
     modelFor: ReturnType<typeof requestModelLookup>;
 }): RequestLedgerRow[] {
-    const { gmSummary, gmConversations, surface, privacyMasked, nowMs, display, modelFor } = options;
+    const { gmSummary, gmConversations, surface, privacyMasked, display, modelFor } = options;
     const convMap = new Map<string, GMConversationData>();
     if (gmSummary?.conversations) {
         for (const c of gmSummary.conversations) {
@@ -1115,21 +1115,10 @@ export function buildNativeHudHtml(input: NativeHudBuildInput): string {
         : input.activeOverviewTelemetry !== undefined ? input.activeOverviewTelemetry
         : extractOverviewTelemetry(input.gmSummary, activeCascadeId ?? undefined, input.customPricing, input.orchestratorPricingMode);
     const primary = current && telemetry?.primaryScope === 'active' ? telemetry.primary : null;
-    const speedSample = !current
-        ? null
-        : ((usage ? input.speedSample : null)
-            ?? primary?.latestSpeedSample
-            ?? (primary?.latestCall
-                ? evaluateSpeedSample({
-                    outputTokens: primary.latestCall.outputTokens,
-                    streamingSeconds: primary.latestCall.streamingSeconds,
-                    ttftSeconds: primary.latestCall.ttftSeconds,
-                })
-                : null));
-
     const speedUnitStr = formatSpeedUnitLabel(copyReg);
     const fmtHudSpeed = (tps: number): string => `${tps.toFixed(1)} ${speedUnitStr}`;
     const e2e = (obsProj?.speedMode ?? input.speedMetricMode) === 'e2e';
+    const speedSample = current ? overviewSpeedSample(primary, e2e, usage ? input.speedSample : null) : null;
     const avgSpeed = e2e ? primary?.weightedEndToEndTokPerSec : primary?.weightedGenTokPerSec;
     const effectiveSpeed = obsProj ? obsProj.displaySpeedTps
         : e2e ? primary?.latestEndToEndTokPerSec ?? avgSpeed : primary && telemetry?.speedPrimary;
@@ -1827,18 +1816,19 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         display, modelFor,
         surface: extras.surface ?? 'ide',
         privacyMasked,
-        nowMs: now,
     });
+    const requestSpeedMode: SpeedMetricMode = (extras.observation?.speedMode ?? extras.speedMetricMode) === 'e2e' ? 'e2e' : 'decode';
     const historyNotice = isExternalOnlyFilter ? undefined : requestHistoryNotice(params.historyState, liveRows.length);
     const island = {
         rows: liveRows,
         history: historyNotice || isExternalOnlyFilter ? undefined : encodeRequestHistory(baseDisplay, liveRows, now, modelFor),
         historyState: isExternalOnlyFilter ? undefined : params.historyState,
         currency: displayCurrency,
+        speedMetricMode: requestSpeedMode,
     };
     const requestRows = decodeRequestRows(island);
     const isEmptySessionState = !usage && allTrajectories.length === 0 && requestRows.length === 0;
-    const requestsDataIsland = `<template id="acmRequestsRowsJson" data-requests-island="true" hidden>${safeJsonForDataScript(island)}</template>`;
+    const requestsDataIsland = `${REQUESTS_ISLAND_OPEN}${safeJsonForDataScript(island)}</template>`;
     const hasContextProseItems = [
         ...(gmSummary?.conversations ?? []),
         ...Object.values(gmConversations),
@@ -1858,6 +1848,7 @@ export function buildMonitorTabsPayload(params: MonitorDocumentBuildParams): Mon
         currency: displayCurrency,
         privacyMasked,
         copyRegister,
+        speedMetricMode: requestSpeedMode,
         usePatterns: a11yPatternOverlay,
         emptySessionState: isEmptySessionState,
         filter: { nowMs: now },

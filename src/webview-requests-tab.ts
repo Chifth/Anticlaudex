@@ -3,6 +3,8 @@
 // cleanly under BOTH `tsconfig.json` (SSR / Extension Host / Sidecar) and
 // `tsconfig.client.json` (`src/client/browser/requests-virtualizer.ts`).
 
+import type { SpeedDisplayMode } from './core/context-display';
+import { isBufferedTtftDecodeSample } from './core/speed-sample';
 import {
     formatCurrencyAmount,
     resolveCurrencyConfig,
@@ -142,10 +144,15 @@ export interface RequestHistoryTable {
     ][]][];
 }
 
+export const REQUESTS_ISLAND_OPEN = '<template id="acmRequestsRowsJson" data-requests-island="true" hidden>';
+
 export interface RequestRowsIsland {
     rows: RequestLedgerRow[];
     history?: RequestHistoryTable;
     historyState?: 'checking' | 'unavailable';
+    tariffs?: Record<string, RequestModelTariff | null>;
+    currency?: CurrencyInput;
+    speedMetricMode?: SpeedDisplayMode;
 }
 
 export function requestHistoryNotice(state: RequestRowsIsland['historyState'], live = 0): string | undefined {
@@ -301,6 +308,8 @@ export interface RequestWaterfallResult {
     readonly timingProvenance: WaterfallTimingProvenance;
     readonly gapUnavailableReason: WaterfallGapUnavailableReason;
     readonly decodeSpeedTokPerSec: number | null;
+    readonly e2eSpeedTokPerSec: number | null;
+    readonly decodeBufferedInTtft: boolean;
     readonly stages: readonly WaterfallStageBreakdown[];
 }
 
@@ -318,6 +327,7 @@ export interface RequestsTabRenderOptions {
     readonly currency?: CurrencyInput;
     readonly privacyMasked?: boolean;
     readonly copyRegister?: CopyRegisterMode;
+    readonly speedMetricMode?: SpeedDisplayMode;
     readonly usePatterns?: boolean;
     readonly modelOrder?: readonly string[];
     readonly parentBucket?: RequestFilterState['bucket'];
@@ -535,14 +545,28 @@ export function resolveRequestRowCost(
     };
 }
 
-/** This is the same sampled streaming speed in the ledger, chart, exports and drawer.
- * Avoid constructing five localized timing cards in a comparator or on every scroll. */
-function requestSpeed(row: RequestLedgerRow, nt = normalizeRequestTokens(row)): number | null {
-    const ms = sanitizeDurationMs(row.streamingSeconds);
+/** Keep the ledger's 20-token, 300 ms sampling floor. Compare the reported
+ * durations before rounding them for the display or the waterfall timeline. */
+function requestSpeedInfo(row: RequestLedgerRow, nt = normalizeRequestTokens(row), mode: SpeedDisplayMode = 'decode') {
+    const stream = row.streamingSeconds;
+    const wait = row.ttftSeconds;
     const output = nt.outTotal || nt.thinking;
-    return ms !== null && ms >= 300 && output >= 20
-        ? Math.round((output / (ms / 1000)) * 10) / 10
-        : null;
+    const streamMs = sanitizeDurationMs(stream);
+    const waitMs = sanitizeDurationMs(wait);
+    const buffered = output >= 20 && isBufferedTtftDecodeSample(output, stream, wait);
+    const sample = (seconds: number) => seconds >= 0.3 && output >= 20 ? Math.round(output / seconds * 10) / 10 : null;
+    const decodeSpeed = !buffered && streamMs !== null && stream ? sample(stream) : null;
+    const e2eSpeed = stream && wait && streamMs !== null && waitMs !== null && Number.isSafeInteger(streamMs + waitMs)
+        ? sample(stream + wait) : null;
+    return { speed: mode === 'e2e' ? e2eSpeed : decodeSpeed, decodeSpeed, e2eSpeed, buffered };
+}
+
+function bufferingNote(): string {
+    return 'Possible buffering before first output';
+}
+
+function e2eReference(speed: number | null, unit: string): string {
+    return speed === null ? '—' : `${'E2E'} ${speed.toFixed(1)} ${unit}`;
 }
 
 /** Five stages share one measured timeline. Invalid durations remain null, never synthetic zeroes. */
@@ -552,6 +576,7 @@ export function computeRequestWaterfall(
         copyRegister?: CopyRegisterMode;
         privacyMasked?: boolean;
         currency?: CurrencyInput;
+        speedMetricMode?: SpeedDisplayMode;
         tariffs?: Readonly<Record<string, RequestModelTariff | null>>;
     },
 ): RequestWaterfallResult {
@@ -587,7 +612,10 @@ export function computeRequestWaterfall(
         decodeMsEst = totalStreamingMs - thinkingMsEst;
     }
 
-    const decodeSpeedTokPerSec = requestSpeed(row, nt);
+    const speedInfo = requestSpeedInfo(row, nt, options?.speedMetricMode);
+    const decodeSpeedTokPerSec = speedInfo.decodeSpeed;
+    const e2eSpeedTokPerSec = speedInfo.e2eSpeed;
+    const decodeBufferedInTtft = speedInfo.buffered;
 
     const subtotal = (ttftMs ?? 0) + (totalStreamingMs ?? 0);
     const measured = ttftMs !== null && totalStreamingMs !== null && Number.isSafeInteger(subtotal);
@@ -650,7 +678,7 @@ export function computeRequestWaterfall(
             colorCss: isSlowWait(ttftMs) ? 'var(--ed-warn)' : 'var(--ed-bar)',
             detailText: ttftMs === null
                 ? 'No timing recorded'
-                : 'From sending the request to the first output',
+                : decodeBufferedInTtft ? bufferingNote() : 'From sending the request to the first output',
         },
         {
             key: 'thinking_est',
@@ -670,7 +698,8 @@ export function computeRequestWaterfall(
             colorCss: 'var(--c2)',
             detailText: decodeMsEst === null
                 ? 'No output timing'
-                : `${effectiveOutputTotal.toLocaleString()} ${'output tokens'} · ${decodeSpeedTokPerSec !== null ? `${decodeSpeedTokPerSec.toFixed(1)} ${unit}` : '—'}`,
+                : `${effectiveOutputTotal.toLocaleString()} ${'output tokens'}`
+                    + (options?.speedMetricMode === 'e2e' ? '' : ` · ${decodeSpeedTokPerSec !== null ? `${decodeSpeedTokPerSec.toFixed(1)} ${unit}` : '—'}`),
             provenanceBadge: '~Est. split',
         },
         {
@@ -706,6 +735,8 @@ export function computeRequestWaterfall(
         timingProvenance,
         gapUnavailableReason,
         decodeSpeedTokPerSec,
+        e2eSpeedTokPerSec,
+        decodeBufferedInTtft,
         stages,
     };
 }
@@ -881,6 +912,7 @@ export function filterAndSortRequests(
     rows: readonly RequestLedgerRow[],
     filter: RequestFilterState = {},
     tariffs?: Readonly<Record<string, RequestModelTariff | null>>,
+    speedMetricMode: SpeedDisplayMode = 'decode',
 ): RequestLedgerRow[] {
     const now = typeof filter.nowMs === 'number' && Number.isFinite(filter.nowMs) ? filter.nowMs : Date.now();
     const { from, to } = requestBounds(filter, now);
@@ -920,7 +952,7 @@ export function filterAndSortRequests(
             case 'time': return requestTimestamp(row, now);
             case 'tokens': return normalizeRequestTokens(row).wholeTokens;
             case 'ttft': return sanitizeDurationMs(row.ttftSeconds);
-            case 'speed': return requestSpeed(row);
+            case 'speed': return requestSpeedInfo(row, undefined, speedMetricMode).speed;
             case 'delta': return deltaValue(row);
             case 'cost': return resolveRequestRowCost(row, tariffs).costWithCacheUsd;
             case 'cache': return computeRequestCacheSharePct(row);
@@ -941,6 +973,7 @@ export function summarizeFilteredRequests(
     filtered: readonly RequestLedgerRow[],
     totalAvailableCount = filtered.length,
     tariffs?: Readonly<Record<string, RequestModelTariff | null>>,
+    speedMetricMode: SpeedDisplayMode = 'decode',
 ): FilteredRequestsSummary {
     let totalTok = 0;
     let inNewTok = 0;
@@ -1001,7 +1034,7 @@ export function summarizeFilteredRequests(
             anomalyCount += 1;
         }
 
-        const speed = requestSpeed(row, nt);
+        const speed = requestSpeedInfo(row, nt, speedMetricMode).speed;
         if (speed !== null) { speeds.push(speed); }
 
         if (row.isOrchestrator) {
@@ -1085,16 +1118,16 @@ export function summarizeFilteredRequests(
 }
 
 type RequestChartOptions = Pick<RequestsTabRenderOptions,
-    'metric' | 'chartStyle' | 'usePatterns' | 'currency' | 'tariffs' | 'copyRegister' | 'emptySessionState' | 'modelOrder' | 'parentBucket'> & RequestFilterState & {
+    'metric' | 'chartStyle' | 'usePatterns' | 'currency' | 'tariffs' | 'copyRegister' | 'speedMetricMode' | 'emptySessionState' | 'modelOrder' | 'parentBucket'> & RequestFilterState & {
     readonly hostWidthPx?: number | null;
 };
 
-function metricLabel(metric: RequestMetricMode, reg: CopyRegisterMode = 'plain'): string {
+function metricLabel(metric: RequestMetricMode, reg: CopyRegisterMode = 'plain', speedMetricMode: SpeedDisplayMode = 'decode'): string {
     switch (metric) {
-        case 'tokens': return 'Tokens';
+        case 'tokens': return regCopy(reg, 'Tokens', 'Tokens');
         case 'cost': return 'Est. cost';
         case 'requests': return 'Requests';
-        case 'speed': return 'Speed';
+        case 'speed': return speedMetricMode === 'e2e' ? 'E2E speed' : 'Speed';
         case 'ttft': return regCopy(reg, 'First output', 'TTFT');
         case 'ctxDelta': return regCopy(reg, 'Context change (est.)', 'Est. ctx Δ');
         case 'cache': return 'Cache reuse';
@@ -1107,6 +1140,7 @@ function isMedian(metric: RequestMetricMode): boolean {
 
 function metricValue(
     rows: readonly RequestLedgerRow[], metric: RequestMetricMode, tariffs?: RequestsTabRenderOptions['tariffs'],
+    speedMetricMode: SpeedDisplayMode = 'decode',
 ): number | null {
     if (!rows.length) { return null; }
     if (metric === 'requests') { return rows.length; }
@@ -1121,14 +1155,16 @@ function metricValue(
     }
     const values: number[] = [];
     for (const r of rows) {
-        const value = metricSample(r, metric);
+        const value = metricSample(r, metric, speedMetricMode);
         if (value !== null) { values.push(value); }
     }
     return computeMedianNumber(values);
 }
 
-function metricSample(r: RequestLedgerRow, metric: RequestMetricMode): number | null {
-    if (metric === 'speed') { return requestSpeed(r); }
+function metricSample(
+    r: RequestLedgerRow, metric: RequestMetricMode, speedMetricMode: SpeedDisplayMode = 'decode',
+): number | null {
+    if (metric === 'speed') { return requestSpeedInfo(r, undefined, speedMetricMode).speed; }
     if (metric === 'ctxDelta') { return deltaValue(r); }
     if (metric === 'cache') { return computeRequestCacheSharePct(r); }
     const ms = sanitizeDurationMs(r.ttftSeconds);
@@ -1269,7 +1305,7 @@ export function buildRequestsChartSvg(
     const right = 12;
     const top = 20;
     const bottom = H - 24;
-    const label = metricLabel(metric, options.copyRegister);
+    const label = metricLabel(metric, options.copyRegister, options.speedMetricMode);
     const empty = (msg: string) => {
         const active = options.bucket;
         return esc(msg) + (active?.selected
@@ -1287,12 +1323,13 @@ export function buildRequestsChartSvg(
     const picked = options.bucket?.selected ? buckets.findIndex(b => b.from === options.bucket!.fromMs) : -1;
     const index = new Map(series.filter(s => !s.rest).map((s, i) => [s.name, i]));
     const bucketRows = buckets.map(b => groupRows(b.rows, r => String(index.get(r.model) ?? series.length - 1)));
+    const speedMode = options.speedMetricMode;
     const data = series.map((s, idx) => ({
         ...s,
         color: modelColor(s.name, order, options.usePatterns, s.rest),
-        values: bucketRows.map(g => metricValue(g.get(String(idx)) ?? [], metric, options.tariffs)),
+        values: bucketRows.map(g => metricValue(g.get(String(idx)) ?? [], metric, options.tariffs, speedMode)),
     }));
-    const totals = buckets.map(b => metricValue(b.rows, metric, options.tariffs));
+    const totals = buckets.map(b => metricValue(b.rows, metric, options.tariffs, speedMode));
     const values = [...data.flatMap(s => s.values), ...totals].filter((v): v is number => v !== null);
     if (!values.length) { return empty('No data for this metric'); }
     const median = isMedian(metric);
@@ -1403,7 +1440,7 @@ export function buildRequestsChartSvg(
         const display = metricDisplay(totals[i], metric, options.currency, true);
         const unit = metric === 'speed' && totals[i] !== null ? ` ${formatSpeedUnitLabel(options.copyRegister)}` : '';
         const samples = median || metric === 'cost'
-            ? b.rows.filter(r => (median ? metricSample(r, metric) : resolveRequestRowCost(r, options.tariffs).costWithCacheUsd) !== null).length
+            ? b.rows.filter(r => (median ? metricSample(r, metric, speedMode) : resolveRequestRowCost(r, options.tariffs).costWithCacheUsd) !== null).length
             : b.rows.length;
         const count = (samples < b.rows.length ? samples + '/' : '') + b.rows.length;
         const detail = data.flatMap((s, j) => bucketRows[i].has(String(j))
@@ -1529,6 +1566,14 @@ export function renderRequestsVirtualRowsHtml(
         const active = options.activeWaterfallRowId === r.id;
         const delta = r.rewound ? 'Rewound' : deltaText(deltaValue(r));
         const key = esc(r.id);
+        const speedInfo = requestSpeedInfo(r, nt, options.speedMetricMode);
+        const speedBufTip = options.speedMetricMode !== 'e2e' && speedInfo.buffered
+            ? richTipAttrs({
+                key: `req-buf-${i}`,
+                title: bufferingNote(),
+                body: e2eReference(speedInfo.e2eSpeed, formatSpeedUnitLabel(options.copyRegister)),
+            })
+            : '';
         html += `<tr class="req-vrow${active ? ' is-active-drawer-row' : ''}" tabindex="-1" aria-rowindex="${i + 2}" data-interactive-row="1" data-row-idx="${i}" data-call-key="${esc(r.callKey || r.id)}" data-open-wf="${key}" data-session-handle="${esc(resolveSessionOpaqueHandle(r))}" data-workspace-handle="${esc(resolveWorkspaceOpaqueHandle(r))}" style="height:${h}px">`
             + `<td class="rq-time"><span>${esc(parts?.[3] || time)}</span><small>${esc([parts?.[2], !history && source].filter(Boolean).join(' · '))}</small>${historyProject ? `<small>${esc(source)}</small>` : ''}</td>`
             + `<td class="rq-session"><span>${esc(session)}</span><small>${esc(project)}</small></td>`
@@ -1537,7 +1582,7 @@ export function renderRequestsVirtualRowsHtml(
             + `<td class="rq-ttft${isSlowWait(ttft) ? ' req-warn' : ''}" data-ttft="${ttftText}">${ttftText}</td>`
             + `<td class="rq-tokens" data-all="${nt.totalPrompt}" data-uncached="${nt.inNew}"><span data-in-all="1">${formatCompactTokens(nt.totalPrompt)}</span><small>+ ${formatCompactTokens(nt.effectiveOut)}</small></td>`
             + `<td class="rq-cache${cache && !nt.cacheRead ? ' req-warn' : ''}">${cache ?? '—'}</td>`
-            + `<td class="rq-speed"><span>${metricDisplay(requestSpeed(r, nt), 'speed')}</span><small data-ttft-inline="1">${ttftText}</small></td>`
+            + `<td class="rq-speed"${speedBufTip}${speedBufTip ? ' data-speed-buffered="1"' : ''}><span>${metricDisplay(speedInfo.speed, 'speed')}</span><small data-ttft-inline="1">${ttftText}</small></td>`
             + `<td class="rq-delta">${esc(delta)}</td>`
             + `<td class="rq-cost"><small>${esc(timingText(r))}</small><span>${esc(costText(r, options))}</span></td></tr>`;
     }
@@ -1554,6 +1599,7 @@ export function buildRequestsExportCsv(
     options?: {
         privacyMasked?: boolean;
         copyRegister?: CopyRegisterMode;
+        speedMetricMode?: SpeedDisplayMode;
         tariffs?: Readonly<Record<string, RequestModelTariff | null>>;
     },
 ): {
@@ -1562,6 +1608,7 @@ export function buildRequestsExportCsv(
     readonly previewCsv: string;
 } {
     const privacyMasked = Boolean(options?.privacyMasked);
+    const speedMode = options?.speedMetricMode;
     const header = [
         'ID',
         'Time',
@@ -1575,7 +1622,7 @@ export function buildRequestsExportCsv(
         'Out',
         'TTFT_s',
         'Stream_s',
-        'Speed_tps',
+        speedMode === 'e2e' ? 'E2E_Speed_tps' : 'Speed_tps',
         'Cost_USD',
         'Status',
     ].map((h) => escapeCsvCell(h)).join(',');
@@ -1586,7 +1633,7 @@ export function buildRequestsExportCsv(
         const nt = normalizeRequestTokens(r);
         const ttft = sanitizeDurationMs(r.ttftSeconds);
         const stream = sanitizeDurationMs(r.streamingSeconds);
-        const speed = requestSpeed(r, nt);
+        const speed = requestSpeedInfo(r, nt, speedMode).speed;
         const costInfo = resolveRequestRowCost(r, options?.tariffs);
         // Masked CSV deliberately excludes even locally visible, host-projected display names.
         const convText = privacyMasked ? sessionLabel({ ...r, display: undefined }, true) : sessionLabel(r, false);
@@ -1631,10 +1678,12 @@ export function buildRequestWaterfallDrawerHtml(
         copyRegister?: CopyRegisterMode;
         privacyMasked?: boolean;
         currency?: CurrencyInput;
+        speedMetricMode?: SpeedDisplayMode;
         tariffs?: Readonly<Record<string, RequestModelTariff | null>>;
     },
 ): string {
     const reg: CopyRegisterMode = options?.copyRegister ?? 'plain';
+    const speedMode = options?.speedMetricMode;
     const privacyMasked = Boolean(options?.privacyMasked);
     const wf = computeRequestWaterfall(row, options);
     const nt = normalizeRequestTokens(row);
@@ -1690,7 +1739,11 @@ export function buildRequestWaterfallDrawerHtml(
         + metric('Est. cost (1×)', costText(row, options ?? {}))
         + metric('Tokens', nt.hasAnyEvidence ? nt.wholeTokens.toLocaleString() : '—')
         + metric('Cache reuse', hitStr)
-        + metric('Speed', wf.decodeSpeedTokPerSec === null ? '—' : `${wf.decodeSpeedTokPerSec.toFixed(1)} ${unit}`)
+        + (speedMode === 'e2e'
+            ? metric('E2E speed', wf.e2eSpeedTokPerSec === null ? '—' : `${wf.e2eSpeedTokPerSec.toFixed(1)} ${unit}`)
+            : metric('Speed', wf.decodeBufferedInTtft && wf.e2eSpeedTokPerSec !== null
+                ? `— · ${e2eReference(wf.e2eSpeedTokPerSec, unit)}`
+                : wf.decodeSpeedTokPerSec === null ? '—' : `${wf.decodeSpeedTokPerSec.toFixed(1)} ${unit}`))
         + `</dl><div class="wf-actions">`
         + `<button type="button" id="wfJumpCtxBtn" aria-controls="reqTokenDetail" aria-expanded="false">${'Token breakdown'} ▾</button>`
         + `<button type="button" id="wfJumpTurnKBtn" data-action="openSessionTurn" data-request-id="${key}" data-session-handle="${esc(sessionHandle)}"${!history && !privacyMasked && row.sessionId ? ` data-cascade-id="${esc(row.sessionId)}"` : ''}${showSession ? '' : ' disabled'}>${'Open session'} →</button></div>`
@@ -1752,9 +1805,10 @@ export function buildRequestsLeaderboardHtml(
     const rows = filtered.some(r => !r.sessionHandle || !r.workspaceHandle) ? prepareRequestLedgerRows(filtered, !!options.privacyMasked) : filtered;
     const groups = groupRows(rows, r => rankKey(r, dim));
     const models = options.modelOrder ?? byVolume(rows);
+    const speedMode = options.speedMetricMode;
     const ranked = [...groups].map(([key, items]) => ({
         key, label: rankLabel(key, dim, items[0], options), count: items.length,
-        val: metricValue(items, metric, options.tariffs),
+        val: metricValue(items, metric, options.tariffs, speedMode),
     })).sort((a, b) => (b.val ?? -Infinity) - (a.val ?? -Infinity) || a.label.localeCompare(b.label)).slice(0, 7);
     const max = Math.max(...ranked.map(x => Math.abs(x.val ?? 0))) || 1;
     const dims = ([
@@ -1766,7 +1820,7 @@ export function buildRequestsLeaderboardHtml(
         const pal = dim === 'model' ? modelColor(key, models, options.usePatterns) : SERIES[idx];
         const str = metricDisplay(val, metric, options.currency);
         const tip = richTipAttrs({ key: `req-rank-${dim}-${idx}`, title: label, body:
-            `${`${count} requests`} · ${metricLabel(metric)} ${str}` });
+            `${`${count} requests`} · ${metricLabel(metric, options.copyRegister, speedMode)} ${str}` });
         return `<button type="button" data-action="filterRequestRank" data-lb-pick="${esc(key)}" aria-pressed="${selected === key}" class="req-lb-item"${tip}>`
             + `<span data-lb-lbl>${esc(label)}</span><strong data-lb-val>${esc(str)}</strong>`
             + `<span class="req-lb-track"><i data-lb-bar style="width:${100 * Math.abs(val ?? 0) / max}%;background:${pal.stroke}"></i></span></button>`;
@@ -1794,11 +1848,16 @@ function times() {
     ] as const;
 }
 
-function columns(reg: CopyRegisterMode = 'plain') {
+function speedColumnLabel(reg: CopyRegisterMode = 'plain', speedMetricMode: SpeedDisplayMode = 'decode'): string {
+    const base = formatSpeedUnitLabel(reg);
+    return speedMetricMode === 'e2e' ? `${base} (E2E)` : base;
+}
+
+function columns(reg: CopyRegisterMode = 'plain', speedMetricMode: SpeedDisplayMode = 'decode') {
     return [
         ['time', 'Time'], ['session', 'Session'], ['model', 'Model'],
         ['status', 'Result'], ['ttft', metricLabel('ttft', reg)], ['tokens', 'In + out'],
-        ['cache', 'Reuse'], ['speed', formatSpeedUnitLabel(reg)],
+        ['cache', 'Reuse'], ['speed', speedColumnLabel(reg, speedMetricMode)],
         ['delta', metricLabel('ctxDelta', reg)], ['cost', metricLabel('cost')],
     ] as const;
 }
@@ -1831,7 +1890,7 @@ export function requestFilterChoices(allRows: readonly RequestLedgerRow[], optio
         reqTimeRange: timeChoices(f),
         reqSourceFilter: choices([['all', 'All sources'], ...[...new Set(allRows.map(x => x.source))]
             .filter((s): s is RequestSourceSurface => !!s).sort().map(s => [s, requestSourceLabel(s)] as const)], f.sourceFilter),
-        reqSortSelect: choices(columns(options.copyRegister), f.sortCol),
+        reqSortSelect: choices(columns(options.copyRegister, options.speedMetricMode), f.sortCol),
     };
     const fields = [
         ['model', 'reqModelFilter', 'All models'],
@@ -1908,12 +1967,15 @@ function requestKpis(
         : `${n} priced` + (missing ? ` · ${m} unpriced` : '');
     const spend = pricedSpendUsd === null ? (unpricedCount ? 'Unpriced' : '—')
         : formatCurrencyAmount(pricedSpendUsd, options.currency) + (technical && missing ? '+' : '');
+    const speedMode = options.speedMetricMode;
     const hints: Record<RequestMetricMode, string> = {
         tokens: 'Input includes cache reads and writes. Output includes thinking.',
         requests: 'Matching / recorded' + ' · ' + requestCountText(count, sum.totalAvailableCount, options.historyNotice),
         cost: 'Estimates use known rates and usage. Cache writes without a known lifetime are excluded.',
         cache: 'Reused / measured input. Trend uses the per-call median.',
-        speed: 'Median for streams ≥300 ms and ≥20 tokens.',
+        speed: speedMode === 'e2e'
+            ? 'Median including the wait for first output. Requires both timings, ≥300 ms total and ≥20 tokens.'
+            : 'Median for streams ≥300 ms and ≥20 tokens, excluding likely buffered output.',
         ttft: 'Median wait for first output. Slow requests can succeed.',
         ctxDelta: 'Median change in estimated session context use.',
     };
@@ -1935,7 +1997,7 @@ function requestKpis(
         + kpi('tokens', 'vol', formatCompactTokens(sum.totalTok),
             `${formatCompactTokens(sum.totalTok - sum.outTok)} ${'in'} · ${formatCompactTokens(sum.outTok)} ${'out'}`)
         + kpi('cache', 'reuse', sum.reuseDisplay, `${formatCompactTokens(sum.cacheReadTok)} read`)
-        + kpi('speed', 'speed', metricDisplay(sum.medSpeed, 'speed'), timed(speedSampleCount), formatSpeedUnitLabel(options.copyRegister))
+        + kpi('speed', 'speed', metricDisplay(sum.medSpeed, 'speed'), timed(speedSampleCount), speedColumnLabel(options.copyRegister, speedMode))
         + kpi('ctxDelta', 'delta', metricDisplay(metricValue(rows, 'ctxDelta'), 'ctxDelta'), technical ? 'Median' : '') + '</div>';
     return { reqTotal, slotActivityKpis, reqMetricsLabel };
 }
@@ -1964,8 +2026,8 @@ function breakdown(sum: FilteredRequestsSummary, options: RequestsTabRenderOptio
     return `<div class="req-token-grid">${input}</div>${esc([payload, savings].filter(Boolean).join(' · '))}`;
 }
 
-function buildHeadingRow(f: RequestFilterState, reg?: CopyRegisterMode): string {
-    return `<tr>${columns(reg).map(([id, label]) => {
+function buildHeadingRow(f: RequestFilterState, reg?: CopyRegisterMode, speedMetricMode: SpeedDisplayMode = 'decode'): string {
+    return `<tr>${columns(reg, speedMetricMode).map(([id, label]) => {
         const active = (f.sortCol ?? 'time') === id;
         const dir = f.sortDir ?? 'desc';
         const sort = active ? ` aria-sort="${dir === 'asc' ? 'ascending' : 'descending'}"` : '';
@@ -1991,19 +2053,20 @@ export function buildRequestPanels(
 ): Record<string, string> {
     const f = opts.filter ?? {};
     const metric = opts.metric ?? 'tokens';
-    const sum = summarizeFilteredRequests(rows, all.length, opts.tariffs);
+    const speedMode = opts.speedMetricMode;
+    const sum = summarizeFilteredRequests(rows, all.length, opts.tariffs, speedMode);
     const now = f.nowMs ?? Date.now();
-    const trend = f.bucket?.selected ? filterAndSortRequests(all, { ...f, bucket: opts.parentBucket }, opts.tariffs) : rows;
+    const trend = f.bucket?.selected ? filterAndSortRequests(all, { ...f, bucket: opts.parentBucket }, opts.tariffs, speedMode) : rows;
     const dated = trend.filter(r => requestTimestamp(r, now) !== null);
     const unknown = trend.length - dated.length;
     const showChart = dated.length > 0;
     opts = { ...opts, modelOrder: byVolume(all) };
-    const metricName = metricLabel(metric, opts.copyRegister);
+    const metricName = metricLabel(metric, opts.copyRegister, speedMode);
     const meta = [`${metricName} trend`];
     if (isMedian(metric)) { meta.push('Interval median'); }
     if (isMedian(metric) && showChart) {
-        const n = dated.filter(r => metricSample(r, metric) !== null).length;
-        meta.push(`${n} samples`);
+        const n = dated.filter(r => metricSample(r, metric, speedMode) !== null).length;
+        meta.push(`${n} ${n === 1 ? 'sample' : 'samples'}`);
     }
     if (metric === 'cost') { meta.push('Priced only'); }
     const status = sum.count ? statusButtons(f, sum, 'results') : '';
@@ -2031,7 +2094,7 @@ export function buildRequestPanels(
         reqExtraStatus: !all.length ? '' : statusButtons(f, sum, 'more'),
         reqSummaryStatus: status,
         reqHistoryRetry: !all.length || opts.historyNotice ? `<button type="button" id="reqRestoreBtn">${'Refresh'}</button>` : '',
-        reqThead: buildHeadingRow(f, opts.copyRegister),
+        reqThead: buildHeadingRow(f, opts.copyRegister, speedMode),
         reqPayloadSlot: breakdown(sum, opts),
         reqOrchSplitSlot: `${esc(`Other calls ${calls} · Orchestrator ${sum.orchCount}`)} ${groups}`,
         reqOrchCount: String(sum.orchCount),
@@ -2043,13 +2106,15 @@ export function buildRequestsTabContent(
     allRows: readonly RequestLedgerRow[], options: RequestsTabRenderOptions = {},
 ): string {
     const f: RequestFilterState = { nowMs: Date.now(), ...options.filter };
+    const speedMode = options.speedMetricMode ?? 'decode';
     const rows = prepareRequestLedgerRows(options.emptySessionState ? [] : allRows, !!options.privacyMasked);
-    const filtered = filterAndSortRequests(rows, f, options.tariffs);
+    const filtered = filterAndSortRequests(rows, f, options.tariffs, speedMode);
     const opts = {
         ...options,
         metric: options.metric ?? 'requests',
         chartStyle: options.chartStyle ?? (isMedian(options.metric ?? 'requests') ? 'bar' : 'stack'),
         filter: f,
+        speedMetricMode: speedMode,
         emptySessionState: rows.length === 0,
     };
     const panels = buildRequestPanels(rows, filtered, opts);
@@ -2072,6 +2137,7 @@ export function buildRequestsTabContent(
     const init = {
         metric: opts.metric, chartStyle: opts.chartStyle, leaderDim: opts.leaderDim,
         currency: opts.currency, filter: { ...f, nowMs: undefined }, copyRegister: opts.copyRegister,
+        speedMetricMode: opts.speedMetricMode,
     };
     return `<section class="req-tab-root" data-requests-tab="v2" data-req-state="${esc(JSON.stringify(init))}" data-req-lang="${getLanguage()}">`
         + `<div class="req-tags"><div id="reqFilterChipsSlot">${panels.reqFilterChipsSlot}</div>`

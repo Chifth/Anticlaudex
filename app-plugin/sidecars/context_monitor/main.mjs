@@ -378,7 +378,7 @@ export function registerSdkRoutes(app, Response, handler) {
         }
         const query = {};
         for (const [key, value] of Object.entries(payload)) {
-            if (key === 'sdkSession' || key === 'sdkSessionToken') { continue; }
+            if (key === 'sdkSession' || key === 'sdkSessionToken' || key === 'sdkActive') { continue; }
             if (typeof value === 'string') {
                 query[key] = value;
             } else if (typeof value === 'number' || typeof value === 'boolean') {
@@ -394,6 +394,8 @@ export function registerSdkRoutes(app, Response, handler) {
             transport: 'sdk',
             authScope: 'sdk',
             subject: resolved.subject,
+            // SDK GETs omit headers. The handler checks the resolved subject against live panel sessions.
+            clientActive: payload.sdkActive === '1',
         });
         if (res.body === null) {
             return json({ ok: false, error: 'Verified panel session required' }, res.status);

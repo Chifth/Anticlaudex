@@ -85,7 +85,6 @@ import {
     buildOrchestratorSplitCardHtml,
     computeContextWatermarks,
     computeOrchestratorSplit,
-    evaluateSpeedSample,
     type ContextDualWatermark,
     type OrchestratorSplitSummary,
     type SpeedSampleEvaluation,
@@ -107,6 +106,8 @@ import { formatResetAbsolute } from './reset-time';
 import { parsePositivePoolResetMs } from './pool-utils';
 import { quotaGroupAt } from './webview-profile-tab';
 import {
+    evaluateModelCallSpeed,
+    isBufferedTtftDecodeSample,
     formatCachePercent,
     formatLatency,
     formatSpeed,
@@ -1467,6 +1468,16 @@ function buildCostTelemetryCell(
     return `<div class="overview-telemetry-cell" data-telemetry-cell="cost"${cellTipAttrs}><span class="overview-telemetry-label">${'Today Cost'}${costHelpTip}</span><strong class="overview-telemetry-value">${esc(todayCost!.display)}</strong></div>`;
 }
 
+/** The stored sparse-sample guard describes decode only. E2E needs both measured phases. */
+export function overviewSpeedSample(
+    primary: OverviewTelemetrySnapshot['primary'] | null, e2e: boolean, supplied?: SpeedSampleEvaluation | null,
+): SpeedSampleEvaluation | null {
+    if (supplied?.isWaitingTtft) { return supplied; }
+    const latest = primary?.latestCall;
+    if (e2e) { return latest ? evaluateModelCallSpeed({ ...latest, mode: 'e2e' }) : null; }
+    return supplied ?? primary?.latestSpeedSample ?? (latest ? evaluateModelCallSpeed(latest) : null);
+}
+
 function telemetryStrip(
     snapshot: OverviewTelemetrySnapshot,
     sessionCostUsd?: number,
@@ -1487,18 +1498,12 @@ function telemetryStrip(
     const speedMode: SpeedMetricMode = options?.speedMetricMode === 'e2e' ? 'e2e' : 'decode';
     const reg: CopyRegister = options?.copyRegister ?? getCopyRegister();
 
+    const e2e = speedMode === 'e2e';
+    const latest = e2e ? primary.latestEndToEndTokPerSec : primary.latestGenTokPerSec;
+    const average = e2e ? primary.weightedEndToEndTokPerSec : primary.weightedGenTokPerSec;
     const speedPrimary = options?.observation ? options.observation.displaySpeedTps
-        : speedMode === 'e2e' ? primary.latestEndToEndTokPerSec ?? primary.weightedEndToEndTokPerSec : snapshot.speedPrimary;
-    // 1. Speed (with sparse-sample Short sample / Waiting first-token guard)
-    const speedSample = options?.speedSample
-        ?? primary.latestSpeedSample
-        ?? (primary.latestCall
-            ? evaluateSpeedSample({
-                outputTokens: primary.latestCall.outputTokens,
-                streamingSeconds: primary.latestCall.streamingSeconds,
-                ttftSeconds: primary.latestCall.ttftSeconds,
-            })
-            : null);
+        : e2e ? latest ?? average : snapshot.speedPrimary;
+    const speedSample = overviewSpeedSample(primary, e2e, options?.speedSample);
 
     const fmtLocalizedSpeed = (tps: number | null | undefined): string => {
         if (tps === null || tps === undefined || !Number.isFinite(tps) || tps <= 0) {
@@ -1527,28 +1532,28 @@ function telemetryStrip(
     }
 
     let speedSubHtml = '';
-    if (speedSample?.isShortSample && primary.weightedGenTokPerSec !== null) {
-        speedSubHtml = esc(`avg ${fmtLocalizedSpeed(primary.weightedGenTokPerSec)}`);
-    } else if (primary.hasThinking && primary.weightedVisibleTokPerSec !== null) {
+    if (speedSample?.isShortSample && average !== null) {
+        speedSubHtml = esc(`avg ${fmtLocalizedSpeed(average)}`);
+    } else if (!e2e && primary.hasThinking && primary.weightedVisibleTokPerSec !== null) {
         speedSubHtml = `${'Visible resp'} ${esc(fmtLocalizedSpeed(primary.weightedVisibleTokPerSec))}`;
     } else if (
-        primary.latestGenTokPerSec !== null
-        && primary.weightedGenTokPerSec !== null
-        && formatSpeed(primary.latestGenTokPerSec) !== formatSpeed(primary.weightedGenTokPerSec)
+        latest !== null
+        && average !== null
+        && formatSpeed(latest) !== formatSpeed(average)
     ) {
-        speedSubHtml = esc(`avg ${fmtLocalizedSpeed(primary.weightedGenTokPerSec)}`);
+        speedSubHtml = esc(`avg ${fmtLocalizedSpeed(average)}`);
     }
     const speedTipParts: string[] = [];
     if (speedSample?.isShortSample && speedSample.rawSpeed !== null) {
         speedTipParts.push(`${'Raw (short sample)'}: ${formatSpeed(speedSample.rawSpeed)}`);
     }
-    if (primary.latestGenTokPerSec !== null) {
-        speedTipParts.push(`${'Latest'}: ${formatSpeed(primary.latestGenTokPerSec)}`);
+    if (latest !== null) {
+        speedTipParts.push(`${'Latest'}: ${formatSpeed(latest)}`);
     }
-    if (primary.weightedGenTokPerSec !== null) {
-        speedTipParts.push(`${'Weighted Avg'}: ${formatSpeed(primary.weightedGenTokPerSec)}`);
+    if (average !== null) {
+        speedTipParts.push(`${'Weighted Avg'}: ${formatSpeed(average)}`);
     }
-    if (primary.hasThinking && primary.weightedVisibleTokPerSec !== null) {
+    if (!e2e && primary.hasThinking && primary.weightedVisibleTokPerSec !== null) {
         speedTipParts.push(`${'Visible Response Speed'}: ${formatSpeed(primary.weightedVisibleTokPerSec)}`);
     }
     const speedTipAttrs = richTipAttrs({
@@ -2668,6 +2673,9 @@ function buildAllActiveProvidersOverviewHtml(opts: {
     const customPricing: Record<string, ModelPricing> = telemetry?.customPricing ?? {};
     const pricingMode: OrchestratorPricingMode | undefined = telemetry?.orchestratorPricingMode;
 
+    // Conversation cards follow the same speed setting as the telemetry strip.
+    const cardSpeedMode: SpeedMetricMode = (telemetry?.observation?.speedMode ?? telemetry?.speedMetricMode) === 'e2e' ? 'e2e' : 'decode';
+
     const extractConversationSessionMetrics = (calls: readonly GMCallEntry[]) => {
         let speedTokPerSec: number | null = null;
         let outSum = 0;
@@ -2679,18 +2687,26 @@ function buildAllActiveProvidersOverviewHtml(opts: {
         for (let i = calls.length - 1; i >= 0; i--) {
             const c = calls[i];
             if (speedTokPerSec === null) {
-                const sample = evaluateSpeedSample({
+                const sample = evaluateModelCallSpeed({
                     outputTokens: c.outputTokens,
                     streamingSeconds: c.streamingSeconds,
                     ttftSeconds: c.ttftSeconds,
+                    mode: cardSpeedMode,
                 });
                 if (sample.displaySpeed !== null && Number.isFinite(sample.displaySpeed) && sample.displaySpeed > 0) {
                     speedTokPerSec = sample.displaySpeed;
                 }
             }
             if (c.streamingSeconds > 0 && c.outputTokens > 0) {
-                outSum += c.outputTokens;
-                secSum += c.streamingSeconds;
+                if (cardSpeedMode === 'e2e') {
+                    if (c.ttftSeconds > 0) {
+                        outSum += c.outputTokens;
+                        secSum += c.streamingSeconds + c.ttftSeconds;
+                    }
+                } else if (!isBufferedTtftDecodeSample(c.outputTokens, c.streamingSeconds, c.ttftSeconds)) {
+                    outSum += c.outputTokens;
+                    secSum += c.streamingSeconds;
+                }
             }
             sessionTokensSum += Math.max(0, c.inputTokens || 0)
                 + Math.max(0, c.outputTokens || 0)
@@ -2808,7 +2824,9 @@ function buildAllActiveProvidersOverviewHtml(opts: {
             ? (isClaudeFamilyModel(activeModel) || getQuotaPoolKey(resolveModelId(activeModel) || activeModel) === 'premium' ? 'premium' : 'gemini') === targetPool
             : fallbackActive;
         const liveSpeed = matchesActive && !hasMixedPools && activePoolMatch
-            ? (telemetry?.speedSample?.displaySpeed ?? activeTelemetry?.speedPrimary ?? null)
+            ? (cardSpeedMode === 'e2e'
+                ? activeTelemetry?.primary.latestEndToEndTokPerSec ?? activeTelemetry?.primary.weightedEndToEndTokPerSec ?? null
+                : telemetry?.speedSample?.displaySpeed ?? activeTelemetry?.speedPrimary ?? null)
             : null;
         const speedTokPerSec = convMetrics.speedTokPerSec
             ?? (liveSpeed !== null && Number.isFinite(liveSpeed) && liveSpeed > 0 ? liveSpeed : null);

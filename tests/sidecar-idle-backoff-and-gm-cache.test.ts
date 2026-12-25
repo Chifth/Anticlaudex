@@ -23,7 +23,9 @@ import {
     type SidecarRuntimeProvider,
 } from '../src/app/sidecar-runtime';
 import {
+    MAX_SDK_SESSIONS,
     computeSnapshotHash,
+    createSidecarHandler,
     startStandaloneServer,
     type StandaloneServerHandle,
 } from '../src/app/sidecar-server';
@@ -341,6 +343,11 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             }
         }
         expect(flippedAtSec).toBe(32);
+
+        const passiveRes = await httpRequest(server.url, 'GET', '/api/snapshot?view=aux&sdkActive=1&sdkSession=ignored', {
+            headers: { 'X-Monitor-Session': sessionToken },
+        });
+        expect(passiveRes.json().snapshot.meta.effectivePollIntervalMs).toBe(30_000);
 
         const activeRes = await httpRequest(server.url, 'GET', '/api/snapshot?view=aux', {
             headers: { 'X-Monitor-Session': sessionToken, 'X-Monitor-Client-Active': '1' },
@@ -1502,8 +1509,11 @@ describe('sidecar idle backoff and GM cache fixes', () => {
         expect(rpcCallMock).not.toHaveBeenCalled();
     });
 
-    it('18. caps visible idle polls at 15s and sends paired activity on wake and retry, never on passive or hidden polls', async () => {
-        const script = getHostBridgeScript({ autoPoll: true, pollIntervalMs: 5000 });
+    function createPollHarness(sdkView?: 'aux' | 'sidebar') {
+        const script = getHostBridgeScript({
+            autoPoll: true, pollIntervalMs: 5000,
+            ...(sdkView ? { launchNonce: 'fixture-nonce', viewMode: sdkView } : {}),
+        });
 
         type TimerEntry = { id: number; fn: () => void; delay: number };
         const timers = new Map<number, TimerEntry>();
@@ -1511,16 +1521,16 @@ describe('sidecar idle backoff and GM cache fixes', () => {
         const listeners: Record<string, Array<(...args: any[]) => void>> = {};
         const fetchedUrls: string[] = [];
         const fetchedHeaders: Record<string, string>[] = [];
-        let sessionToken: string | null = 'paired-fixture';
+        const session = { token: sdkView ? null : 'paired-fixture' };
         const fetchQueue: Array<{
-            resolve: (v: { ok: boolean; status: number; json: () => Promise<any> }) => void;
+            resolve: (v: { ok: boolean; status: number; json: () => Promise<unknown> }) => void;
             reject: (err: Error) => void;
         }> = [];
 
         const mockWindow: Record<string, any> = {
             location: { pathname: '/', search: '?view=aux' },
             localStorage: { getItem: () => null, setItem: () => {} },
-            sessionStorage: { getItem: (key: string) => key === 'acm_standalone_session' ? sessionToken : null },
+            sessionStorage: { getItem: (key: string) => key === 'acm_standalone_session' ? session.token : null },
             addEventListener: (ev: string, cb: (...args: any[]) => void) => {
                 (listeners[ev] ||= []).push(cb);
             },
@@ -1539,6 +1549,7 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             URLSearchParams,
             navigator: {},
         };
+        if (sdkView) { mockWindow.sidecar = { fetch: mockWindow.fetch }; }
         mockWindow.window = mockWindow;
 
         const mockDocument = {
@@ -1585,11 +1596,13 @@ describe('sidecar idle backoff and GM cache fixes', () => {
         });
         vm.runInContext(script, context);
 
-        const flushMicrotasks = async () => {
-            for (let i = 0; i < 6; i++) {
-                await Promise.resolve();
-            }
-        };
+        const flushMicrotasks = () => new Promise<void>(resolve => setImmediate(resolve));
+        return { timers, listeners, fetchedUrls, fetchedHeaders, session, fetchQueue, mockWindow, mockDocument, flushMicrotasks };
+    }
+
+    it('18. caps visible idle polls at 15s and sends paired activity on wake and retry, never on passive or hidden polls', async () => {
+        const { timers, listeners, fetchedUrls, fetchedHeaders, session, fetchQueue, mockWindow, mockDocument, flushMicrotasks } = createPollHarness();
+        const sessionToken = session.token;
 
         // Initial poll timer should be scheduled at 5000ms
         expect([...timers.values()][0].delay).toBe(5000);
@@ -1682,7 +1695,7 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             for (const callback of listeners.pointerdown) { callback(); }
             mockDocument.visibilityState = state;
             mockDocument.hidden = state === 'hidden';
-            if (state === 'visible') { sessionToken = null; }
+            if (state === 'visible') { session.token = null; }
             const poll = mockWindow.__ACM_BRIDGE__.pollNow(true);
             expect(fetchedHeaders.at(-1)).not.toHaveProperty('X-Monitor-Client-Active');
             fetchQueue.shift()!.resolve({ ok: true, status: 304, json: async () => ({}) });
@@ -1690,6 +1703,141 @@ describe('sidecar idle backoff and GM cache fixes', () => {
             mockDocument.visibilityState = 'visible';
             mockDocument.hidden = false;
         }
-        expect(fetchedUrls.every(url => !new URL(url, 'http://127.0.0.1').searchParams.has('active'))).toBe(true);
+        for (const url of fetchedUrls) {
+            const params = new URL(url, 'http://127.0.0.1').searchParams;
+            expect(params.has('active') || params.has('sdkActive') || params.has('sdkSession')).toBe(false);
+        }
+    });
+
+    it.each(['aux', 'sidebar'] as const)('wakes a paired SDK %s panel only on visible activity and retries a failed wake', async view => {
+        const { timers, listeners, fetchedUrls, fetchedHeaders, fetchQueue, mockWindow, mockDocument, flushMicrotasks } = createPollHarness(view);
+        const sessionToken = 'sdk-fixture';
+        const checkSnapshot = (active: boolean) => {
+            const url = new URL(fetchedUrls.at(-1)!, 'http://127.0.0.1');
+            expect(url.pathname).toBe('/api/snapshot');
+            expect(url.searchParams.get('viewMode')).toBe(view);
+            expect(url.searchParams.get('sdkSession')).toBe(sessionToken);
+            expect(url.searchParams.get('sdkActive')).toBe(active ? '1' : null);
+            expect(fetchedHeaders.at(-1)!['X-Monitor-Client-Active']).toBe(active ? '1' : undefined);
+        };
+        const passive = mockWindow.__ACM_BRIDGE__.pollNow();
+        expect(fetchedUrls).toEqual(['/api/action']);
+        fetchQueue.shift()!.resolve({ ok: true, status: 200, json: async () => ({ ok: true, result: { sessionToken } }) });
+        await flushMicrotasks();
+        checkSnapshot(false);
+        fetchQueue.shift()!.resolve({
+            ok: true, status: 200,
+            json: async () => ({ unchanged: false, hash: 'h1', snapshot: { meta: { effectivePollIntervalMs: 30_000 } } }),
+        });
+        await passive;
+        expect([...timers.values()][0].delay).toBe(15_000);
+
+        for (const cb of listeners.pointerdown) { cb(); }
+        await flushMicrotasks();
+        checkSnapshot(true);
+        fetchQueue.shift()!.reject(new Error('temporary SDK failure'));
+        await flushMicrotasks();
+        const retry = mockWindow.__ACM_BRIDGE__.pollNow();
+        await flushMicrotasks();
+        checkSnapshot(true);
+        fetchQueue.shift()!.resolve({
+            ok: true, status: 200,
+            json: async () => ({ unchanged: false, hash: 'h2', snapshot: { meta: { effectivePollIntervalMs: 5000 } } }),
+        });
+        await retry;
+        expect([...timers.values()][0].delay).toBe(5000);
+
+        for (const hidden of [false, true]) {
+            if (hidden) {
+                for (const cb of listeners.wheel) { cb(); }
+                mockDocument.hidden = true;
+                mockDocument.visibilityState = 'hidden';
+            }
+            const poll = mockWindow.__ACM_BRIDGE__.pollNow(true);
+            await flushMicrotasks();
+            checkSnapshot(false);
+            fetchQueue.shift()!.resolve({ ok: true, status: 200, json: async () => ({ unchanged: true, hash: 'h2' }) });
+            await poll;
+        }
+    });
+
+    it.each(['hidden', 'unpaired'])('withholds SDK activity when the panel becomes %s during nonce exchange', async state => {
+        const { listeners, fetchedUrls, fetchedHeaders, fetchQueue, mockWindow, mockDocument, flushMicrotasks } = createPollHarness('aux');
+        for (const cb of listeners.keydown) { cb(); }
+        const poll = mockWindow.__ACM_BRIDGE__.pollNow();
+        expect(fetchedUrls).toEqual(['/api/action']);
+        if (state === 'hidden') {
+            mockDocument.hidden = true;
+            mockDocument.visibilityState = 'hidden';
+        }
+        fetchQueue.shift()!.resolve({
+            ok: true, status: 200,
+            json: async () => ({ ok: true, result: state === 'hidden' ? { sessionToken: 'sdk-fixture' } : {} }),
+        });
+        await flushMicrotasks();
+        const url = new URL(fetchedUrls[1], 'http://127.0.0.1');
+        expect(url.searchParams.has('sdkSession')).toBe(state === 'hidden');
+        expect(url.searchParams.has('sdkActive')).toBe(false);
+        expect(fetchedHeaders[1]).not.toHaveProperty('X-Monitor-Client-Active');
+        fetchQueue.shift()!.resolve({ ok: true, status: 200, json: async () => ({ unchanged: true }) });
+        await poll;
+    });
+
+    it('wakes idle SDK polling only for a live, matching panel session with an explicit activity flag', async () => {
+        let nowMs = Date.parse('2026-11-22T18:05:00.000Z');
+        const provider = createSidecarRuntimeProvider({
+            statePath: makeTempStatePath(), autoStart: false, disableCliScan: true, enableAutoUpdateCheck: false,
+            deps: createMockDeps({ now: () => nowMs }),
+            renderTabs: () => ({ overview: '<div>ok</div>' }),
+        });
+        providers.push(provider);
+        await provider.pollNow(true);
+        const handler = createSidecarHandler(provider, { isSidecarEnv: true });
+        const snapshotSpy = vi.spyOn(handler, 'handleSnapshotQuery');
+        const { registerSdkRoutes } = await import('../app-plugin/sidecars/context_monitor/main.mjs');
+        const apis = new Map<string, (data: Record<string, unknown>) => Promise<Response>>();
+        registerSdkRoutes({ page: () => {}, api: apis.set.bind(apis) }, Response, handler);
+        const pair = async (windowHint: string) => {
+            const minted = handler.mintLaunchNonce({ windowHint });
+            const exchange = await apis.get('/api/action')!({
+                command: 'exchangeLaunchNonce', launchNonce: minted.nonce, viewMode: 'sidebar',
+            });
+            expect(exchange.status).toBe(200);
+            return (await exchange.json()).result as { sessionToken: string; boundWindowId: string };
+        };
+        const { sessionToken, boundWindowId } = await pair('sdk-sidebar-wake');
+        const snapshot = apis.get('/api/snapshot')!;
+        const interval = async (fields: Record<string, unknown>) => {
+            const response = await snapshot({ viewMode: 'sidebar', ...fields });
+            expect(response.status).toBe(200);
+            return (await response.json()).snapshot.meta.effectivePollIntervalMs;
+        };
+        const paired = { windowId: boundWindowId, sdkSession: sessionToken };
+        nowMs += 45_000;
+        for (const fields of [
+            paired, { sdkActive: '1' }, { windowId: boundWindowId, sdkActive: '1' },
+            { ...paired, sdkActive: '0' }, { ...paired, sdkActive: true }, { ...paired, sdkActive: ['1'] },
+        ]) {
+            expect(await interval(fields)).toBe(30_000);
+        }
+        for (const fields of [{ sdkSession: '' }, { sdkSessionToken: 'invalid' }, { ...paired, windowId: 'other' }]) {
+            expect((await snapshot({ ...fields, sdkActive: '1' })).status).toBe(403);
+        }
+        const idle = await (await snapshot({ ...paired, viewMode: 'sidebar' })).json();
+        expect(idle.snapshot.meta.effectivePollIntervalMs).toBe(30_000);
+        expect(idle.hash).toBeTruthy();
+        expect(await interval({ ...paired, sdkActive: '1', etag: idle.hash })).toBe(5000);
+        nowMs += 45_000;
+        expect(await interval(paired)).toBe(30_000);
+        expect(await interval({ sdkSessionToken: sessionToken, sdkActive: '1' })).toBe(5000);
+        nowMs += 45_000;
+        for (let i = 0; i < MAX_SDK_SESSIONS; i++) { await pair('sdk-other-' + i); }
+        expect((await snapshot({ ...paired, sdkActive: '1' })).status).toBe(403);
+        expect(await interval({ windowId: boundWindowId, sdkActive: '1' })).toBe(30_000);
+        for (const [query] of snapshotSpy.mock.calls) {
+            expect(query).not.toHaveProperty('sdkActive');
+            expect(query).not.toHaveProperty('sdkSession');
+            expect(query).not.toHaveProperty('sdkSessionToken');
+        }
     });
 });

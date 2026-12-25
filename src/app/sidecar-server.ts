@@ -1556,6 +1556,11 @@ export function createSidecarHandler(
         const copyRegister = firstString(query.copyRegister) === 'technical' ? 'technical' : 'plain';
         const forceMask = ['true', '1'].includes(firstString(query.privacyMasked) ?? '');
         const windowId = projectionWindowId(subject);
+        // A session-less SDK view can read masked snapshots, but cannot renew the activity lease.
+        const userActive = requestCtx.clientActive === true && (
+            transport === 'http'
+            || (transport === 'sdk' && authScope === 'sdk' && sdkSessions.get(subject.sessionId)?.subject === requestCtx.subject)
+        );
 
         // Strictly read-only GET /api/snapshot contract:
         // NEVER extract or forward conversationId, workspaceUris, pinnedConversationId,
@@ -1571,7 +1576,7 @@ export function createSidecarHandler(
             viewMode,
             ...(includeHtml ? { includeHtml: true } : {}),
             ...(windowId ? { windowId } : {}),
-            ...(transport === 'http' && requestCtx.clientActive === true ? { userActive: true } : {}),
+            ...(userActive ? { userActive: true } : {}),
             authScope,
         };
 

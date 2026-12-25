@@ -11,13 +11,21 @@ import {
 } from 'vitest';
 import { createSidecarRuntimeProvider, type SidecarRuntimeDeps, type SidecarRuntimeProvider } from '../src/app/sidecar-runtime';
 import { createSidecarHandler, startStandaloneServer, type StandaloneServerHandle } from '../src/app/sidecar-server';
-import type { CdpOverlayPayload, CdpStatus, SidecarActionRequest, SidecarActionResponse } from '../src/app/sidecar-types';
+import {
+    actionSubject,
+    inPanelScope,
+    projectionWindowId,
+    type CdpOverlayPayload,
+    type CdpStatus,
+    type SidecarActionRequest,
+    type SidecarActionResponse,
+} from '../src/app/sidecar-types';
 import type { CdpAmbientOverlayManager } from '../src/app/cdp-injector';
 import { CascadeStatus } from '../src/constants';
 import { buildConversationOptions, type ConversationTrajectoryLike, isSubagentTrajectory, resolveTargetConversation } from '../src/conversation-selector';
 import type { LSInfo } from '../src/discovery';
 import { buildSummaryFromConversations } from '../src/gm/summary';
-import { makeGMCall } from './helpers/factories';
+import { makeGMCall, makePanelUser } from './helpers/factories';
 import type { FullUserStatus, ModelConfig } from '../src/models';
 import { rpcCall } from '../src/rpc-client';
 import {
@@ -975,6 +983,192 @@ describe('[context-jump-regression]', () => {
             const { snapshot } = await next.json();
             expect(snapshot.activeConversationId).toBe(selected.cascadeId);
             expect(snapshot.data.usage).toMatchObject({ cascadeId: selected.cascadeId, usagePercent: 9 });
+        });
+
+        function sdkFixture(fetchGM: SidecarRuntimeDeps['fetchGM'] = async () => null) {
+            delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+            const workspaceUris = ['file:///ws-app'];
+            const running = makeTraj('conv-running', { status: CascadeStatus.RUNNING, workspaceUris });
+            const other = makeTraj('conv-other', { stepCount: 4, workspaceUris });
+            const state = { switched: false, otherPercent: 9, trajectories: [running, other] };
+            const percent = (id: string) => id === other.cascadeId ? state.otherPercent : 54;
+            const readUsage = vi.fn(async (_ls: LSInfo, trajectory: TrajectorySummary) =>
+                makeUsageForPercent(trajectory, percent(trajectory.cascadeId)));
+            const provider = createSidecarRuntimeProvider({
+                statePath: makeTempStatePath(), autoStart: false, disableCliScan: true, enableAutoUpdateCheck: false, enableAgyUsageAutoFallback: false,
+                deps: {
+                    discoverLS: async () => makeLS(),
+                    fetchFullUserStatus: async () => state.switched
+                        ? { ok: true, userInfo: makePanelUser({ email: 'other@example.invalid' }), configs: [] }
+                        : makeUserStatus(),
+                    getAllTrajectories: async () => state.switched ? [] : state.trajectories,
+                    getContextUsage: readUsage, refreshWorkflowImageUsage: async (_ls, usage) => usage,
+                    fetchTrajectoryGeneratorMetadata: async (_ls, id) => makeGmEntriesForPercent(percent(id)),
+                    fetchTrajectorySteps: async () => ({ steps: [], hasGaps: false }), fetchGM, processActivity: async () => false,
+                    fetchAvailableModels: async () => null, fetchUserQuotaSummary: async () => null, fetchOrchestratorSettings: async () => null,
+                },
+            });
+            providers.push(provider);
+            function panel(id: string, viewMode: 'aux' | 'sidebar' = 'sidebar') {
+                const sdk = {
+                    authScope: 'sdk',
+                    subject: inPanelScope({ verifiedPrincipalId: 'fixture', sessionId: id, boundWindowId: id }, 'sdk'),
+                };
+                const windowId = projectionWindowId(sdk.subject);
+                const send = (command: SidecarActionRequest['command'], args: Record<string, unknown> = {}) =>
+                    provider.handleAction({ command, viewMode, windowId, [actionSubject]: sdk, ...args });
+                return {
+                    windowId, send,
+                    bind: (roots = workspaceUris) => send('registerWorkspaces', { workspaceUris: roots }),
+                    pin: (conversationId: string | null) => send('selectConversation', { conversationId }),
+                    snapshot: () => provider.getSnapshot({ ...sdk, viewMode, includeTabs: false }),
+                };
+            }
+            return { provider, panel, state, readUsage, running, other };
+        }
+
+        it('keeps SDK sidebar telemetry through registration, pinning and reopen without a focus callback', async () => {
+            const { provider, panel, running, other, readUsage } = sdkFixture();
+            await provider.pollNow(true);
+            const first = panel('first'), reopened = panel('reopened');
+            const live = {
+                activeConversationId: running.cascadeId,
+                contextBreakdown: expect.objectContaining({ usedTokens: 138240 }),
+                data: { usage: { cascadeId: running.cascadeId, usagePercent: 54 } },
+            };
+            expect((await first.bind()).snapshot).toMatchObject(live);
+            expect((await first.pin(other.cascadeId)).snapshot).toMatchObject({
+                activeConversationId: other.cascadeId,
+                contextBreakdown: expect.objectContaining({ usedTokens: 23040 }),
+                data: { usage: { cascadeId: other.cascadeId, usagePercent: 9 } },
+            });
+            expect((await reopened.bind()).snapshot).toMatchObject({ ...live, pinnedConversationId: null });
+            // A late retry from the previous session must not take the live view back.
+            readUsage.mockClear();
+            await first.bind();
+            await first.bind([]);
+            await reopened.bind();
+            expect(readUsage).not.toHaveBeenCalled();
+            expect(provider.getLatestObservation()?.windowId).toBe(reopened.windowId);
+            expect(await reopened.snapshot()).toMatchObject(live);
+        });
+
+        it('does not auto-follow another workspace on a focusless SDK bind, reopen or rebind', async () => {
+            const { provider, panel, running, other } = sdkFixture();
+            await provider.pollNow(true);
+            const emptyRoots = ['file:///empty-workspace'];
+            const empty = { activeConversationId: null, pinnedConversationId: null, data: { usage: null } };
+            expect((await panel('new').bind(emptyRoots)).snapshot).toMatchObject(empty);
+            const view = panel('reopened');
+            expect((await view.bind(emptyRoots)).snapshot).toMatchObject(empty);
+            // Explicit choices are allowed even when the conversation is outside the workspace.
+            expect((await view.pin(other.cascadeId)).snapshot?.data).toMatchObject({ usage: { cascadeId: other.cascadeId } });
+            expect((await view.bind(emptyRoots)).snapshot?.pinnedConversationId).toBe(other.cascadeId);
+            await view.pin(null);
+            expect((await view.bind()).snapshot?.data).toMatchObject({ usage: { cascadeId: running.cascadeId } });
+            await view.pin(other.cascadeId);
+            expect((await view.bind(emptyRoots)).snapshot).toMatchObject(empty);
+            expect((await view.send('refresh')).snapshot).toMatchObject(empty);
+        });
+
+        it('keeps explicit SDK focus, shares a matching live read, refreshes a separate pin and retires both on account switch', async () => {
+            const { provider, panel, state, readUsage, running, other } = sdkFixture();
+            const aux = panel('focused', 'aux'), sidebar = panel('secondary');
+            await aux.bind();
+            await aux.send('syncHostFocus', { conversationId: running.cascadeId, focusRevision: 1 });
+            await provider.pollNow(true);
+            readUsage.mockClear();
+            await sidebar.bind();
+            expect(provider.getLatestObservation()?.windowId).toBe(aux.windowId);
+            expect((await sidebar.snapshot()).data).toMatchObject({ usage: { cascadeId: running.cascadeId, usagePercent: 54 } });
+            await sidebar.pin(running.cascadeId);
+            expect(readUsage).not.toHaveBeenCalled();
+            const pin = await sidebar.pin(other.cascadeId);
+            expect(pin.result).toMatchObject({ mode: 'pinned', activeConversationId: other.cascadeId });
+            expect(pin.snapshot?.data).toMatchObject({ usage: { cascadeId: other.cascadeId, usagePercent: 9 } });
+            other.stepCount++;
+            state.otherPercent = 18;
+            expect((await sidebar.send('refresh')).snapshot?.data).toMatchObject({ usage: { cascadeId: other.cascadeId, usagePercent: 18 } });
+            expect(provider.getLatestObservation()?.windowId).toBe(aux.windowId);
+            state.switched = true;
+            await provider.pollNow(true);
+            expect((await aux.snapshot()).data).toMatchObject({ usage: null });
+            expect((await sidebar.snapshot()).data).toMatchObject({ usage: null });
+        });
+
+        it('rejects a late secondary pin response after workspace rebind and does not adopt another workspace’s live sample', async () => {
+            const { provider, panel, readUsage, running, other } = sdkFixture();
+            const aux = panel('focused', 'aux'), secondary = panel('secondary');
+            await aux.bind();
+            await aux.send('syncHostFocus', { conversationId: running.cascadeId, focusRevision: 1 });
+            await provider.pollNow(true);
+            await secondary.bind();
+            const slow = Promise.withResolvers<ContextUsage>();
+            readUsage.mockReturnValueOnce(slow.promise);
+            const pending = secondary.pin(other.cascadeId);
+            try {
+                expect(readUsage).toHaveBeenLastCalledWith(expect.anything(), other, undefined, expect.anything());
+                await secondary.bind(['file:///other-workspace']);
+            } finally {
+                slow.resolve(makeUsageForPercent(other, 99));
+            }
+            expect((await pending).result).toMatchObject({ superseded: true });
+            expect((await secondary.snapshot()).data).toMatchObject({ usage: null });
+            expect((await secondary.send('refresh')).snapshot).toMatchObject({ pinnedConversationId: null, data: { usage: null } });
+            expect((await secondary.pin(null)).snapshot?.data).toMatchObject({ usage: null });
+            expect((await aux.snapshot()).data).toMatchObject({ usage: { cascadeId: running.cascadeId, usagePercent: 54 } });
+        });
+
+        it('keeps the newer refresh when two reads of the same SDK pin finish in reverse order', async () => {
+            const { provider, panel, readUsage, running, other, state } = sdkFixture();
+            const aux = panel('focused', 'aux'), sidebar = panel('secondary');
+            await aux.bind();
+            await aux.send('syncHostFocus', { conversationId: running.cascadeId, focusRevision: 1 });
+            await provider.pollNow(true);
+            await sidebar.bind();
+            const slow = Promise.withResolvers<ContextUsage>();
+            readUsage.mockReturnValueOnce(slow.promise);
+            const pending = sidebar.pin(other.cascadeId);
+            try {
+                state.otherPercent = 16;
+                expect((await sidebar.send('refresh')).snapshot?.data).toMatchObject({ usage: { usagePercent: 16 } });
+            } finally {
+                slow.resolve(makeUsageForPercent(other, 99));
+            }
+            expect((await pending).result).toMatchObject({ superseded: true });
+            expect((await sidebar.snapshot()).data).toMatchObject({ usage: { cascadeId: other.cascadeId, usagePercent: 16 } });
+        });
+
+        it('drops a retired panel’s new-chat hold when the next SDK panel registers without focus', async () => {
+            const { provider, panel, running } = sdkFixture();
+            const aux = panel('retired', 'aux'), sidebar = panel('sidebar');
+            await aux.bind();
+            await provider.pollNow(true);
+            await aux.send('syncHostFocus', { conversationId: null, isNewConversation: true, focusRevision: 1 });
+            expect((await aux.snapshot()).data).toMatchObject({ usage: null });
+            provider.releasePanel?.(aux.windowId);
+            expect((await sidebar.bind()).snapshot).toMatchObject({
+                activeConversationId: running.cascadeId, data: { usage: { usagePercent: 54 } }, meta: { hostPending: false },
+            });
+            expect(provider.getLatestObservation()).toMatchObject({ windowId: sidebar.windowId, usedTokens: 138240 });
+        });
+
+        it('evaluates the active App call and overlay on E2E duration even when its decode phase is short', async () => {
+            const { provider, panel } = sdkFixture(async () => buildSummaryFromConversations([{
+                cascadeId: 'conv-running', title: 'Example', totalSteps: 10, coveredSteps: 1, coverageRate: 0.1,
+                checkpointSummaries: [], calls: [makeGMCall({
+                    streamingSeconds: 0.2, ttftSeconds: 1.8, outputTokens: 80, responseTokens: 80, thinkingTokens: 0,
+                })],
+            }], new Date().toISOString()));
+            const view = panel('switch-mode');
+            await view.bind();
+            await provider.pollNow(true);
+            expect(provider.buildOverlayPayload()).toMatchObject({ speedMode: 'decode', isShortSample: true, outputSpeedTps: null });
+            await view.send('setAppSetting', { key: 'speedMetricMode', value: 'e2e' });
+            expect(provider.buildOverlayPayload()).toMatchObject({
+                speedMode: 'e2e', isShortSample: false, outputSpeedTps: 40, avgOutputSpeedTps: 40, peakOutputSpeedTps: 40,
+            });
+            expect(provider.getLatestObservation()).toMatchObject({ speedMode: 'e2e', speedSampleScope: 'latest_call', displaySpeedTps: 40 });
         });
 
         it('expires stale AUX_PANE hostConversationId and falls back cleanly on deleted host conversation', async () => {
