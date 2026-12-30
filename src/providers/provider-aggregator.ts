@@ -4,6 +4,7 @@
 //
 // Zero VS Code, DOM, or external npm dependencies.
 
+import { ScanQueue } from './scan-queue';
 import { buildSummaryFromConversations } from '../gm/summary';
 import type { GMConversationData, GMSummary } from '../gm/types';
 import type { ModelQuotaGroup } from '../model-quota';
@@ -129,7 +130,77 @@ function disabledAggregate(provider: ExternalProviderId, nowMs: number): Provide
     };
 }
 
+interface BackgroundResult {
+    snapshot: ProviderAggregateSnapshot;
+    usage: MultiProviderSnapshot['claudeUsageApi'];
+}
+
 export class ProviderAggregator {
+    private readonly background = {
+        'claude-code': new ScanQueue<unknown, BackgroundResult>(),
+        codex: new ScanQueue<unknown, BackgroundResult>(),
+    };
+    private backgroundKey?: string;
+    private lastScanErrors: Partial<Record<ExternalProviderId, { atMs: number; stale: boolean }>> = {};
+
+    /** Return immediately. Changed roots, settings or disabled providers invalidate in-flight results. */
+    scanBackground(
+        config: ProviderAggregatorConfig,
+        force: boolean,
+        script: string,
+        ready: (snapshot: MultiProviderSnapshot) => void,
+        failed: (provider: ExternalProviderId) => void,
+    ): MultiProviderSnapshot | null {
+        const { homedir, nowMs: requestedTime, ...options } = config;
+        const nowMs = requestedTime ?? Date.now();
+        const mode = getOrchestratorPricingMode();
+        const home = homedir?.();
+        const key = JSON.stringify([options, home, mode]);
+        if (this.backgroundKey !== key) {
+            this.clearCache();
+            this.backgroundKey = key;
+        } else if (!force && nowMs - this.lastScanAtMs < 2500) {
+            return this.lastSnapshot;
+        }
+        this.lastScanAtMs = nowMs;
+        if (!options.enableClaudeCode && !options.enableCodex) return this.scan(config, true);
+
+        for (const kind of ['claude-code', 'codex'] as const) {
+            const claude = kind === 'claude-code';
+            if (!(claude ? options.enableClaudeCode : options.enableCodex)) continue;
+            this.background[kind].scan(script, {
+                input: {
+                    kind, home, mode,
+                    config: { ...options, nowMs, enableClaudeCode: claude, enableCodex: !claude },
+                },
+                done: ({ snapshot, usage }) => {
+                    delete this.lastScanErrors[kind];
+                    const previous = this.lastSnapshot;
+                    ready(this.combine(
+                        claude ? snapshot : previous?.claudeCode ?? disabledAggregate('claude-code', nowMs),
+                        claude ? previous?.codex ?? disabledAggregate('codex', nowMs) : snapshot,
+                        claude ? usage : previous?.claudeUsageApi,
+                        this.lastScanAtMs,
+                    ));
+                },
+                failed: () => {
+                    this.lastScanErrors[kind] = { atMs: Date.now(), stale: true };
+                    const previous = this.lastSnapshot;
+                    if (previous) {
+                        ready(this.combine(
+                            previous.claudeCode,
+                            previous.codex,
+                            previous.claudeUsageApi,
+                            this.lastScanAtMs,
+                        ));
+                    }
+                    failed(kind);
+                },
+            });
+        }
+        return this.lastSnapshot;
+    }
+
     private readonly claudeScanner = new ClaudeCodeScanner();
     private readonly codexScanner = new CodexScanner();
     private readonly claudeUsageApi: ClaudeUsageApiPoller;
@@ -141,6 +212,10 @@ export class ProviderAggregator {
     }
 
     clearCache(): void {
+        this.background['claude-code'].clear();
+        this.background.codex.clear();
+        this.backgroundKey = undefined;
+        this.lastScanErrors = {};
         this.claudeScanner.clearCache();
         this.codexScanner.clearCache();
         this.lastSnapshot = null;
@@ -198,6 +273,19 @@ export class ProviderAggregator {
             })
             : disabledAggregate('codex', nowMs);
 
+        return this.combine(claudeCode, codex, this.claudeUsageApi.getStatus(usageApiEnabled), nowMs);
+    }
+
+    private combine(
+        claudeCode: ProviderAggregateSnapshot,
+        codex: ProviderAggregateSnapshot,
+        claudeUsageApi: MultiProviderSnapshot['claudeUsageApi'],
+        nowMs: number,
+    ): MultiProviderSnapshot {
+        const claudeErr = this.lastScanErrors['claude-code'];
+        const codexErr = this.lastScanErrors.codex;
+        claudeCode = claudeErr ? { ...claudeCode, scanError: claudeErr } : (claudeCode.scanError ? { ...claudeCode, scanError: undefined } : claudeCode);
+        codex = codexErr ? { ...codex, scanError: codexErr } : (codex.scanError ? { ...codex, scanError: undefined } : codex);
         const lastActivityMap: Record<string, number> = {
             ...claudeCode.lastActivityBySessionId,
             ...codex.lastActivityBySessionId,
@@ -239,7 +327,7 @@ export class ProviderAggregator {
             combinedSummary,
             extraQuotaGroups,
             contextUsagesByProvider,
-            claudeUsageApi: this.claudeUsageApi.getStatus(usageApiEnabled),
+            claudeUsageApi,
         };
         this.lastSnapshot = snapshot;
         this.lastScanAtMs = nowMs;

@@ -3864,7 +3864,8 @@ export class StatusBarManager {
             const bridgeCta = isClaude && winParts.length === 0
                 ? `[$(plug) ${'Connect 5h/7d Bridge'}](command:${CONNECT_BRIDGE_COMMAND})`
                 : '';
-            const metaParts = [stateBadge, winParts.join(' · '), ctxPart, todayCost, bridgeCta].filter(Boolean);
+            const staleBadge = agg.scanError?.stale ? '$(history) Stale' : '';
+            const metaParts = [stateBadge, staleBadge, winParts.join(' · '), ctxPart, todayCost, bridgeCta].filter(Boolean);
             lines.push(`- ${dot} **${title}**${metaParts.length > 0 ? ` · ${metaParts.join(' · ')}` : ' · N/A'}`);
         };
         formatExtRow(s.codex, 'Codex (ChatGPT)', false);

@@ -1296,6 +1296,10 @@ export function getEditorialBaseStyles(): string {
             background: var(--ed-surface-subtle, var(--ed-surface));
             flex-shrink: 0;
         }
+        @media (max-width: 540px) {
+            body .masthead-provider-filter { max-width: 100%; min-width: 0; flex-shrink: 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+            body .masthead-provider-filter::-webkit-scrollbar { display: none; }
+        }
         body .provider-filter-btn {
             appearance: none;
             border: 1px solid transparent;

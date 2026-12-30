@@ -18,7 +18,7 @@
 
 Before switching versions, preserve the previous package and a [consistent copy of the local state and shards](docs/architecture.md#backup). Keep App and IDE on compatible builds. Replacing the package alone cannot restore the data.
 
-- **Published 2.0.1** — download from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.1`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
+- **Published 2.0.2** — download from [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases) once the tag and release assets are available. From a trusted v2 checkout, use `node scripts/install-app-plugin.mjs --from-github --version 2.0.2`. Unpinned `--upgrade` and `--from-github` select a published GitHub Release. Never substitute these for a requested local build.
 - **Local v2 build** — use the [build and install commands](#local). If the local artifact is absent or invalid, stop. The App installs into `~/.gemini/config/plugins/antigravity-context-monitor`.
 - **IDE only when requested** — use the [VSIX steps](#ide). Keep optional overlays, launchers and CLI settings unchanged unless requested.
 
@@ -32,13 +32,13 @@ Run `node scripts/install-app-plugin.mjs --status --json` before and after from 
 
 <a id="bootstrap"></a>
 
-## Release install for App 2.0.1
+## Release install for App 2.0.2
 
-**Use only after the `v2.0.1` tag and release assets are published on [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases).** Back up your state first, then run from a trusted checkout or download `install-app-plugin.mjs` from the verified release tag:
+**Use only after the `v2.0.2` tag and release assets are published on [GitHub Releases](https://github.com/Chifth/Anticlaudex/releases).** Back up your state first, then run from a trusted checkout or download `install-app-plugin.mjs` from the verified release tag:
 
 ```sh
 node scripts/install-app-plugin.mjs --status --json
-node scripts/install-app-plugin.mjs --from-github --version 2.0.1
+node scripts/install-app-plugin.mjs --from-github --version 2.0.2
 node scripts/install-app-plugin.mjs --status --json
 ```
 
@@ -64,7 +64,7 @@ node scripts/install-app-plugin.mjs --status --json
 For a local build, use `npm ci`, `npm run package` and `node scripts/package-app-plugin.mjs --require-all` from the same checkout. Check `dist/SHA256SUMS.txt`. For a published VSIX, download it and `SHA256SUMS.txt` from the same release. Compare the exact filename and SHA-256 using `shasum -a 256` (macOS), `sha256sum` (Ubuntu) or `Get-FileHash -Algorithm SHA256` (PowerShell). Run the command in the verified package directory.
 
 ```sh
-antigravity-ide --install-extension anticlaudex-2.0.1.vsix --force
+antigravity-ide --install-extension anticlaudex-2.0.2.vsix --force
 ```
 
 Save work and ask the user to run **Developer: Reload Window**. Open **Show Context Window Details** with `Cmd+Alt+M` on macOS or `Ctrl+Alt+M` on Windows/Linux. Verify the version under **ⓘ About**.

@@ -163,6 +163,7 @@ export interface ProviderAggregateSnapshot {
     lastCompletedAtMs?: number | null;
     runningSessionId?: string | null;
     lastScanAtMs: number;
+    scanError?: { atMs: number; stale: boolean };
 }
 
 export interface MultiProviderSnapshot {

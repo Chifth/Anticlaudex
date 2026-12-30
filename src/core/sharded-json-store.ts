@@ -8,6 +8,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 
 export type Fence = () => Promise<void>;
 export type JsonMap = Record<string, unknown>;
@@ -397,10 +398,47 @@ export interface Manifest {
 export interface Receipt { generation: number; predecessor: string; primary: string; image: string; checksum: string }
 export interface Generation { manifest: Manifest; shards: JsonMap; receipt: Receipt; primaryOK: boolean; imageOK: boolean }
 
+export const DEFAULT_CHECKPOINT_STRIDE = 256;
+export const DEFAULT_CHECKPOINT_TAIL_KEEP = 64;
+export const DEFAULT_MAX_RECEIPT_UNLINKS_PER_RUN = 2048;
 const hashPattern = /^[0-9a-f]{64}$/;
 const streamNames = ['receipts-a', 'receipts-b'] as const;
+const checkpointNames = ['checkpoint-a.json', 'checkpoint-b.json'] as const;
+const archiveDirName = 'receipts-archive';
+const archiveIndexFileName = 'index.json';
+const archiveSegmentFilePattern = /^receipts-archive\/g([1-9]\d*)-g([1-9]\d*)\.ndjson\.gz$/;
 const rootName = (generation: number) => `manifest.g${generation}.json`;
 const legacyImageName = (generation: number) => `recovery.g${generation}`;
+
+export interface ReceiptArchiveSegment {
+    from: number;
+    to: number;
+    file: string;
+    sha256: string;
+    firstChecksum: string;
+    lastChecksum: string;
+}
+
+export interface ReceiptArchiveIndex {
+    indexVersion: 1;
+    segments: ReceiptArchiveSegment[];
+    checksum: string;
+}
+
+export interface ReceiptCheckpoint {
+    checkpointVersion: 1 | 2;
+    generation: number;
+    predecessor: string;
+    primary: string;
+    image: string;
+    checksum: string;
+    prefixHash: string;
+    installationKeyDigest: string;
+    archiveIndexSha256?: string;
+    receiptsCompactedThrough?: number;
+    hmac: string;
+    seal: string;
+}
 
 function stem(key: string): string {
     const logical = key.replace(/^telemetry-v2\//, '').replace(/\.json$/, '');
@@ -461,7 +499,208 @@ function parseReceipt(raw: string | undefined, generation: number): Receipt | un
     return record;
 }
 
-function readHistory(root: string, repairs?: Receipt[]): Receipt[] {
+/** Per-isolate, opt-in totals. Never retain file paths, IDs or raw data. */
+export interface StorageWorkMetrics {
+    historyScans: number;
+    historyMs: number;
+    receiptReadsA: number;
+    receiptReadsB: number;
+    receiptBytes: number;
+    shardReads: number;
+    shardBytes: number;
+    shardReuses: number;
+    manifestProbes: number;
+}
+let work: StorageWorkMetrics | undefined;
+export function setStorageWorkMetrics(enabled: boolean): void {
+    work = enabled ? {
+        historyScans: 0, historyMs: 0, receiptReadsA: 0, receiptReadsB: 0, receiptBytes: 0,
+        shardReads: 0, shardBytes: 0, shardReuses: 0, manifestProbes: 0,
+    } : undefined;
+}
+export function storageWorkMetrics(): Readonly<StorageWorkMetrics> | undefined {
+    return work && { ...work };
+}
+
+function tryReadInstallationKey(root: string): { key?: Buffer; present: boolean } {
+    try {
+        return { key: readInstallationKey(root), present: true };
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            return { present: false };
+        }
+        throw error;
+    }
+}
+
+function checkpointHmac(key: Buffer, body: Omit<ReceiptCheckpoint, 'hmac' | 'seal'>): string {
+    return crypto.createHmac('sha256', key).update(canonical(body)).digest('hex');
+}
+
+function checkpointSeal(bodyWithHmac: Omit<ReceiptCheckpoint, 'seal'>): string {
+    return digest(canonical(bodyWithHmac));
+}
+
+function parseCheckpoint(raw: string | undefined, keyInfo: { key?: Buffer; present: boolean }): ReceiptCheckpoint | undefined {
+    if (!raw) { return undefined; }
+    let parsed: ReceiptCheckpoint;
+    try { parsed = JSON.parse(raw); } catch { return undefined; }
+    if (!object(parsed) || (parsed.checkpointVersion !== 1 && parsed.checkpointVersion !== 2)
+        || !Number.isSafeInteger(parsed.generation) || parsed.generation < 1
+        || (parsed.generation === 1 ? parsed.predecessor !== '' : !hashPattern.test(parsed.predecessor))
+        || !hashPattern.test(parsed.primary)
+        || !hashPattern.test(parsed.image)
+        || !hashPattern.test(parsed.checksum)
+        || !hashPattern.test(parsed.prefixHash)
+        || typeof parsed.installationKeyDigest !== 'string'
+        || typeof parsed.hmac !== 'string'
+        || !hashPattern.test(parsed.seal)) {
+        return undefined;
+    }
+    if (parsed.checkpointVersion === 2) {
+        if (typeof parsed.archiveIndexSha256 !== 'string'
+            || (parsed.archiveIndexSha256 !== '' && !hashPattern.test(parsed.archiveIndexSha256))
+            || !Number.isSafeInteger(parsed.receiptsCompactedThrough)
+            || (parsed.receiptsCompactedThrough as number) < 0
+            || (parsed.receiptsCompactedThrough as number) > parsed.generation) {
+            return undefined;
+        }
+    } else if (parsed.archiveIndexSha256 !== undefined || parsed.receiptsCompactedThrough !== undefined) {
+        return undefined;
+    }
+    const { seal, ...withHmac } = parsed;
+    if (checkpointSeal(withHmac) !== seal) { return undefined; }
+    if (parsed.installationKeyDigest !== '') {
+        if (!hashPattern.test(parsed.installationKeyDigest) || !keyInfo.key
+            || digest(keyInfo.key) !== parsed.installationKeyDigest || !hashPattern.test(parsed.hmac)) {
+            return undefined;
+        }
+        const { hmac: expectedHmac, ...body } = withHmac;
+        const actual = checkpointHmac(keyInfo.key, body);
+        if (!crypto.timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expectedHmac, 'hex'))) {
+            return undefined;
+        }
+    } else if (keyInfo.present) {
+        return undefined;
+    }
+    return parsed;
+}
+
+function readArchiveIndex(root: string, expectedSha256?: string): ReceiptArchiveIndex {
+    const raw = readOptional(path.join(root, archiveDirName, archiveIndexFileName));
+    if (!raw) { throw storageError(); }
+    if (expectedSha256 && digest(raw) !== expectedSha256) { throw storageError(); }
+    let parsed: ReceiptArchiveIndex;
+    try { parsed = JSON.parse(raw.toString('utf8')); } catch { throw storageError(); }
+    if (!object(parsed) || parsed.indexVersion !== 1 || !Array.isArray(parsed.segments) || !hashPattern.test(parsed.checksum)) {
+        throw storageError();
+    }
+    if (digest(canonical({ indexVersion: 1, segments: parsed.segments })) !== parsed.checksum) {
+        throw storageError();
+    }
+    let expectedFrom = 1;
+    for (const seg of parsed.segments) {
+        if (!object(seg) || !Number.isSafeInteger(seg.from) || !Number.isSafeInteger(seg.to)
+            || seg.from !== expectedFrom || seg.to < seg.from
+            || typeof seg.file !== 'string' || !archiveSegmentFilePattern.test(seg.file)
+            || !hashPattern.test(seg.sha256) || !hashPattern.test(seg.firstChecksum) || !hashPattern.test(seg.lastChecksum)) {
+            throw storageError();
+        }
+        expectedFrom = seg.to + 1;
+    }
+    return parsed;
+}
+
+function readArchiveSegmentReceipts(root: string, seg: ReceiptArchiveSegment): Receipt[] {
+    const rawGz = readOptional(path.join(root, seg.file));
+    if (!rawGz || digest(rawGz) !== seg.sha256) { throw storageError(); }
+    let text: string;
+    try { text = zlib.gunzipSync(rawGz).toString('utf8'); } catch { throw storageError(); }
+    const lines = text.split('\n').filter(Boolean);
+    if (lines.length !== seg.to - seg.from + 1) { throw storageError(); }
+    const out: Receipt[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const gen = seg.from + i;
+        const parsed = parseReceipt(lines[i], gen);
+        if (!parsed) { throw storageError(); }
+        if (i === 0 && parsed.checksum !== seg.firstChecksum) { throw storageError(); }
+        if (i === lines.length - 1 && parsed.checksum !== seg.lastChecksum) { throw storageError(); }
+        if (i > 0 && parsed.predecessor !== out[i - 1].checksum) { throw storageError(); }
+        out.push(parsed);
+    }
+    return out;
+}
+
+function readVerifiedCheckpoint(root: string): { checkpoint: ReceiptCheckpoint | null; repair: boolean } {
+    const rawA = readReceiptText(path.join(root, checkpointNames[0]));
+    const rawB = readReceiptText(path.join(root, checkpointNames[1]));
+    if (rawA === undefined && rawB === undefined) {
+        return { checkpoint: null, repair: false };
+    }
+    const keyInfo = tryReadInstallationKey(root);
+    const a = parseCheckpoint(rawA, keyInfo);
+    const b = rawA === rawB ? a : parseCheckpoint(rawB, keyInfo);
+    if (!a && !b) { throw storageError(); }
+    if (a && b) {
+        if (a.generation === b.generation) {
+            if (a.seal !== b.seal) { throw storageError(); }
+            return { checkpoint: a, repair: rawA !== rawB || rawA !== JSON.stringify(a) };
+        }
+        // Crash between publishing checkpoint-a and checkpoint-b: verify from the smaller generation.
+        return { checkpoint: a.generation < b.generation ? a : b, repair: true };
+    }
+    return { checkpoint: (b ?? a)!, repair: true };
+}
+
+export function readCheckpointForTesting(root: string): ReceiptCheckpoint | null {
+    return readVerifiedCheckpoint(root).checkpoint;
+}
+
+function readVerifiedReceiptAt(
+    root: string,
+    generation: number,
+    expectedPredecessor: string | undefined,
+    repairs?: Receipt[],
+    metrics?: StorageWorkMetrics,
+): Receipt {
+    const name = `${generation}.json`;
+    if (metrics) { metrics.receiptReadsA++; }
+    const a = readReceiptText(path.join(root, streamNames[0], name));
+    if (metrics) { metrics.receiptReadsB++; }
+    const b = readReceiptText(path.join(root, streamNames[1], name));
+    if (metrics) { metrics.receiptBytes += Buffer.byteLength(a ?? '') + Buffer.byteLength(b ?? ''); }
+    const first = parseReceipt(a, generation);
+    const second = a === b ? first : parseReceipt(b, generation);
+    if (first && second && first.checksum !== second.checksum) { throw storageError(); }
+    const record = second ?? first;
+    if (!record) { throw storageError(); }
+    if (expectedPredecessor !== undefined && record.predecessor !== expectedPredecessor) { throw storageError(); }
+    if (repairs && (a !== b || a !== JSON.stringify(record))) { repairs.push(record); }
+    return record;
+}
+
+// Always verify the complete chain from genesis or from a verified root checkpoint.
+function readHistory(
+    root: string,
+    repairs?: Receipt[],
+    collect?: Receipt[],
+    opts?: { fullAudit?: boolean; checkpointRepairOut?: { value?: ReceiptCheckpoint }; checkpointUsedOut?: { value?: ReceiptCheckpoint | null } },
+): Receipt | undefined {
+    const metrics = work;
+    if (!metrics) { return scanHistory(root, repairs, collect, undefined, opts); }
+    metrics.historyScans++;
+    const start = performance.now();
+    try { return scanHistory(root, repairs, collect, metrics, opts); }
+    finally { metrics.historyMs += performance.now() - start; }
+}
+
+function scanHistory(
+    root: string,
+    repairs?: Receipt[],
+    collect?: Receipt[],
+    metrics?: StorageWorkMetrics,
+    opts?: { fullAudit?: boolean; checkpointRepairOut?: { value?: ReceiptCheckpoint }; checkpointUsedOut?: { value?: ReceiptCheckpoint | null } },
+): Receipt | undefined {
     const directories = streamNames.map(stream => path.join(root, stream));
     let highest = 0;
     for (const directory of directories) {
@@ -470,7 +709,6 @@ function readHistory(root: string, repairs?: Receipt[]): Receipt[] {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') { continue; }
             throw error;
         }
-        const gens: number[] = [];
         for (const name of names) {
             if (/\.tmp\.\d+\.[\da-f-]+$/.test(name)) { continue; }
             if (!/^[1-9]\d*\.json$/.test(name)) { throw storageError(); }
@@ -479,34 +717,231 @@ function readHistory(root: string, repairs?: Receipt[]): Receipt[] {
             highest = Math.max(highest, generation);
         }
     }
+    const cpResult = opts?.fullAudit ? { checkpoint: null, repair: false } : readVerifiedCheckpoint(root);
+    if (opts?.checkpointUsedOut) { opts.checkpointUsedOut.value = cpResult.checkpoint; }
+    if (highest === 0) {
+        if (cpResult.checkpoint || readOptional(path.join(root, checkpointNames[0])) || readOptional(path.join(root, checkpointNames[1]))) {
+            throw storageError();
+        }
+        return undefined;
+    }
+    let startGeneration = 1;
+    let head: Receipt | undefined;
+    if (cpResult.checkpoint) {
+        const cp = cpResult.checkpoint;
+        if (highest < cp.generation) { throw storageError(); }
+        if (cpResult.repair && opts?.checkpointRepairOut) {
+            opts.checkpointRepairOut.value = cp;
+        }
+        const compacted = (cp.receiptsCompactedThrough ?? 0) >= cp.generation;
+        if (compacted) {
+            const index = readArchiveIndex(root, cp.archiveIndexSha256);
+            const lastSeg = index.segments[index.segments.length - 1];
+            if (!lastSeg || lastSeg.to !== cp.generation || lastSeg.lastChecksum !== cp.checksum) {
+                throw storageError();
+            }
+            head = {
+                generation: cp.generation,
+                predecessor: cp.predecessor,
+                primary: cp.primary,
+                image: cp.image,
+                checksum: cp.checksum,
+            };
+        } else {
+            const boundary = readVerifiedReceiptAt(root, cp.generation, cp.predecessor, repairs, metrics);
+            if (boundary.checksum !== cp.checksum || boundary.primary !== cp.primary || boundary.image !== cp.image) {
+                throw storageError();
+            }
+            head = boundary;
+        }
+        startGeneration = cp.generation + 1;
+    }
     // Read both copies at every verification boundary. Only identical copies
     // can share parsing and checksum work, and only within this one scan.
-    const history: Receipt[] = [];
-    for (let generation = 1; generation <= highest; generation++) {
-        const name = `${generation}.json`;
-        const a = readOptional(path.join(directories[0], name))?.toString('utf8');
-        const b = readOptional(path.join(directories[1], name))?.toString('utf8');
-        const first = parseReceipt(a, generation);
-        const second = a === b ? first : parseReceipt(b, generation);
-        if (first && second && first.checksum !== second.checksum) { throw storageError(); }
-        const record = second ?? first;
-        if (!record || record.predecessor !== (history.at(-1)?.checksum ?? '')) { throw storageError(); }
-        if (repairs && (a !== b || a !== JSON.stringify(record))) { repairs.push(record); }
-        history.push(record);
+    for (let generation = startGeneration; generation <= highest; generation++) {
+        const record = readVerifiedReceiptAt(root, generation, head?.checksum ?? '', repairs, metrics);
+        head = record;
+        collect?.push(record);
     }
-    return history;
+    return head;
+}
+
+export function verifyFullHistory(root: string): {
+    head: Receipt;
+    checkedCount: number;
+    archivedCount: number;
+    tailCount: number;
+    checkpoint: ReceiptCheckpoint | null;
+} {
+    const cpResult = readVerifiedCheckpoint(root);
+    const cp = cpResult.checkpoint;
+    if (cp && (cp.receiptsCompactedThrough ?? 0) > 0) {
+        const compactedThrough = cp.receiptsCompactedThrough!;
+        const index = readArchiveIndex(root, cp.archiveIndexSha256);
+        let prefixHash = '';
+        let prevChecksum = '';
+        let archivedCount = 0;
+        let boundaryReceipt: Receipt | undefined;
+        for (const seg of index.segments) {
+            const entries = readArchiveSegmentReceipts(root, seg);
+            for (const entry of entries) {
+                if (entry.predecessor !== prevChecksum) { throw storageError(); }
+                prevChecksum = entry.checksum;
+                prefixHash = digest(prefixHash + ':' + entry.checksum);
+                archivedCount++;
+                if (entry.generation === cp.generation) { boundaryReceipt = entry; }
+            }
+        }
+        if (archivedCount !== compactedThrough || !boundaryReceipt
+            || boundaryReceipt.checksum !== cp.checksum || prefixHash !== cp.prefixHash) {
+            throw storageError();
+        }
+        const tail: Receipt[] = [];
+        const head = readHistory(root, undefined, tail);
+        if (!head || head.generation < cp.generation) { throw storageError(); }
+        return {
+            head,
+            checkedCount: archivedCount + tail.length,
+            archivedCount,
+            tailCount: tail.length,
+            checkpoint: cp,
+        };
+    }
+    const all: Receipt[] = [];
+    const head = readHistory(root, undefined, all, { fullAudit: true });
+    if (!head) { throw storageError(); }
+    let prefixHash = '';
+    for (const entry of all) {
+        prefixHash = digest(prefixHash + ':' + entry.checksum);
+        if (cp && entry.generation === cp.generation) {
+            if (entry.checksum !== cp.checksum || prefixHash !== cp.prefixHash) {
+                throw storageError();
+            }
+        }
+    }
+    if (cp && all.length < cp.generation) { throw storageError(); }
+    return { head, checkedCount: all.length, archivedCount: 0, tailCount: all.length, checkpoint: cp };
+}
+
+function normalizeCollectedRanges(nums: Iterable<number>): Array<[number, number]> {
+    const sorted = [...new Set(nums)].filter(n => Number.isSafeInteger(n) && n >= 1).sort((a, b) => a - b);
+    const ranges: Array<[number, number]> = [];
+    for (const n of sorted) {
+        const last = ranges[ranges.length - 1];
+        if (last && n <= last[1] + 1) {
+            if (n > last[1]) { last[1] = n; }
+        } else {
+            ranges.push([n, n]);
+        }
+    }
+    return ranges;
+}
+
+function addToRanges(existing: ReadonlyArray<readonly [number, number]>, extra: Iterable<number>): Array<[number, number]> {
+    const sorted = [...extra].filter(n => Number.isSafeInteger(n) && n >= 1).sort((a, b) => a - b);
+    const combined: Array<[number, number]> = existing.map(([from, to]) => [from, to]);
+    for (const n of sorted) {
+        combined.push([n, n]);
+    }
+    combined.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: Array<[number, number]> = [];
+    for (const [from, to] of combined) {
+        const last = merged[merged.length - 1];
+        if (last && from <= last[1] + 1) {
+            if (to > last[1]) { last[1] = to; }
+        } else {
+            merged.push([from, to]);
+        }
+    }
+    return merged;
+}
+
+function isInRanges(ranges: ReadonlyArray<readonly [number, number]>, generation: number): boolean {
+    let lo = 0;
+    let hi = ranges.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const [from, to] = ranges[mid];
+        if (generation < from) { hi = mid - 1; }
+        else if (generation > to) { lo = mid + 1; }
+        else { return true; }
+    }
+    return false;
+}
+
+function readGcJournal(root: string): {
+    raw: Buffer | null;
+    version: 1 | 2;
+    times: Record<string, number>;
+    ranges: Array<[number, number]>;
+} {
+    const raw = readOptional(path.join(root, 'gc-retirements.json'));
+    if (!raw) {
+        return { raw: null, version: 1, times: {}, ranges: [] };
+    }
+    const stored = JSON.parse(raw.toString('utf8'));
+    if (!object(stored) || !object(stored.times)) { throw storageError(); }
+    if (stored.version === 2) {
+        if (!Array.isArray(stored.collectedRanges)
+            || digest(canonical({ version: 2, times: stored.times, collectedRanges: stored.collectedRanges })) !== stored.checksum) {
+            throw storageError();
+        }
+        let prevEnd = 0;
+        const ranges: Array<[number, number]> = [];
+        for (const item of stored.collectedRanges) {
+            if (!Array.isArray(item) || item.length !== 2
+                || !Number.isSafeInteger(item[0]) || !Number.isSafeInteger(item[1])
+                || item[0] <= prevEnd || item[1] < item[0]) {
+                throw storageError();
+            }
+            ranges.push([item[0], item[1]]);
+            prevEnd = item[1];
+        }
+        return { raw, version: 2, times: { ...(stored.times as Record<string, number>) }, ranges };
+    }
+    if (!Array.isArray(stored.collected)
+        || digest(canonical({ times: stored.times, collected: stored.collected })) !== stored.checksum) {
+        throw storageError();
+    }
+    return {
+        raw,
+        version: 1,
+        times: { ...(stored.times as Record<string, number>) },
+        ranges: normalizeCollectedRanges(stored.collected as number[]),
+    };
+}
+
+function serializeGcJournal(times: Record<string, number>, ranges: Array<[number, number]>, useV2: boolean): string {
+    if (useV2) {
+        return JSON.stringify({
+            version: 2,
+            times,
+            collectedRanges: ranges,
+            checksum: digest(canonical({ version: 2, times, collectedRanges: ranges })),
+        });
+    }
+    const collected: number[] = [];
+    for (const [from, to] of ranges) {
+        for (let g = from; g <= to; g++) { collected.push(g); }
+    }
+    return JSON.stringify({ times, collected, checksum: digest(canonical({ times, collected })) });
 }
 
 function isCollectedGeneration(root: string, generation: number): boolean {
-    const raw = readOptional(path.join(root, 'gc-retirements.json'));
-    if (!raw) { return false; }
     try {
-        const stored = JSON.parse(raw.toString('utf8'));
-        if (!object(stored) || !object(stored.times) || !Array.isArray(stored.collected)) { return false; }
-        if (digest(canonical({ times: stored.times, collected: stored.collected })) !== stored.checksum) { return false; }
-        return stored.collected.includes(generation);
+        const { ranges } = readGcJournal(root);
+        return isInRanges(ranges, generation);
     } catch {
         return false;
+    }
+}
+
+function readReceiptText(file: string): string | undefined {
+    // Use Node's native UTF-8 path for the two small files at every generation.
+    try { return fs.readFileSync(file, 'utf8'); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+        throw error;
     }
 }
 
@@ -515,7 +950,22 @@ export function loadLegacyMergeBaseGeneration(
     generation: number,
     cached?: Generation | null,
 ): { manifest: Manifest | null; shards: JsonMap | null } {
-    const record = readHistory(root)[generation - 1];
+    const history: Receipt[] = [];
+    const checkpointUsedOut: { value?: ReceiptCheckpoint | null } = {};
+    readHistory(root, undefined, history, { checkpointUsedOut });
+    let record = history.find(entry => entry.generation === generation);
+    const cp = checkpointUsedOut.value;
+    if (!record && cp && generation >= 1 && generation <= cp.generation) {
+        if ((cp.receiptsCompactedThrough ?? 0) >= generation) {
+            const index = readArchiveIndex(root, cp.archiveIndexSha256);
+            const seg = index.segments.find(s => generation >= s.from && generation <= s.to);
+            if (seg) {
+                record = readArchiveSegmentReceipts(root, seg).find(e => e.generation === generation);
+            }
+        } else {
+            record = readVerifiedReceiptAt(root, generation, undefined, undefined, work);
+        }
+    }
     if (!record || record.generation !== generation) { throw storageError('ELEGACYCONFLICT'); }
     const bytes = readOptional(path.join(root, rootName(generation)));
     if (!bytes) {
@@ -557,9 +1007,12 @@ function readAllShards(root: string, manifest: Manifest, cached?: Generation | n
     const shards: JsonMap = Object.create(null);
     for (const [key, filename] of Object.entries(manifest.shardPaths)) {
         const fullPath = path.join(root, filename);
+        if (work) { work.shardReads++; }
         const raw = readOptional(fullPath);
         if (!raw) { throw storageError(); }
+        if (work) { work.shardBytes += raw.length; }
         if (cached && cached.manifest.shardDigests[key] === manifest.shardDigests[key] && digest(raw) === manifest.shardDigests[key]) {
+            if (work) { work.shardReuses++; }
             shards[key] = cached.shards[key];
             continue;
         }
@@ -570,12 +1023,14 @@ function readAllShards(root: string, manifest: Manifest, cached?: Generation | n
 
 function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Manifest; primaryOK: boolean; imageOK: boolean } {
     let primaryManifest: Manifest | undefined;
+    let verifiedRaw: string | undefined;
     let primaryOK = false;
     const publishedRaw = readOptional(path.join(root, 'manifest.json'))?.toString('utf8');
     if (publishedRaw !== undefined) {
         try {
             if (digest(publishedRaw) === record.primary) {
                 primaryManifest = manifestFrom(publishedRaw, record);
+                verifiedRaw = publishedRaw;
                 primaryOK = true;
             } else {
                 const candidate = JSON.parse(publishedRaw);
@@ -584,6 +1039,7 @@ function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Ma
                     const prevRaw = readOptional(path.join(root, 'manifest.prev.json'))?.toString('utf8');
                     if (prevRaw !== undefined && digest(prevRaw) === record.primary) {
                         primaryManifest = manifestFrom(prevRaw, record);
+                        verifiedRaw = prevRaw;
                         primaryOK = true;
                     }
                 }
@@ -599,7 +1055,8 @@ function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Ma
         ?? readOptional(path.join(root, 'manifest.prev.json'))?.toString('utf8');
     if (immutableRaw !== undefined) {
         try {
-            immutableManifest = manifestFrom(immutableRaw, record);
+            immutableManifest = primaryManifest && immutableRaw === verifiedRaw
+                ? primaryManifest : manifestFrom(immutableRaw, record);
             imageOK = true;
         } catch {
             imageOK = false;
@@ -612,7 +1069,8 @@ function readVerifiedManifestRoot(root: string, record: Receipt): { manifest: Ma
 }
 
 export function loadGeneration(root: string, minimum = 0, cached?: Generation | null): Generation | null {
-    const record = readHistory(root).at(-1);
+    const checkpointUsedOut: { value?: ReceiptCheckpoint | null } = {};
+    const record = readHistory(root, undefined, undefined, { checkpointUsedOut });
     if ((record?.generation ?? 0) < minimum) { throw storageError(); }
     if (!record) {
         if (readOptional(path.join(root, 'manifest.prev.json')) || readOptional(path.join(root, 'v1-rollback.json.gz'))) {
@@ -621,6 +1079,9 @@ export function loadGeneration(root: string, minimum = 0, cached?: Generation | 
         return null;
     }
     const { manifest, primaryOK, imageOK } = readVerifiedManifestRoot(root, record);
+    if (checkpointUsedOut.value?.installationKeyDigest && manifest.installationKeyDigest !== checkpointUsedOut.value.installationKeyDigest) {
+        throw storageError();
+    }
     const shards = readAllShards(root, manifest, cached);
     return { manifest, shards, receipt: record, primaryOK, imageOK };
 }
@@ -644,6 +1105,18 @@ async function publishReceipts(root: string, record: Receipt, fence: Fence): Pro
 
 export async function repairGeneration(root: string, generation: Generation, fence: Fence): Promise<void> {
     const { manifest, receipt: record } = generation;
+    // Do not publish even a manifest or checkpoint repair before validating
+    // the whole tail chain and checking that this is still the committed head.
+    const repairs: Receipt[] = [];
+    const checkpointRepairOut: { value?: ReceiptCheckpoint } = {};
+    const verifyHead = () => {
+        repairs.length = 0;
+        checkpointRepairOut.value = undefined;
+        if (readHistory(root, repairs, undefined, { checkpointRepairOut })?.checksum !== record.checksum) {
+            throw storageError('ELOCKLOST');
+        }
+    };
+    verifyHead();
     const manifestBytes = JSON.stringify(manifest);
     const immutable = path.join(root, rootName(record.generation));
     let rootTouched = false;
@@ -653,16 +1126,25 @@ export async function repairGeneration(root: string, generation: Generation, fen
     }
     const current = path.join(root, 'manifest.json');
     if (digest(readOptional(current) ?? '') !== record.primary) {
-        if (readHistory(root).at(-1)?.checksum !== record.checksum) { throw storageError('ELOCKLOST'); }
+        if (rootTouched) { verifyHead(); }
         await publish(current, [manifestBytes], fence, { syncParentDir: false });
         rootTouched = true;
     }
     if (rootTouched) { syncDirectory(root); }
     readAllShards(root, manifest, generation);
-    // Validate the entire chain before publishing any repair.
-    const repairs: Receipt[] = [];
-    readHistory(root, repairs);
+    // A publication yielded to other work. Never reuse a pre-publication repair list.
+    if (rootTouched) { verifyHead(); }
     for (const entry of repairs) { await publishReceipts(root, entry, fence); }
+    if (checkpointRepairOut.value) {
+        const cpBytes = JSON.stringify(checkpointRepairOut.value);
+        for (const name of checkpointNames) {
+            const file = path.join(root, name);
+            if (readOptional(file)?.toString('utf8') !== cpBytes) {
+                await publish(file, [cpBytes], fence, { syncParentDir: false });
+            }
+        }
+        syncDirectory(root);
+    }
 }
 
 export async function commitGeneration(
@@ -680,11 +1162,18 @@ export async function commitGeneration(
     onPrepared?: (checksum: string) => void,
 ): Promise<Generation> {
     const generation = (previous?.receipt.generation ?? 0) + 1;
-    const history = readHistory(root);
-    if (history.at(-1)?.checksum !== previous?.receipt.checksum) { throw storageError('ELOCKLOST'); }
-    const retainedManifestRoots = history
-        .filter(entry => fs.existsSync(path.join(root, rootName(entry.generation))))
-        .map(entry => entry.generation);
+    if (readHistory(root)?.checksum !== previous?.receipt.checksum) { throw storageError('ELOCKLOST'); }
+    // Collected checkpoints have receipts but no roots. Probe only existing
+    // candidate names, not thousands of missing files. Preserve numeric order.
+    const candidates = new Set<number>();
+    for (const file of fs.readdirSync(root)) {
+        const match = /^manifest\.g([1-9]\d*)\.json$/i.exec(file);
+        if (match && Number(match[1]) < generation) { candidates.add(Number(match[1])); }
+    }
+    if (work) { work.manifestProbes += candidates.size; }
+    const retainedManifestRoots = [...candidates]
+        .filter(id => fs.existsSync(path.join(root, rootName(id))))
+        .sort((a, b) => a - b);
 
     const manifest: Manifest = {
         schemaVersion: 2,
@@ -771,43 +1260,230 @@ export async function commitGeneration(
     return { manifest, shards: stagedShards, receipt: record, primaryOK: true, imageOK: true };
 }
 
+async function advanceCheckpoint(
+    root: string,
+    current: Generation,
+    fence: Fence,
+    options?: {
+        checkpointStride?: number;
+        checkpointTailKeep?: number;
+        compactReceipts?: boolean;
+    },
+): Promise<ReceiptCheckpoint | null> {
+    const stride = typeof options?.checkpointStride === 'number' && options.checkpointStride >= 1
+        ? Math.floor(options.checkpointStride) : DEFAULT_CHECKPOINT_STRIDE;
+    const tailKeep = typeof options?.checkpointTailKeep === 'number' && options.checkpointTailKeep >= 2
+        ? Math.floor(options.checkpointTailKeep) : DEFAULT_CHECKPOINT_TAIL_KEEP;
+    const prev = readVerifiedCheckpoint(root);
+    const prevC = prev.checkpoint?.generation ?? 0;
+    const compact = options?.compactReceipts ?? true;
+    const prevCompacted = prev.checkpoint?.receiptsCompactedThrough ?? 0;
+    let targetC = current.receipt.generation - tailKeep;
+    const writerFence = current.manifest.overlay.lastObservedWriterFence;
+    if (writerFence > 0) {
+        targetC = Math.min(targetC, writerFence - 1);
+    }
+    const needsInitialCompaction = compact && prev.checkpoint && prevCompacted < prevC;
+    if (targetC < 1 || (!needsInitialCompaction && (targetC <= prevC || targetC - prevC < stride))) {
+        return prev.checkpoint;
+    }
+    if (needsInitialCompaction && targetC < prevC) {
+        targetC = prevC;
+    }
+    const keyInfo = tryReadInstallationKey(root);
+    const keyDigest = keyInfo.key ? digest(keyInfo.key) : '';
+    if (current.manifest.installationKeyDigest && current.manifest.installationKeyDigest !== keyDigest) {
+        throw storageError('EINSTALLATIONKEY');
+    }
+
+    const repairs: Receipt[] = [];
+    let prefixHash = prev.checkpoint?.prefixHash ?? '';
+    let headChecksum = prev.checkpoint?.checksum ?? '';
+    const newEntries: Receipt[] = [];
+    for (let generation = prevC + 1; generation <= targetC; generation++) {
+        const entry = readVerifiedReceiptAt(root, generation, headChecksum, repairs, work);
+        headChecksum = entry.checksum;
+        prefixHash = digest(prefixHash + ':' + entry.checksum);
+        newEntries.push(entry);
+    }
+    if (repairs.length) {
+        return prev.checkpoint;
+    }
+    let targetReceipt: Receipt | undefined = newEntries[newEntries.length - 1];
+    if (!targetReceipt && prev.checkpoint && targetC === prevC) {
+        targetReceipt = {
+            generation: prev.checkpoint.generation,
+            predecessor: prev.checkpoint.predecessor,
+            primary: prev.checkpoint.primary,
+            image: prev.checkpoint.image,
+            checksum: prev.checkpoint.checksum,
+        };
+    }
+    if (!targetReceipt) {
+        return prev.checkpoint;
+    }
+
+    if (!compact) {
+        const body = {
+            checkpointVersion: 1 as const,
+            generation: targetReceipt.generation,
+            predecessor: targetReceipt.predecessor,
+            primary: targetReceipt.primary,
+            image: targetReceipt.image,
+            checksum: targetReceipt.checksum,
+            prefixHash,
+            installationKeyDigest: keyDigest,
+        };
+        const hmac = keyInfo.key ? checkpointHmac(keyInfo.key, body) : '';
+        const withHmac = { ...body, hmac };
+        const cp: ReceiptCheckpoint = { ...withHmac, seal: checkpointSeal(withHmac) };
+        const bytes = JSON.stringify(cp);
+        await publish(path.join(root, checkpointNames[0]), [bytes], fence, { syncParentDir: false });
+        await publish(path.join(root, checkpointNames[1]), [bytes], fence, { syncParentDir: false });
+        syncDirectory(root);
+        return cp;
+    }
+
+    // Archive prefix segments cleanly before updating checkpoints and deleting raw receipts.
+    const archiveDir = path.join(root, archiveDirName);
+    privateDirectory(archiveDir);
+    const prevSegments: ReceiptArchiveSegment[] = prev.checkpoint?.archiveIndexSha256
+        ? readArchiveIndex(root, prev.checkpoint.archiveIndexSha256).segments
+        : [];
+    const archiveStart = prevSegments.length ? prevSegments[prevSegments.length - 1].to + 1 : 1;
+    const toArchive: Receipt[] = [];
+    if (archiveStart <= prevC) {
+        let prevArcSum = prevSegments.length ? prevSegments[prevSegments.length - 1].lastChecksum : '';
+        for (let g = archiveStart; g <= prevC; g++) {
+            const r = readVerifiedReceiptAt(root, g, prevArcSum, repairs, work);
+            prevArcSum = r.checksum;
+            toArchive.push(r);
+        }
+        if (repairs.length) { return prev.checkpoint; }
+    }
+    toArchive.push(...newEntries);
+
+    const segChunkSize = Math.max(16, Math.min(256, stride));
+    const addedSegments: ReceiptArchiveSegment[] = [];
+    for (let offset = 0; offset < toArchive.length; offset += segChunkSize) {
+        const chunk = toArchive.slice(offset, offset + segChunkSize);
+        const from = chunk[0].generation;
+        const to = chunk[chunk.length - 1].generation;
+        const relFile = `${archiveDirName}/g${from}-g${to}.ndjson.gz`;
+        const fullFile = path.join(root, relFile);
+        const gz = zlib.gzipSync(Buffer.from(chunk.map(item => JSON.stringify(item)).join('\n') + '\n', 'utf8'));
+        await publish(fullFile, [gz], fence, { syncParentDir: false });
+        const seg: ReceiptArchiveSegment = {
+            from,
+            to,
+            file: relFile,
+            sha256: digest(gz),
+            firstChecksum: chunk[0].checksum,
+            lastChecksum: chunk[chunk.length - 1].checksum,
+        };
+        // Read back and verify every compressed archive segment before linking it into index.json.
+        readArchiveSegmentReceipts(root, seg);
+        addedSegments.push(seg);
+    }
+    if (addedSegments.length) { syncDirectory(archiveDir); }
+
+    const allSegments = [...prevSegments, ...addedSegments];
+    const indexObj: ReceiptArchiveIndex = {
+        indexVersion: 1,
+        segments: allSegments,
+        checksum: digest(canonical({ indexVersion: 1, segments: allSegments })),
+    };
+    const indexBytes = JSON.stringify(indexObj);
+    await publish(path.join(archiveDir, archiveIndexFileName), [indexBytes], fence);
+    const archiveIndexSha256 = digest(indexBytes);
+
+    const body = {
+        checkpointVersion: 2 as const,
+        generation: targetReceipt.generation,
+        predecessor: targetReceipt.predecessor,
+        primary: targetReceipt.primary,
+        image: targetReceipt.image,
+        checksum: targetReceipt.checksum,
+        prefixHash,
+        installationKeyDigest: keyDigest,
+        archiveIndexSha256,
+        receiptsCompactedThrough: targetReceipt.generation,
+    };
+    const hmac = keyInfo.key ? checkpointHmac(keyInfo.key, body) : '';
+    const withHmac = { ...body, hmac };
+    const cp: ReceiptCheckpoint = { ...withHmac, seal: checkpointSeal(withHmac) };
+    const bytes = JSON.stringify(cp);
+    await publish(path.join(root, checkpointNames[0]), [bytes], fence, { syncParentDir: false });
+    await publish(path.join(root, checkpointNames[1]), [bytes], fence, { syncParentDir: false });
+    syncDirectory(root);
+    return cp;
+}
+
 async function planRetirement(root: string, current: Generation, now: number) {
     if (!fs.lstatSync(root).isDirectory()) { throw storageError(); }
     const repairs: Receipt[] = [];
 
-    const history = readHistory(root, repairs);
-    if (repairs.length || digest(readOptional(path.join(root, 'manifest.json')) ?? '') !== current.receipt.primary) {
+    const tailHistory: Receipt[] = [];
+    const checkpointUsedOut: { value?: ReceiptCheckpoint | null } = {};
+    const head = readHistory(root, repairs, tailHistory, { checkpointUsedOut });
+    // A clean scan already established that both copies equal JSON.stringify(head).
+    // Compare those verified bytes to the caller's receipt within the same synchronous
+    // boundary instead of opening the head files again.
+    if (repairs.length || !head || JSON.stringify(head) !== JSON.stringify(current.receipt)
+        || digest(readOptional(path.join(root, 'manifest.json')) ?? '') !== current.receipt.primary) {
         throw storageError();
     }
-    if (history.at(-1)?.checksum !== current.receipt.checksum) { throw storageError(); }
-    const currentBytes = JSON.stringify(current.receipt);
-    if (streamNames.some(name => readOptional(path.join(root, name, `${current.receipt.generation}.json`))?.toString('utf8') !== currentBytes)) {
-        throw storageError();
+    const cpGen = checkpointUsedOut.value?.generation ?? 0;
+    const roots = new Set(fs.readdirSync(root));
+    const survivingPreCheckpoint: Receipt[] = [];
+    if (cpGen > 0) {
+        const preGens: number[] = [];
+        for (const file of roots) {
+            const match = /^manifest\.g([1-9]\d*)\.json$/i.exec(file);
+            if (match) {
+                const gen = Number(match[1]);
+                if (gen <= cpGen) { preGens.push(gen); }
+            }
+        }
+        preGens.sort((a, b) => a - b);
+        const compactedThrough = checkpointUsedOut.value?.receiptsCompactedThrough ?? 0;
+        const archiveSegs = compactedThrough > 0 && preGens.some(g => g <= compactedThrough)
+            ? readArchiveIndex(root, checkpointUsedOut.value?.archiveIndexSha256).segments
+            : [];
+        for (const gen of preGens) {
+            if (gen <= compactedThrough) {
+                const seg = archiveSegs.find(s => gen >= s.from && gen <= s.to);
+                if (!seg) { throw storageError(); }
+                const entries = readArchiveSegmentReceipts(root, seg);
+                const found = entries.find(e => e.generation === gen);
+                if (!found) { throw storageError(); }
+                survivingPreCheckpoint.push(found);
+            } else {
+                survivingPreCheckpoint.push(readVerifiedReceiptAt(root, gen, undefined, repairs, work));
+            }
+        }
+        if (repairs.length) { throw storageError(); }
     }
+    const history = [...survivingPreCheckpoint, ...tailHistory];
     for (const dir of ['conversations', 'records', 'daily-archive', ...streamNames]) {
         const stat = fs.lstatSync(path.join(root, dir), { throwIfNoEntry: false });
         if (stat && !stat.isDirectory()) { throw storageError(); }
     }
     const journal = path.join(root, 'gc-retirements.json');
-    const raw = readOptional(journal);
-    const stored = raw ? JSON.parse(raw.toString('utf8')) : null;
-    if (stored && (!object(stored.times) || !Array.isArray(stored.collected)
-        || digest(canonical({ times: stored.times, collected: stored.collected })) !== stored.checksum)) {
-        throw storageError();
-    }
-    const times: Record<string, number> = { ...(stored?.times ?? {}) };
-    const retired = new Set<number>(stored?.collected ?? []);
+    const gcState = readGcJournal(root);
+    const { raw, times, ranges: baseRanges, version: journalVersion } = gcState;
+    const retiredExtras = new Set<number>();
+    const isRetired = (gen: number) => isInRanges(baseRanges, gen) || retiredExtras.has(gen);
     const pinned = new Set<string>();
     const protectedFiles = new Set<string>();
     const waiting = new Set<string>();
-    const expired: Array<{ record: Receipt; paths: string[] }> = [];
+    const expired: Array<{ record: Receipt; paths: string[]; pinPaths: string[] }> = [];
     const candidates = new Set<string>();
-    const roots = new Set(fs.readdirSync(root));
     const conflicts: Array<{ file: string; hash: string }> = [];
     const activeCheckpoint = (gen: number) => gen >= current.receipt.generation - 1;
     const protectedRoot = (gen: number) => activeCheckpoint(gen)
-        || (gen === current.manifest.overlay.lastObservedWriterFence && !retired.has(gen));
-    if ([...retired].some(gen => !Number.isSafeInteger(gen) || gen < 1 || activeCheckpoint(gen))) {
+        || (gen === current.manifest.overlay.lastObservedWriterFence && !isRetired(gen));
+    if (baseRanges.some(([, to]) => to >= current.receipt.generation - 1)) {
         throw storageError();
     }
     let timesChanged = false;
@@ -816,16 +1492,16 @@ async function planRetirement(root: string, current: Generation, now: number) {
         const gen = record.generation;
         const file = path.join(root, rootName(gen));
         // Yield between batches of large historical manifests so host events can run.
-        if (gen % 32 === 0 && !retired.has(gen)) { await new Promise<void>(resolve => setImmediate(resolve)); }
+        if (gen % 32 === 0 && !isRetired(gen)) { await new Promise<void>(resolve => setImmediate(resolve)); }
         const data = roots.has(rootName(gen)) ? readOptional(file) : null;
         if (!data) {
-            if (!retired.has(gen)) { throw storageError(); }
+            if (!isRetired(gen)) { throw storageError(); }
             if (Object.hasOwn(times, gen)) { delete times[gen]; timesChanged = true; }
             continue;
         }
         // An import into a nonempty folder may leave foreign roots for
         // generations already collected by the source. Never follow their paths.
-        if (retired.has(gen) && digest(data) !== record.primary) {
+        if (isRetired(gen) && digest(data) !== record.primary) {
             conflicts.push({ file, hash: digest(data) });
             continue;
         }
@@ -856,11 +1532,11 @@ async function planRetirement(root: string, current: Generation, now: number) {
                 paths.push(name);
             }
             if (roots.has(legacyImageName(gen))) { paths.push(legacyImageName(gen)); }
-            expired.push({ record, paths });
+            expired.push({ record, paths, pinPaths: Object.values(manifest.shardPaths) });
         }
     }
 
-    return { journal, raw, retired, times, timesChanged, expired, conflicts, pinned, protectedFiles, waiting };
+    return { journal, raw, journalVersion, baseRanges, retiredExtras, times, timesChanged, expired, conflicts, pinned, protectedFiles, waiting };
 }
 
 export async function measureGenerations(root: string, current: Generation, now = Date.now()) {
@@ -887,8 +1563,78 @@ export async function measureGenerations(root: string, current: Generation, now 
     return { totalBytes, reclaimableBytes, pendingBytes };
 }
 
-export async function retireGenerations(root: string, current: Generation, fence: Fence, now = Date.now()): Promise<void> {
-    const { journal, raw, retired, times, timesChanged, expired, conflicts, pinned } = await planRetirement(root, current, now);
+async function unlinkFileWithBackoff(fullPath: string, root: string, fence: Fence, touchedDirs: Set<string>): Promise<void> {
+    const unlinkDelays = [15, 35, 80];
+    for (let attempt = 0; ; attempt++) {
+        await fence();
+        const parent = path.dirname(fullPath);
+        if (parent !== root && !fs.lstatSync(parent).isDirectory()) { throw storageError(); }
+        const entry = fs.lstatSync(fullPath, { throwIfNoEntry: false });
+        if (!entry) { return; }
+        if (!entry.isFile()) { throw storageError(); }
+        try {
+            await fs.promises.unlink(fullPath);
+            touchedDirs.add(path.dirname(fullPath));
+            return;
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code || '';
+            if (code === 'ENOENT') { return; }
+            if (attempt >= unlinkDelays.length || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) { throw error; }
+            await new Promise(resolve => setTimeout(resolve, unlinkDelays[attempt] + Math.random() * 8));
+        }
+    }
+}
+
+async function unlinkCompactedRawReceipts(
+    root: string,
+    compactedThrough: number,
+    fence: Fence,
+    maxPerRun: number,
+): Promise<{ hasMore: boolean }> {
+    if (compactedThrough < 1) { return { hasMore: false }; }
+    const cpCheck = readVerifiedCheckpoint(root);
+    if (!cpCheck.checkpoint || cpCheck.repair || (cpCheck.checkpoint.receiptsCompactedThrough ?? 0) < compactedThrough) {
+        return { hasMore: false };
+    }
+    const candidates: number[] = [];
+    for (const stream of streamNames) {
+        let names: string[];
+        try { names = fs.readdirSync(path.join(root, stream)); } catch { continue; }
+        for (const name of names) {
+            const match = /^([1-9]\d*)\.json$/.exec(name);
+            if (!match) { continue; }
+            const gen = Number(match[1]);
+            if (gen <= compactedThrough) { candidates.push(gen); }
+        }
+    }
+    if (!candidates.length) { return { hasMore: false }; }
+    const unique = [...new Set(candidates)].sort((a, b) => a - b);
+    const batch = unique.length > maxPerRun ? unique.slice(0, maxPerRun) : unique;
+    const touchedDirs = new Set<string>();
+    for (const gen of batch) {
+        for (const stream of streamNames) {
+            await unlinkFileWithBackoff(path.join(root, stream, `${gen}.json`), root, fence, touchedDirs);
+        }
+    }
+    for (const dir of touchedDirs) { syncDirectory(dir); }
+    return { hasMore: unique.length > batch.length };
+}
+
+export async function retireGenerations(
+    root: string,
+    current: Generation,
+    fence: Fence,
+    now = Date.now(),
+    options?: {
+        maxExpiredPerRun?: number;
+        checkpointStride?: number;
+        checkpointTailKeep?: number;
+        compactReceipts?: boolean;
+        maxReceiptUnlinksPerRun?: number;
+        compactGcJournal?: boolean;
+    },
+): Promise<{ hasMore: boolean }> {
+    const { journal, raw, journalVersion, baseRanges, retiredExtras, times, timesChanged, expired, conflicts, pinned } = await planRetirement(root, current, now);
     for (const { file, hash } of conflicts) {
         await fence();
         if (!fs.lstatSync(file).isFile() || digest(fs.readFileSync(file)) !== hash) { throw storageError(); }
@@ -896,45 +1642,93 @@ export async function retireGenerations(root: string, current: Generation, fence
         syncDirectory(root);
     }
 
+    const limit = typeof options?.maxExpiredPerRun === 'number' && options.maxExpiredPerRun > 0
+        ? Math.floor(options.maxExpiredPerRun)
+        : Infinity;
+    const batch = expired.length > limit ? expired.slice(0, limit) : expired;
+    const deferred = expired.length > limit ? expired.slice(limit) : [];
+    for (const item of deferred) {
+        for (const name of item.pinPaths) { pinned.add(name); }
+    }
+
     // Record the retirement decision before unlinking anything. If the host
     // exits mid-batch, intact roots are retried and missing roots are known.
-    for (const { record } of expired) { retired.add(record.generation); }
-    if (timesChanged || expired.length) {
-        const collected = [...retired];
-        const journalBytes = JSON.stringify({ times, collected, checksum: digest(canonical({ times, collected })) });
+    for (const { record } of batch) { retiredExtras.add(record.generation); }
+
+    const touchedDirs = new Set<string>();
+    if (batch.length || conflicts.length) {
+        const mergedRanges = addToRanges(baseRanges, retiredExtras);
+        const useV2Pre = journalVersion === 2 || Boolean(options?.compactGcJournal);
+        const journalBytes = serializeGcJournal(times, mergedRanges, useV2Pre);
+        if (raw?.toString('utf8') !== journalBytes) { await publish(journal, [journalBytes], fence); }
+        for (const { record, paths } of batch) {
+            const obsoleteFiles = [
+                ...paths.filter(name => !pinned.has(name)),
+                rootName(record.generation),
+            ];
+            for (const name of obsoleteFiles) {
+                await unlinkFileWithBackoff(path.join(root, name), root, fence, touchedDirs);
+            }
+        }
+        for (const dir of touchedDirs) { syncDirectory(dir); }
+        await publish(path.join(root, 'gc-success.json'), [JSON.stringify({ at: now })], fence);
+    } else if (timesChanged) {
+        const mergedRanges = addToRanges(baseRanges, retiredExtras);
+        const useV2Pre = journalVersion === 2 || Boolean(options?.compactGcJournal);
+        const journalBytes = serializeGcJournal(times, mergedRanges, useV2Pre);
         if (raw?.toString('utf8') !== journalBytes) { await publish(journal, [journalBytes], fence); }
     }
 
-    if (!expired.length && !conflicts.length) { return; }
-    const unlinkDelays = [15, 35, 80];
-    const touchedDirs = new Set<string>();
-    for (const { record, paths } of expired) {
-        const obsoleteFiles = [
-            ...paths.filter(name => !pinned.has(name)),
-            rootName(record.generation),
-        ];
-        for (const name of obsoleteFiles) {
-            const fullPath = path.join(root, name);
-            for (let attempt = 0; ; attempt++) {
-                await fence();
-                const parent = path.dirname(fullPath);
-                if (parent !== root && !fs.lstatSync(parent).isDirectory()) { throw storageError(); }
-                const entry = fs.lstatSync(fullPath, { throwIfNoEntry: false });
-                if (!entry) { break; }
-                if (!entry.isFile()) { throw storageError(); }
-                try {
-                    await fs.promises.unlink(fullPath);
-                    touchedDirs.add(path.dirname(fullPath));
-                    break;
-                } catch (error) {
-                    const code = (error as NodeJS.ErrnoException).code || '';
-                    if (code === 'ENOENT') { break; }
-                    if (attempt >= unlinkDelays.length || !['EPERM', 'EACCES', 'EBUSY'].includes(code)) { throw error; }
-                    await new Promise(resolve => setTimeout(resolve, unlinkDelays[attempt] + Math.random() * 8));
+    const cp = await advanceCheckpoint(root, current, fence, options);
+    const compactedThrough = cp?.receiptsCompactedThrough ?? 0;
+    let hasMoreReceipts = false;
+    if (compactedThrough > 0) {
+        const mergedRanges = addToRanges(baseRanges, retiredExtras);
+        const latestJournal = readOptional(journal);
+        const v2Bytes = serializeGcJournal(times, mergedRanges, true);
+        if (latestJournal?.toString('utf8') !== v2Bytes) {
+            await publish(journal, [v2Bytes], fence);
+        }
+        const unlinkLimit = typeof options?.maxReceiptUnlinksPerRun === 'number' && options.maxReceiptUnlinksPerRun > 0
+            ? Math.floor(options.maxReceiptUnlinksPerRun)
+            : DEFAULT_MAX_RECEIPT_UNLINKS_PER_RUN;
+        hasMoreReceipts = (await unlinkCompactedRawReceipts(root, compactedThrough, fence, unlinkLimit)).hasMore;
+    }
+    return { hasMore: deferred.length > 0 || hasMoreReceipts };
+}
+
+/** Rollback utility: rehydrates archived receipts back into v2.0.1-compatible raw files + gc-retirements v1. */
+export async function rehydrateReceipts(root: string, fence: Fence): Promise<{ restoredCount: number }> {
+    const audit = verifyFullHistory(root);
+    const cp = audit.checkpoint;
+    if (cp && (cp.receiptsCompactedThrough ?? 0) > 0) {
+        const index = readArchiveIndex(root, cp.archiveIndexSha256);
+        for (const seg of index.segments) {
+            const entries = readArchiveSegmentReceipts(root, seg);
+            for (const entry of entries) {
+                const bytes = JSON.stringify(entry);
+                for (const stream of streamNames) {
+                    const dir = path.join(root, stream);
+                    privateDirectory(dir);
+                    const file = path.join(dir, `${entry.generation}.json`);
+                    if (readOptional(file)?.toString('utf8') !== bytes) {
+                        await publish(file, [bytes], fence, { syncParentDir: false });
+                    }
                 }
             }
         }
+        for (const stream of streamNames) { syncDirectory(path.join(root, stream)); }
     }
-    for (const dir of touchedDirs) { syncDirectory(dir); }
-    await publish(path.join(root, 'gc-success.json'), [JSON.stringify({ at: now })], fence);
+    const gc = readGcJournal(root);
+    if (gc.raw || gc.version === 2) {
+        const v1Bytes = serializeGcJournal(gc.times, gc.ranges, false);
+        await publish(path.join(root, 'gc-retirements.json'), [v1Bytes], fence);
+    }
+    for (const cpName of checkpointNames) {
+        await fs.promises.rm(path.join(root, cpName), { force: true });
+    }
+    await fs.promises.rm(path.join(root, archiveDirName), { recursive: true, force: true });
+    syncDirectory(root);
+    const verified = verifyFullHistory(root);
+    return { restoredCount: verified.checkedCount };
 }

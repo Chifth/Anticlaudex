@@ -6,6 +6,7 @@
 //
 // Zero VS Code, DOM, or external npm dependencies.
 
+import { ScanQueue } from './scan-queue';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -95,10 +96,37 @@ export interface CacheSizeScanOptions {
 }
 
 export class ProviderCacheSizeScanner {
+    private readonly background = new ScanQueue<unknown, ProviderCacheSizes>();
+    private backgroundKey?: string;
+    private requestedAt?: number;
+
+    scanBackground(options: CacheSizeScanOptions, script: string, ready: (sizes: ProviderCacheSizes) => void): ProviderCacheSizes | null {
+        const { homedir, ...config } = options;
+        const home = homedir?.();
+        const key = JSON.stringify([home, config.antigravityRoot, config.claudeHomeDir, config.codexHomeDir]);
+        const now = options.nowMs ?? Date.now();
+        if (key !== this.backgroundKey) {
+            this.clearCache();
+            this.backgroundKey = key;
+        } else if (!options.force && this.requestedAt !== undefined && now - this.requestedAt < (options.ttlMs ?? 300000)) {
+            return this.cached;
+        }
+        this.requestedAt = now;
+        this.background.scan(script, {
+            input: { kind: 'sizes', config, home },
+            done: sizes => { this.cached = sizes; ready(sizes); },
+            failed: () => { this.requestedAt = undefined; },
+        });
+        return this.cached;
+    }
+
     private cached: ProviderCacheSizes | null = null;
     private cacheKey = '';
 
     clearCache(): void {
+        this.background.clear();
+        this.backgroundKey = undefined;
+        this.requestedAt = undefined;
         this.cached = null;
         this.cacheKey = '';
     }

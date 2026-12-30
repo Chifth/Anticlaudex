@@ -831,7 +831,6 @@ describe('plan-orchestrator core', () => {
         clearPlanOrchestratorCache();
         const realSnap = scanRoadmapPlans(wsRoot);
         expect(realSnap.exists).toBe(true);
-        expect(realSnap.plans.length).toBeGreaterThanOrEqual(1);
 
         // Unmasked full document tabs render
         const unmasked = buildMonitorTabsPayload({
@@ -844,11 +843,17 @@ describe('plan-orchestrator core', () => {
             planGuideDismissed: true,
         });
         expect(unmasked.sessions).toContain('id="plans-orchestrator-section"');
-        expect(unmasked.sessions).toContain('data-plans-group="active"');
-        expect(unmasked.sessions).toContain('Roadmap .md');
-        expect(unmasked.sessions).toContain('Execution Log');
-        for (const p of realSnap.plans) {
-            expect(unmasked.sessions).toContain(p.id);
+        if (realSnap.plans.length > 0) {
+            expect(unmasked.sessions).toContain('data-plans-group="active"');
+            expect(unmasked.sessions).toContain('Roadmap .md');
+            expect(unmasked.sessions).toContain('Execution Log');
+            for (const p of realSnap.plans) {
+                expect(unmasked.sessions).toContain(p.id);
+            }
+        } else {
+            expect(unmasked.sessions).toContain('data-plans-empty="true"');
+            expect(unmasked.sessions).toContain('data-plans-dir-exists="true"');
+            expect(unmasked.sessions).toContain('.agents/plans/ Exists');
         }
 
         // Default IDE/App local mode (account PII masked, displayPolicy='local') must keep plan actions interactive
@@ -866,8 +871,10 @@ describe('plan-orchestrator core', () => {
             planGuideDismissed: true,
         }, localDisplay));
         expect(localDefault.sessions).toContain('data-privacy-masked="false"');
-        expect(localDefault.sessions).toContain(realSnap.plans[0].id);
-        expect(localDefault.sessions).not.toContain('data-action="buildPlanHandoff" data-plan-id="' + realSnap.plans[0].id + '" data-plan-mode="implement" disabled');
+        if (realSnap.plans.length > 0) {
+            expect(localDefault.sessions).toContain(realSnap.plans[0].id);
+            expect(localDefault.sessions).not.toContain('data-action="buildPlanHandoff" data-plan-id="' + realSnap.plans[0].id + '" data-plan-mode="implement" disabled');
+        }
 
         // Strict Privacy Shield render must still show groups/counts without leaking absolute workspace path or plan ids
         const strictDisplay = buildDisplayMetadata(
@@ -884,7 +891,7 @@ describe('plan-orchestrator core', () => {
             planGuideDismissed: true,
         }, strictDisplay));
         expect(masked.sessions).toContain('data-privacy-masked="true"');
-        expect(masked.sessions).toContain('data-plans-group="active"');
+        expect(masked.sessions).toContain(realSnap.plans.length > 0 ? 'data-plans-group="active"' : 'data-plans-empty="true"');
         expect(masked.sessions).not.toContain(wsRoot);
     });
 

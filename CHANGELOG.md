@@ -2,6 +2,14 @@
 
 [1.18.4 and earlier](docs/CHANGELOG_ARCHIVE.md)
 
+## [2.0.2] - 2026-12-29
+
+[Release notes](docs/releases/2.0.2.md#english)
+
+- **Non-blocking Worker Thread storage & provider scanning.** Moved `telemetry-v2` disk verification, projection, write publication, generation retirement, and Claude Code / Codex JSONL scanning off the Extension Host thread into dedicated worker threads (`storage-worker` and `ScanQueue`), eliminating Extension Host freezes during edits and Git operations.
+- **O(1) checkpointed receipt chain & compact archive.** Added HMAC-sealed dual checkpoints (`checkpoint-a.json` / `checkpoint-b.json`), segmented gzip receipt archives (`receipts-archive/*.ndjson.gz`), compact range-based `gc-retirements.json` v2, warm `Generation` cache + shard-diff IPC, and `scripts/rehydrate-receipts.mjs` rollback support.
+- **Bounded projection LRU cache & narrow-panel responsive fix.** Added a 48 MB / 4096-entry worker LRU cache for deterministic conversation projections and fixed narrow-panel (`<= 360px`) masthead provider filter overflow.
+
 ## [2.0.1] - 2026-12-20
 
 [Release notes](docs/releases/2.0.1.md#english)

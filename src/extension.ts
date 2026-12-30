@@ -1,3 +1,4 @@
+import { nextOpId, startAsyncSpan, startDiagnostics, startPhase } from './core/ide-performance';
 import * as fs from 'fs';
 import * as os from 'os';
 import { liveCosts, sessionCosts } from './core/live-cost';
@@ -1448,30 +1449,35 @@ function syncIdeAppearance(): void {
  * state in-place without restarting the extension.
  */
 export function syncFromDurableStateIfChanged(refreshUi = true): boolean {
-    if (!durableState || !durableFileGlobalState) { return false; }
-    const reloaded = durableState.reloadIfChanged();
-    if (!reloaded) {
+    const finishSync = startPhase('external');
+    try {
+        if (!durableState || !durableFileGlobalState) { return false; }
+        const reloaded = durableState.reloadIfChanged();
+        if (!durableState.isSnapshotStale()) {
+            lastStorageRefreshOkAtMs = Date.now();
+        }
+        if (!reloaded) {
+            syncIdeAppearance();
+            return false;
+        }
+
+        mergeDiskQuotaRunwaysIntoIdeTracker();
+        quotaCapCoordinator.reconcileFromDurableState(durableState);
+        recoveryBriefTracker.restoreDismissedKeys(
+            durableFileGlobalState.get<string[]>('dismissedRecoveryBriefKeys', []),
+        );
+
+        if (pricingStore) {
+            pricingStore.init(durableGlobalState);
+        }
+
+        const { prevSettings } = hydrateSharedAppSettingsFromDisk(false);
         syncIdeAppearance();
-        return false;
-    }
 
-    mergeDiskQuotaRunwaysIntoIdeTracker();
-    quotaCapCoordinator.reconcileFromDurableState(durableState);
-    recoveryBriefTracker.restoreDismissedKeys(
-        durableFileGlobalState.get<string[]>('dismissedRecoveryBriefKeys', []),
-    );
-
-    if (pricingStore) {
-        pricingStore.init(durableGlobalState);
-    }
-
-    const { prevSettings } = hydrateSharedAppSettingsFromDisk(false);
-    syncIdeAppearance();
-
-    if (dailyStore) {
-        dailyStore.init(durableGlobalState, { maxDays: sharedAppSettings.calendarRetentionDays });
-        dailyStore.setMaxDays(sharedAppSettings.calendarRetentionDays);
-    }
+        if (dailyStore) {
+            dailyStore.init(durableGlobalState, { maxDays: sharedAppSettings.calendarRetentionDays });
+            dailyStore.setMaxDays(sharedAppSettings.calendarRetentionDays);
+        }
 
     restoreAccountSnapshots();
     restoreBillingDays();
@@ -1509,6 +1515,9 @@ export function syncFromDurableStateIfChanged(refreshUi = true): boolean {
         }
     }
     return true;
+    } finally {
+        finishSync();
+    }
 }
 
 /** Alias exported for webview-panel.ts & external callers. */
@@ -3132,12 +3141,11 @@ function runwaySubstantiveSig(s: SerializedQuotaRunwayState): string {
     return JSON.stringify([pools, weekly]);
 }
 
-function persistIdeQuotaRunwaysIfDue(nowMs = Date.now(), forcePersist = false): void {
+let runwayPersistInFlight = false;
+let lastStorageRefreshOkAtMs = 0;
+
+function writeRunwaySnapshotToDurable(nowMs: number): void {
     if (!durableFileGlobalState || !runwayStateDirty) { return; }
-    const sig = runwaySubstantiveSig(quotaRunwayTracker.serialize());
-    const minMs = lastPersistedRunwaySig === null || sig !== lastPersistedRunwaySig ? 30_000 : QUOTA_RUNWAY_IDLE_HEARTBEAT_MS;
-    if (!forcePersist && lastRunwayPersistMs > 0 && (nowMs - lastRunwayPersistMs) < minMs) { return; }
-    durableState?.reloadIfChanged();
     mergeDiskQuotaRunwaysIntoIdeTracker();
     const serialized = quotaRunwayTracker.serialize();
     void durableFileGlobalState.update('quotaRunwayState', serialized);
@@ -3147,6 +3155,26 @@ function persistIdeQuotaRunwaysIfDue(nowMs = Date.now(), forcePersist = false): 
     lastPersistedRunwaySig = runwaySubstantiveSig(serialized);
     lastRunwayPersistMs = nowMs;
     runwayStateDirty = false;
+}
+
+function persistIdeQuotaRunwaysIfDue(nowMs = Date.now(), forcePersist = false): void {
+    if (!durableFileGlobalState || !runwayStateDirty) { return; }
+    const sig = runwaySubstantiveSig(quotaRunwayTracker.serialize());
+    const minMs = lastPersistedRunwaySig === null || sig !== lastPersistedRunwaySig ? 30_000 : QUOTA_RUNWAY_IDLE_HEARTBEAT_MS;
+    if (!forcePersist && lastRunwayPersistMs > 0 && (nowMs - lastRunwayPersistMs) < minMs) { return; }
+    if (durableState?.hasBackgroundWorker() && !forcePersist) {
+        if (runwayPersistInFlight) { return; }
+        runwayPersistInFlight = true;
+        void durableState.refreshInBackground()
+            .catch(() => {})
+            .finally(() => {
+                runwayPersistInFlight = false;
+                if (!disposed) { writeRunwaySnapshotToDurable(nowMs); }
+            });
+        return;
+    }
+    durableState?.reloadIfChanged();
+    writeRunwaySnapshotToDurable(nowMs);
 }
 
 function getCurrentWeeklyQuotaRunways(nowMs = Date.now()): Record<string, WeeklyQuotaRunwayEstimate> {
@@ -3289,6 +3317,13 @@ function getCurrentStaleState(): MonitorStaleState | null {
             snap.isStale && snap.lastSuccessAtMs !== null,
     );
     if (candidates.length === 0) {
+        if (durableState?.isSnapshotStale()) {
+            return {
+                isStale: true,
+                lastSuccessAtMs: lastStorageRefreshOkAtMs || Date.now(),
+                lastError: 'Background storage refresh delayed; showing last verified snapshot.',
+            };
+        }
         return null;
     }
     // Never let a fresher source mask an older stale source: report the stalest (oldest lastSuccessAtMs).
@@ -5285,7 +5320,7 @@ export function activate(context: vscode.ExtensionContext): void | Promise<void>
                         || await promptLegacyStorageChoice(legacy);
                     if (!ready) { return; }
                     for (const item of pending.splice(0)) { item.dispose(); }
-                    activateWithStorage(context);
+                    await activateWithStorage(context);
                 } finally { prompting = false; }
             };
             const commands: Array<{command: string}> = context.extension.packageJSON.contributes.commands;
@@ -5297,10 +5332,10 @@ export function activate(context: vscode.ExtensionContext): void | Promise<void>
             return choose();
         }
     }
-    activateWithStorage(context);
+    return activateWithStorage(context);
 }
 
-function activateWithStorage(context: vscode.ExtensionContext): void {
+async function activateWithStorage(context: vscode.ExtensionContext): Promise<void> {
     extensionContext = context;
     bindIdePanelHostBridge();
     abortController = new AbortController();
@@ -5353,7 +5388,19 @@ function activateWithStorage(context: vscode.ExtensionContext): void {
         setPollSupportDirectoryOverride(null);
     }
     log(`Data storage mode: ${envCustomStatePath ? 'env-override' : activeStorageMode} (${customStatePath})`);
-    durableState = new DurableState(customStatePath);
+    const endStartSpan = startAsyncSpan('start');
+    try {
+    context.subscriptions.push({ dispose: startDiagnostics('host', () => undefined) });
+    durableState = process.env.VITEST ? new DurableState(customStatePath)
+        : await (typeof vscode.window.withProgress === "function" && vscode.ProgressLocation
+            ? vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Anticlaudex' },
+                () => DurableState.openBackground(__filename, customStatePath))
+            : DurableState.openBackground(__filename, customStatePath));
+    lastStorageRefreshOkAtMs = Date.now();
+    } finally {
+        endStartSpan();
+    }
+    if (disposed) { durableState.dispose(); return; }
     durableGlobalState = durableState.globalBucket(context.globalState);
     durableFileGlobalState = durableState.globalBucket();
     monitorStore = new MonitorStore(windowId);
@@ -6116,6 +6163,7 @@ export async function deactivate(): Promise<void> {
         // Never print a storage error containing account data or skip the cleanup below.
         console.error('[IDE] Shutdown writes not confirmed. Local state may be incomplete.');
     }
+    await durableState?.disposeAsync(3000);
     cachedUserInfo = null;
     cachedModelConfigs = [];
     lastPersistedRunwaySig = null;
@@ -7227,6 +7275,8 @@ function syncAgentActivityToStatusBar(
 }
 
 function refreshExternalProviders(workspaceUris: readonly string[], force = false): MultiProviderSnapshot | null {
+    const finishProviders = startPhase('providers');
+    try {
     if (typeof vscode.workspace?.getConfiguration !== 'function') { return null; }
     const cfg = vscode.workspace.getConfiguration('anticlaudex');
     const enableClaudeCode = cfg.get<boolean>('providers.enableClaudeCode', sharedAppSettings.enableClaudeCode !== false);
@@ -7266,7 +7316,8 @@ function refreshExternalProviders(workspaceUris: readonly string[], force = fals
     if (process.env.VITEST && !claudeHomeDir && !codexHomeDir) {
         return null;
     }
-    const snap = providerAggregator.scan({
+    const scanWorker = __filename;
+    const providerConfig = {
         enableClaudeCode,
         enableCodex,
         claudeUsageApiEnabled,
@@ -7278,7 +7329,18 @@ function refreshExternalProviders(workspaceUris: readonly string[], force = fals
         codexPluginInstalled: Boolean(vscode.extensions?.getExtension?.('openai.chatgpt')),
         claudeCompactWindowTokens: claudeCompactWindowTokens > 0 ? claudeCompactWindowTokens : undefined,
         contextPctBasis: sharedAppSettings.contextPctBasis,
-    }, force);
+    };
+    const snap = process.env.VITEST ? providerAggregator.scan(providerConfig, force)
+        : providerAggregator.scanBackground(providerConfig, force, scanWorker, fresh => {
+            if (disposed) return;
+            lastExternalProviders = fresh;
+            checkExternalProviderQuotaResets(fresh);
+            if (typeof statusBar !== 'undefined') {
+                statusBar.setExternalProviderSnapshots(fresh);
+                syncAgentActivityToStatusBar();
+            }
+            if (isMonitorPanelVisible()) updateMonitorPanel(makePanelPayload());
+        }, provider => log('Scan failed for ' + provider));
     lastExternalProviders = snap;
     if (!process.env.VITEST && workspaceUris.length > 0) {
         const wsFolder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -7308,10 +7370,14 @@ function refreshExternalProviders(workspaceUris: readonly string[], force = fals
     checkExternalProviderQuotaResets(snap);
     const cacheSizes = process.env.VITEST
         ? null
-        : cacheSizeScanner.scan({
+        : cacheSizeScanner.scanBackground({
             claudeHomeDir: claudeHomeDir || undefined,
             codexHomeDir: codexHomeDir || undefined,
             force,
+        }, scanWorker, sizes => {
+            if (disposed) return;
+            lastProviderCacheSizes = sizes;
+            if (typeof statusBar !== 'undefined') statusBar.setProviderCacheSizes(sizes);
         });
     lastProviderCacheSizes = cacheSizes;
     if (typeof statusBar !== 'undefined') {
@@ -7320,10 +7386,15 @@ function refreshExternalProviders(workspaceUris: readonly string[], force = fals
         syncAgentActivityToStatusBar();
     }
     return snap;
+    } finally {
+        finishProviders();
+    }
 }
 
 function pollContextUsage(isManualRefresh = false): Promise<void> {
-    return withTrajectoryPollBudget(DEFAULT_SWARM_POLL_BUDGET, () => runContextPoll(isManualRefresh));
+    const endPoll = startAsyncSpan(isManualRefresh ? 'manual' : 'poll', nextOpId());
+    return withTrajectoryPollBudget(DEFAULT_SWARM_POLL_BUDGET, () => runContextPoll(isManualRefresh))
+        .finally(endPoll);
 }
 
 function switchIdeWorkspace(uris: readonly string[]): void {

@@ -16,6 +16,7 @@
 
 import { createHash, createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { deserialize, serialize } from 'node:v8';
 import { projectStepEvent } from '../activity/helpers';
 import type { StepEvent } from '../activity/types';
 import {
@@ -485,7 +486,65 @@ export function isValidSupportedMimeType(value: unknown): value is string {
     return true;
 }
 
+// Opt in only inside the storage worker. No references to caller-owned objects,
+// raw conversation text, or plaintext owners survive in the cache. Cache only
+// deterministic conversation transformations, never accounting/refs or the
+// complete projection. Both indexes and totals are rebuilt for each input.
+const MAX_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 4096;
+const projectionCache = new Map<string, Buffer>();
+let cacheEnabled = false;
+let cacheScope = '';
+let cacheBytes = 0;
+let cacheHits = 0;
+
+export function clearProjectionCache(): void {
+    projectionCache.clear();
+    cacheScope = '';
+    cacheBytes = cacheHits = 0;
+}
+
+export function enableProjectionCache(): void {
+    clearProjectionCache();
+    cacheEnabled = true;
+}
+
+export function projectionCacheStats() {
+    return { bytes: cacheBytes, entries: projectionCache.size, hits: cacheHits };
+}
+
+// Input is already validated, detached JSON from wire(). Order matters for
+// merge precedence and emitted bytes. Hashing the complete input also covers
+// workspace changes, mutable records with the same ID and late corrections.
+function cachedConversation(stage: 'dto' | 'shard', input: unknown, build: () => ProjectionRecord): ProjectionRecord {
+    if (!cacheEnabled) { return build(); }
+    const id = stage + ':' + sha256Hex(JSON.stringify(input));
+    const hit = projectionCache.get(id);
+    if (hit) {
+        projectionCache.delete(id);
+        projectionCache.set(id, hit);
+        cacheHits++;
+        // Preserve undefined fields produced by merging provisional calls.
+        return deserialize(hit) as ProjectionRecord;
+    }
+    const result = build();
+    const bytes = serialize(result);
+    if (bytes.byteLength > MAX_CACHE_BYTES / 4) { return result; }
+    while (projectionCache.size >= MAX_CACHE_ENTRIES || cacheBytes + bytes.byteLength > MAX_CACHE_BYTES) {
+        const oldest = projectionCache.keys().next().value!;
+        cacheBytes -= projectionCache.get(oldest)!.byteLength;
+        projectionCache.delete(oldest);
+    }
+    projectionCache.set(id, bytes);
+    cacheBytes += bytes.byteLength;
+    return result;
+}
+
 function scrubConversationDto(rawConv: unknown, mapOwner: (owner: string) => string): ProjectionRecord {
+    return cachedConversation('dto', rawConv, () => scrubConversationUncached(rawConv, mapOwner));
+}
+
+function scrubConversationUncached(rawConv: unknown, mapOwner: (owner: string) => string): ProjectionRecord {
     const obj = record(rawConv);
     identifier(obj.cascadeId);
     const sanitizedCalls = list(obj.calls ?? []).map(rawCall => {
@@ -509,11 +568,11 @@ function scrubConversationDto(rawConv: unknown, mapOwner: (owner: string) => str
 
 function scrubSummaryDto(rawSummary: unknown, mapOwner: (owner: string) => string): ProjectionRecord {
     const obj = record(rawSummary);
-    const slimmed = slimSummaryForPersistence({
-        ...(obj as unknown as GMSummary),
-        conversations: list(obj.conversations ?? []).map(c => scrubConversationDto(c, mapOwner)) as unknown as GMSummary['conversations'],
-    });
-    return wire(slimmed);
+    // scrubConversationDto already runs slimConversationForPersistence and
+    // wire. Avoid slimming every call again inside the summary, and let the
+    // final rollback validation detach the entire sanitized envelope once.
+    const conversations = list(obj.conversations ?? []).map(c => scrubConversationDto(c, mapOwner));
+    return { ...slimSummaryForPersistence({ ...(obj as unknown as GMSummary), conversations: [] }), conversations };
 }
 
 /** Cap keys end in pool|window, weekly series add a reset epoch, and GM
@@ -876,7 +935,7 @@ function scrubGlobalState(originalGlobal: ProjectionRecord, key: Buffer, mapOwne
                     ...scrubErrorState(gmObj as unknown as GMTrackerState),
                 } as ProjectionRecord;
                 transformGmAccountFields(stateWithCleanErrors, mapOwner);
-                global[name] = wire(stateWithCleanErrors);
+                global[name] = stateWithCleanErrors;
                 break;
             }
             case 'gmDetailedSummary': {
@@ -1348,7 +1407,21 @@ export function projectV1State(
         return projectionFailure();
     }
 
-    const mapOwner = (owner: string) => computeAccountHmacId(owner, installationKey);
+    if (cacheEnabled) {
+        const scope = createHash('sha256').update(installationKey).digest('hex');
+        if (cacheScope !== scope) {
+            clearProjectionCache();
+            cacheScope = scope;
+        }
+    }
+    const owners = new Map<string, string>();
+    const mapOwner = (owner: string) => {
+        const found = owners.get(owner);
+        if (found !== undefined) { return found; }
+        const mapped = computeAccountHmacId(owner, installationKey);
+        owners.set(owner, mapped);
+        return mapped;
+    };
     const existingMeta = raw.global.v2StorageMeta !== undefined && raw.global.v2StorageMeta !== null
         ? workspaceMap(raw.global.v2StorageMeta)
         : { workspaceIndex: {}, v2Workspaces: {} };
@@ -1400,7 +1473,7 @@ export function projectV1State(
     // Partition rollback into <= 1.5 MB control plane + telemetry-v2 shards
     // wire() above has already validated and detached the full rollback
     // payload. Partition one private copy, including the bound workspaces.
-    const control = structuredClone(rollback);
+    const control = cloneJsonFast(rollback);
     const global = record(control.global);
     const bound = workspaceMap(take(global, 'v2StorageMeta')).v2Workspaces;
     const shards: ProjectionRecord = {};
@@ -1474,7 +1547,7 @@ export function projectV1State(
             const wsKey = workspaceKeyForRoots(roots);
             if (!tombstones?.[wsKey] && !Object.hasOwn(v2WorkspacesControl, wsKey)) {
                 workspaceIndexControl[wsKey] = { roots };
-                v2WorkspacesControl[wsKey] = structuredClone(bucket);
+                v2WorkspacesControl[wsKey] = cloneJsonFast(bucket);
             }
         }
     }
@@ -1482,23 +1555,32 @@ export function projectV1State(
     const cascadeIds = [...conversations.keys()].sort();
     for (const id of cascadeIds) {
         const shard = conversations.get(id)!;
-        shard.calls = mergeConversationCallsLossless(shard.variants);
-        const payloads: ProjectionRecord[] = [...shard.calls];
-        const positions = new Map(payloads.map((item, idx) => [canonical(item), idx]));
-        for (const variant of shard.variants) {
-            variant.calls = list(variant.calls).map(item => {
+        shards[conversationKey(id)] = cachedConversation('shard', shard.variants, () => {
+            shard.calls = mergeConversationCallsLossless(shard.variants);
+            const payloads: ProjectionRecord[] = [...shard.calls];
+            // Call objects are immutable until indexing completes. Archived calls
+            // can also appear by reference in the corresponding variant.
+            const identities = new WeakMap<ProjectionRecord, string>();
+            const positions = new Map(payloads.map((item, idx) => {
                 const identity = canonical(item);
-                const idx = positions.get(identity);
-                if (idx !== undefined) { return idx; }
-                positions.set(identity, payloads.length);
-                payloads.push(record(item));
-                return payloads.length - 1;
-            });
-        }
-        shards[conversationKey(id)] = {
-            ...shard,
-            historicalCalls: payloads.slice(shard.calls.length),
-        };
+                identities.set(item, identity);
+                return [identity, idx] as const;
+            }));
+            for (const variant of shard.variants) {
+                variant.calls = list(variant.calls).map(item => {
+                    const identity = identities.get(record(item)) ?? canonical(item);
+                    const idx = positions.get(identity);
+                    if (idx !== undefined) { return idx; }
+                    positions.set(identity, payloads.length);
+                    payloads.push(record(item));
+                    return payloads.length - 1;
+                });
+            }
+            return {
+                ...shard,
+                historicalCalls: payloads.slice(shard.calls.length),
+            };
+        });
     }
 
     const pages = Math.ceil(cascadeIds.length / CONVERSATIONS_INDEX_PAGE_SIZE);

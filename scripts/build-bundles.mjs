@@ -2527,12 +2527,24 @@ export async function buildIdeBundle(options = {}) {
     const shared = await hostSharedUi(repoRoot, options);
     const compactor = createTemplateCompactorPlugin(repoRoot, { shared });
 
+    const hasWorkers = existsSync(join(repoRoot, 'src', 'storage-worker.ts'))
+        && existsSync(join(repoRoot, 'src', 'providers', 'provider-scan-worker.ts'))
+        && existsSync(join(repoRoot, 'src', 'ide-host.ts'));
+    const entryContents = hasWorkers
+        ? `
+                const { workerData, isMainThread } = require('node:worker_threads');
+                if (!isMainThread && workerData?.anticlaudex === 'storage') require('./src/storage-worker');
+                else if (!isMainThread && workerData?.anticlaudex === 'scan') require('./src/providers/provider-scan-worker');
+                else module.exports = require('./src/ide-host');
+            `
+        : "export { activate, deactivate, getCachedCliUsageDays } from './src/extension';";
+
     const result = await esbuild.build({
         // Match the App's explicit entry. The IDE calls the lifecycle hooks,
         // and test-dist verifies real CLI ingestion via getCachedCliUsageDays.
         // Source-only test hooks need not be roots of the production graph.
         stdin: {
-            contents: "export { activate, deactivate, getCachedCliUsageDays } from './src/extension';",
+            contents: entryContents,
             resolveDir: repoRoot,
             sourcefile: 'ide-bundle-entry.ts',
             loader: 'ts',

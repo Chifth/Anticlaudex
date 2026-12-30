@@ -26,6 +26,27 @@ import type {
 } from './types';
 import { doWorkspacePathsMatch } from './types';
 
+let metricsEnabled = false;
+let strictScan = false;
+const work = { files: 0, warmHits: 0, bytes: 0, records: 0, walkMs: 0, parseMs: 0 };
+
+export function setJsonlMetrics(enabled: boolean): void {
+    metricsEnabled = enabled;
+}
+
+export function jsonlMetrics() { return { ...work }; }
+
+/** Worker scans can reject the whole batch; legacy synchronous consumers remain best-effort. */
+export function scanWithReadErrors<T>(action: () => T): T {
+    const previous = strictScan;
+    strictScan = true;
+    try { return action(); } finally { strictScan = previous; }
+}
+
+function surfaceReadError(error: unknown) {
+    if (strictScan && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+}
+
 export const DEFAULT_MAX_SCAN_FILES = 120;
 export const DEFAULT_MAX_FILE_BYTES = 64 * 1024 * 1024;
 /** When a JSONL file exceeds `DEFAULT_MAX_FILE_BYTES` on cold start, read only its trailing slice instead of skipping it. */
@@ -36,13 +57,28 @@ export interface DiscoveredJsonlFile {
     filePath: string;
     mtimeMs: number;
     size: number;
+    identity?: string;
+    ctimeMs?: number;
+}
+
+export function describeJsonlFile(filePath: string, st: fs.Stats): DiscoveredJsonlFile {
+    return {
+        filePath, mtimeMs: st.mtimeMs, size: st.size,
+        identity: [st.dev, st.ino, st.birthtimeMs].join(':'),
+        ctimeMs: st.ctimeMs,
+    };
 }
 
 export interface IncrementalFileEntry<TState> {
     mtimeMs: number;
     size: number;
     byteOffset: number;
+    identity?: string;
+    ctimeMs?: number;
+    boundary: Buffer;
     trailingPartial: string;
+    decoder: StringDecoder;
+    dropFirstPartialLine: boolean;
     state: TState;
 }
 
@@ -58,12 +94,12 @@ export function resolveProviderBaseDirs(
         const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
         if (seen.has(key)) { return; }
         try {
-            if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+            if (fs.statSync(resolved).isDirectory()) {
                 seen.add(key);
                 dirs.push(resolved);
             }
-        } catch {
-            // Ignore unreadable paths
+        } catch (error) {
+            surfaceReadError(error);
         }
     };
 
@@ -89,6 +125,7 @@ export function collectRecentJsonlFiles(
     roots: readonly string[],
     options?: { maxFiles?: number; maxAgeDays?: number; maxFileBytes?: number; nowMs?: number },
 ): DiscoveredJsonlFile[] {
+    const started = metricsEnabled ? performance.now() : 0;
     const maxFiles = Math.max(1, options?.maxFiles ?? DEFAULT_MAX_SCAN_FILES);
     const maxAgeDays = Math.max(1, options?.maxAgeDays ?? DEFAULT_MAX_AGE_DAYS);
     const strictMaxFileBytes = typeof options?.maxFileBytes === 'number'
@@ -102,7 +139,8 @@ export function collectRecentJsonlFiles(
         let entries: fs.Dirent[];
         try {
             entries = fs.readdirSync(dir, { withFileTypes: true });
-        } catch {
+        } catch (error) {
+            surfaceReadError(error);
             return;
         }
         for (const entry of entries) {
@@ -114,9 +152,9 @@ export function collectRecentJsonlFiles(
                     const st = fs.statSync(fullPath);
                     if (st.size <= 0 || (strictMaxFileBytes !== null && st.size > strictMaxFileBytes)) { continue; }
                     if (st.mtimeMs < cutoffMs) { continue; }
-                    found.push({ filePath: fullPath, mtimeMs: st.mtimeMs, size: st.size });
-                } catch {
-                    // Ignore vanishing file
+                    found.push(describeJsonlFile(fullPath, st));
+                } catch (error) {
+                    surfaceReadError(error);
                 }
             }
         }
@@ -127,6 +165,7 @@ export function collectRecentJsonlFiles(
     }
 
     found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (metricsEnabled) work.walkMs += performance.now() - started;
     return found.slice(0, maxFiles);
 }
 
@@ -141,16 +180,37 @@ export function scanJsonlFileIncremental<TState>(
     onRecord: (record: Record<string, unknown>, state: TState, file: DiscoveredJsonlFile) => void,
     options?: { maxFullReadBytes?: number; tailBytes?: number },
 ): TState {
-    const prev = cache.get(file.filePath);
-    if (prev && prev.mtimeMs === file.mtimeMs && prev.size === file.size) {
+    const started = metricsEnabled ? performance.now() : 0;
+    if (metricsEnabled) work.files++;
+    const previous = cache.get(file.filePath);
+    const prev = previous?.identity === file.identity ? previous : undefined;
+    if (prev && prev.mtimeMs === file.mtimeMs && prev.ctimeMs === file.ctimeMs && prev.size === file.size) {
+        if (metricsEnabled) work.warmHits++;
         return prev.state;
     }
 
-    const canAppend = Boolean(prev && file.size >= prev.byteOffset);
+    // A writer can truncate and regrow the same inode between scans. Compare
+    // a bounded suffix before applying the delta to the old accumulator.
+    let canAppend = false;
+    if (prev && file.size > prev.size) {
+        let fd: number | undefined;
+        try {
+            fd = fs.openSync(file.filePath, 'r');
+            const check = Buffer.alloc(prev.boundary.length);
+            canAppend = fs.readSync(fd, check, 0, check.length, prev.byteOffset - check.length) === check.length
+                && check.equals(prev.boundary);
+            if (metricsEnabled) work.bytes += check.length;
+        } catch (error) {
+            if (strictScan) throw error;
+            return prev.state;
+        } finally { if (fd !== undefined) fs.closeSync(fd); }
+    }
     const maxFullReadBytes = Math.max(1024, options?.maxFullReadBytes ?? DEFAULT_MAX_FILE_BYTES);
     const tailBytes = Math.max(1024, Math.min(maxFullReadBytes, options?.tailBytes ?? DEFAULT_LARGE_FILE_TAIL_BYTES));
     let byteOffset = canAppend ? prev!.byteOffset : 0;
-    let dropFirstPartialLine = false;
+    let dropFirstPartialLine = canAppend && prev!.dropFirstPartialLine;
+    let boundary = Buffer.alloc(0);
+    const decoder = canAppend ? prev!.decoder : new StringDecoder('utf8');
     if (!canAppend && file.size > maxFullReadBytes) {
         byteOffset = Math.max(0, file.size - tailBytes);
         dropFirstPartialLine = byteOffset > 0;
@@ -165,7 +225,10 @@ export function scanJsonlFileIncremental<TState>(
             fd = fs.openSync(file.filePath, 'r');
             const chunkSize = 256 * 1024;
             const buf = Buffer.allocUnsafe(Math.min(chunkSize, bytesToRead));
-            const decoder = new StringDecoder('utf8');
+            const current = describeJsonlFile(file.filePath, fs.fstatSync(fd));
+            if (current.size < file.size || (file.identity && current.identity !== file.identity)) {
+                throw new Error('Session file changed during scan');
+            }
             let pos = byteOffset;
             let text = trailingPartial;
 
@@ -185,6 +248,7 @@ export function scanJsonlFileIncremental<TState>(
                     try {
                         const parsed = JSON.parse(rawLine) as unknown;
                         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                            if (metricsEnabled) work.records++;
                             onRecord(parsed as Record<string, unknown>, state, file);
                         }
                     } catch {
@@ -209,18 +273,29 @@ export function scanJsonlFileIncremental<TState>(
             while (pos < file.size) {
                 const toRead = Math.min(buf.length, file.size - pos);
                 const bytesRead = fs.readSync(fd, buf, 0, toRead, pos);
-                if (bytesRead <= 0) { break; }
+                if (bytesRead <= 0) throw new Error('Session file truncated during scan');
+                if (metricsEnabled) work.bytes += bytesRead;
                 pos += bytesRead;
                 text += decoder.write(buf.subarray(0, bytesRead));
                 processCompleteLines(false);
             }
-            text += decoder.end();
+            // Keep the decoder across polls. end() would replace a split
+            // multibyte sequence with U+FFFD before its remaining bytes arrive.
+            boundary = Buffer.alloc(Math.min(96, pos));
+            if (fs.readSync(fd, boundary, 0, boundary.length, pos - boundary.length) !== boundary.length) {
+                throw new Error('Session file changed during scan');
+            }
+            if (metricsEnabled) work.bytes += boundary.length;
             processCompleteLines(true);
 
             byteOffset = pos;
             trailingPartial = text;
-        } catch {
-            // Leave existing state if file became temporarily unreadable
+        } catch (error) {
+            // A partial read may already have advanced the parser. Retry from a
+            // clean state and let the background coordinator keep the last result.
+            cache.delete(file.filePath);
+            if (strictScan) throw error;
+            return createInitialState(file);
         } finally {
             if (fd !== null) {
                 try { fs.closeSync(fd); } catch { /* ignore */ }
@@ -228,11 +303,17 @@ export function scanJsonlFileIncremental<TState>(
         }
     }
 
+    if (metricsEnabled) work.parseMs += performance.now() - started;
     cache.set(file.filePath, {
         mtimeMs: file.mtimeMs,
         size: file.size,
         byteOffset,
         trailingPartial,
+        identity: file.identity,
+        ctimeMs: file.ctimeMs,
+        decoder,
+        dropFirstPartialLine,
+        boundary,
         state,
     });
     return state;

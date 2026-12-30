@@ -18,6 +18,7 @@ import {
     buildProviderContextBreakdown,
     cleanSessionTitle,
     collectRecentJsonlFiles,
+    describeJsonlFile,
     computeConversationCostUsd,
     computeProviderPeriodUsage,
     computeProviderTodayTotals,
@@ -139,11 +140,13 @@ export function formatCodexModelDisplay(modelSlug: string, effort?: string, cata
 }
 
 export class CodexScanner {
+    private titleCache = new Map<string, IncrementalFileEntry<Map<string, string>>>();
     private fileCache = new Map<string, IncrementalFileEntry<CodexFileParseState>>();
     private catalogCache = new Map<string, { mtimeMs: number; models: Map<string, CodexModelCatalogEntry> }>();
     private identityCache = new Map<string, { mtimeMs: number; size: number; identity: { email?: string; name?: string; planType?: string } | null }>();
 
     clearCache(): void {
+        this.titleCache.clear();
         this.fileCache.clear();
         this.catalogCache.clear();
         this.identityCache.clear();
@@ -242,22 +245,14 @@ export class CodexScanner {
                 if (!fs.existsSync(idxPath)) { continue; }
                 const st = fs.statSync(idxPath);
                 if (st.size > 4 * 1024 * 1024) { continue; }
-                const lines = fs.readFileSync(idxPath, 'utf8').split('\n');
-                for (const line of lines) {
-                    const trimmed = line.trim();
-                    if (!trimmed.startsWith('{')) { continue; }
-                    try {
-                        const rec = JSON.parse(trimmed) as Record<string, unknown>;
+                const entries = scanJsonlFileIncremental(describeJsonlFile(idxPath, st),
+                    this.titleCache, () => new Map<string, string>(), (rec, state) => {
                         const id = typeof rec.id === 'string' ? rec.id : '';
                         const title = typeof rec.thread_name === 'string' ? rec.thread_name
                             : (typeof rec.title === 'string' ? rec.title : '');
-                        if (id && title) {
-                            titles.set(id, cleanSessionTitle(title, id));
-                        }
-                    } catch {
-                        // Ignore bad line
-                    }
-                }
+                        if (id && title) state.set(id, cleanSessionTitle(title, id));
+                    });
+                for (const [id, title] of entries) titles.set(id, title);
             } catch {
                 // Ignore unreadable index
             }
@@ -504,7 +499,8 @@ export class CodexScanner {
                 currentEffort: '',
                 modelContextWindow: 0,
                 firstTimestampMs: 0,
-                lastTimestampMs: file.mtimeMs,
+                // Use mtime only as fallback, consistently for warm and cold scans.
+                lastTimestampMs: 0,
                 lastEventTsMs: 0,
                 hasActiveTask: false,
                 lastCompletedAtMs: 0,
@@ -604,7 +600,7 @@ export class CodexScanner {
                 }
 
                 if (topType === 'event_msg' && payload && payload.type === 'token_count') {
-                    const eventTsMs = Number.isFinite(tsMs) ? tsMs : state.lastTimestampMs;
+                    const eventTsMs = Number.isFinite(tsMs) ? tsMs : state.lastTimestampMs || file.mtimeMs;
                     const rateLimits = asRecord(payload.rate_limits);
                     if (rateLimits) {
                         const primary = parseCodexWindow(rateLimits.primary);
